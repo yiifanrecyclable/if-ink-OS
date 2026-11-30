@@ -112,7 +112,14 @@ void app_present(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t redraw) {
     SHELF_PERF_SCOPE_IF(nav_present_perf,redraw!=APP_REDRAW_NONE&&redraw!=APP_REDRAW_DONE,
                         SP_NAV_PRESENT,app_index_of(app),redraw);
     ui_text_set_system_scale(true);
-    if (app->present != NULL && app->present(ctx, redraw)) return;
+    // 同一 app 内也会进出阅读，用整页是否画底栏判定，不按 app ID 猜测。
+    // Reading can open and close inside one app; detect the bar from the full-page paint.
+    const bool page = redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL;
+    const unsigned nav_revision = page ? ui_nav_draw_revision() : 0;
+    if (app->present != NULL && app->present(ctx, redraw)) {
+        if (page && ui_nav_draw_revision() == nav_revision) display_navigation_clean_next();
+        return;
+    }
     SHELF_PERF_SCOPE_IF(nav_output_perf,false,SP_NAV_OUTPUT,0,0);
     switch (redraw) {
         case APP_REDRAW_NONE:
@@ -147,6 +154,7 @@ void app_present(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t redraw) {
         }
     }
     guard_draw_result(ctx->hl, result);
+    if (page && ui_nav_draw_revision() == nav_revision) display_navigation_clean_next();
 }
 
 // 中断边界先清页面装饰再清识别器。/ Clear decoration before resetting recognition.
@@ -243,6 +251,7 @@ static void present_menu(app_ctx_t* ctx, const app_desc_t* current, int leaf, me
     }
     ui_draw_menu_page(ctx->fb, current, leaf);
     guard_draw_result(ctx->hl, update_display_fast_page(ctx->hl));
+    display_navigation_clean_next();
 }
 
 // 空槽常带着抬起事件或残留坐标，不能进页面看到的快照；抬手后保留最后一次位置。

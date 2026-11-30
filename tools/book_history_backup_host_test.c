@@ -120,9 +120,11 @@ int main(void) {
     assert(put(1,"stats",NVS_TYPE_BLOB,stats,sizeof(stats))==ESP_OK);
     uint8_t heat[244]={0}; uint32_t heat_magic=UINT32_C(0x52504831); memcpy(heat,&heat_magic,4); heat[4]=7;
     assert(put(1,"heatmap",NVS_TYPE_BLOB,heat,sizeof(heat))==ESP_OK);
-    uint8_t marks[584]={0};
-    snprintf(key,sizeof(key),"m_%08x",path_hash);
-    assert(put(2,key,NVS_TYPE_BLOB,marks,sizeof(marks))==ESP_OK);
+    reader_bookmarks_t marks={.magic=BOOKMARK_V2,.file_size=1024,.count=1,
+        .entries={{.chapter=1,.byte_off=24}}};
+    strcpy(marks.path,path);
+    bookmark_key(path,key);
+    assert(put(2,key,NVS_TYPE_BLOB,&marks,bookmark_v3_size(BOOKMARK_V2_MAX))==ESP_OK);
     uint8_t favorite=1; snprintf(key,sizeof(key),"f_%08x",path_hash);
     assert(put(3,key,NVS_TYPE_U8,&favorite,1)==ESP_OK);
     uint8_t title[64]={0}; memcpy(title,path,path_len); strcpy((char *)title+path_len,"我的书");

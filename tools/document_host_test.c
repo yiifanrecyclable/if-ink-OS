@@ -14,16 +14,12 @@
 #include "book_progress.h"
 #include "book_title.h"
 #include "record_store.h"
+#include "book_bookmarks.h"
 static void write_text(const char *p,const char *s){FILE *f=fopen(p,"wb");assert(f);assert(fwrite(s,1,strlen(s),f)==strlen(s));assert(!fclose(f));}
 static void copy(const char *a,const char *b){FILE *f=fopen(a,"rb"),*g=fopen(b,"wb");assert(f&&g);char bytes[4096];size_t n;while((n=fread(bytes,1,sizeof(bytes),f)))assert(fwrite(bytes,1,n,g)==n);assert(!ferror(f));fclose(f);assert(!fclose(g));}
 static long size(const char *p){struct stat st;assert(!stat(p,&st));return st.st_size;}
 static void date(char out[80]){FILE *f=fopen(DOCUMENT_ROOT"/.index/unittest-owned.md.pico","rb");assert(f);assert(fgets(out,80,f));assert(fgets(out,80,f));fclose(f);}
 static document_entry_t entry(const char *path){document_entry_t *items=NULL,result={0};size_t n=0;assert(document_store_scan(&items,&n)==ESP_OK);for(size_t i=0;i<n;i++)if(!strcmp(items[i].path,path))result=items[i];free(items);assert(result.path[0]);return result;}
-static void mark_key(const char *path,char key[11]){
-    uint32_t hash=UINT32_C(2166136261);
-    for(const unsigned char *p=(const unsigned char *)path;*p;++p)hash=(hash^*p)*UINT32_C(16777619);
-    snprintf(key,11,"m_%08lx",(unsigned long)hash);
-}
 static void check_local_move(const char *source,const char *stage){
     assert(!mkdir(DOCUMENT_ROOT "/archive",0700));
     const char *target=DOCUMENT_ROOT "/archive/web.md";
@@ -32,7 +28,9 @@ static void check_local_move(const char *source,const char *stage){
     assert(book_progress_save(source,&progress)==ESP_OK&&book_progress_set_last_path(source)==ESP_OK);
     assert(book_progress_load(source,first.size,&progress));uint32_t order=progress.last_open_s;
     assert(book_title_set(source,"Local display name")==ESP_OK);
-    char from[11],to[11];mark_key(source,from);mark_key(target,to);
+    char from[11],to[11],from_current[11],to_current[11];
+    bookmark_key(source,from);bookmark_key(target,to);
+    bookmark_key_for(source,true,from_current);bookmark_key_for(target,true,to_current);
     uint8_t marks[12+288+24*12]={0};
     uint32_t magic=UINT32_C(0x52504d32);memcpy(marks,&magic,sizeof(magic));memcpy(marks+4,&first.size,sizeof(first.size));
     marks[8]=1;memcpy(marks+12,source,strlen(source)+1);marks[304]=8;
@@ -55,6 +53,30 @@ static void check_local_move(const char *source,const char *stage){
     assert(document_store_delete(source)==ESP_OK);
     assert(document_store_move(target,source,&moved)==ESP_OK&&moved);
     assert(entry(source).pinned&&book_progress_load(source,first.size,&progress)&&progress.last_open_s==order);
+
+    reader_bookmarks_t latest={.magic=BOOKMARK_V3,.file_size=first.size,.count=BOOKMARK_MAX};
+    strcpy(latest.path,source);
+    for(unsigned i=0;i<latest.count;++i)latest.entries[i].byte_off=i+1;
+    assert(records_open("rp_marks",NVS_READWRITE,&h)==ESP_OK);
+    assert(records_set_blob(h,from_current,&latest,bookmark_v3_size(latest.count))==ESP_OK);
+    records_close(h);
+    assert(document_store_move(source,target,&moved)==ESP_OK&&moved);
+    assert(records_open("rp_marks",NVS_READONLY,&h)==ESP_OK);
+    reader_bookmarks_t checked;
+    len=sizeof(checked);
+    assert(records_get_blob(h,to_current,&checked,&len)==ESP_OK&&len==sizeof(checked));
+    assert(checked.magic==BOOKMARK_V3&&checked.count==BOOKMARK_MAX&&!strcmp(checked.path,target));
+    assert(!memcmp(checked.entries,latest.entries,sizeof(checked.entries)));
+    assert(records_get_blob(h,from_current,&checked,&len)==ESP_ERR_NVS_NOT_FOUND);
+    len=sizeof(marks);assert(records_get_blob(h,to,marks,&len)==ESP_OK&&len==sizeof(marks));
+    assert(!strcmp((char *)marks+12,target)&&marks[304]==8);
+    assert(records_get_blob(h,from,marks,&len)==ESP_ERR_NVS_NOT_FOUND);
+    records_close(h);
+    assert(document_store_delete(target)==ESP_OK);
+    assert(records_open("rp_marks",NVS_READONLY,&h)==ESP_OK);
+    assert(records_get_blob(h,to,&checked,&len)==ESP_ERR_NVS_NOT_FOUND);
+    assert(records_get_blob(h,to_current,&checked,&len)==ESP_ERR_NVS_NOT_FOUND);
+    records_close(h);
 }
 int main(void){
     record_store_media(true);

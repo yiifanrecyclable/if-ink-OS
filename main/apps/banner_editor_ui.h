@@ -47,9 +47,20 @@ static void banner_picker_clear(void){
 static int banner_image_pages(void){
     return s_banner_image_total ? 1 + (s_banner_image_total - 1) / BANNER_PICK_ITEMS : 1;
 }
+static void banner_image_add(const char *path,const char *name,bool folder){
+    int index=s_banner_image_total++;
+    if(index<s_banner_image_page*BANNER_PICK_ITEMS||s_banner_image_count>=BANNER_PICK_ITEMS)return;
+    banner_pick_item_t *item=&s_banner_items[s_banner_image_count++];
+    ui_snprintf(item->path,sizeof(item->path),"%s",path);
+    ui_snprintf(item->name,sizeof(item->name),"%.*s",(int)sizeof(item->name)-1,name);
+    item->folder=folder;
+}
 static void banner_image_scan(void){
     banner_picker_clear();
     s_banner_image_total=0;
+    struct stat legacy;
+    if(!strcmp(s_banner_directory,PICO_BANNER_PATH)&&!banner_image_stat(PICO_BANNER_LEGACY_PATH,&legacy)&&S_ISDIR(legacy.st_mode))
+        banner_image_add(PICO_BANNER_LEGACY_PATH,UI_MSG("旧版横幅"),true);
     // 文件夹优先，逐页枚举；不把整张卡的目录存入内存。/ Folders first; enumerate one page without retaining the whole card listing.
     for(int pass=0;pass<2;++pass){
         DIR *dir=opendir(s_banner_directory);if(!dir)break;struct dirent *entry;
@@ -60,17 +71,17 @@ static void banner_image_scan(void){
             struct stat st;if(banner_image_stat(path,&st))continue;bool folder=S_ISDIR(st.st_mode);
             if(folder!=(pass==0))continue;
             if(!folder&&(!S_ISREG(st.st_mode)||st.st_size<=0||st.st_size>2*1024*1024||!content_banner_image_valid(path)))continue;
-            int index=s_banner_image_total++;
-            if(index<s_banner_image_page*BANNER_PICK_ITEMS||s_banner_image_count>=BANNER_PICK_ITEMS)continue;
-            banner_pick_item_t *item=&s_banner_items[s_banner_image_count++];
-            ui_snprintf(item->path,sizeof(item->path),"%s",path);ui_snprintf(item->name,sizeof(item->name),"%.*s",(int)sizeof(item->name)-1,entry->d_name);item->folder=folder;
+            banner_image_add(path,entry->d_name,folder);
         }
         closedir(dir);
     }
 }
 static void banner_picker_open(void){
-    ui_snprintf(s_banner_directory,sizeof(s_banner_directory),"/sdcard/banner pic");
-    struct stat st;if(stat(s_banner_directory,&st)||!S_ISDIR(st.st_mode))ui_snprintf(s_banner_directory,sizeof(s_banner_directory),"/sdcard");
+    struct stat st;
+    const char *path=PICO_BANNER_PATH;
+    if(banner_image_stat(path,&st)||!S_ISDIR(st.st_mode))path=PICO_BANNER_LEGACY_PATH;
+    if(banner_image_stat(path,&st)||!S_ISDIR(st.st_mode))path="/sdcard";
+    ui_snprintf(s_banner_directory,sizeof(s_banner_directory),"%s",path);
     s_banner_image_page=0;banner_image_scan();s_notice[0]=0;s_page=SETTINGS_BANNER_IMAGE;
 }
 static void banner_heading(uint8_t *fb,int y,const char *text){ui_text_vc(fb,36,y,UI_TEXT_TITLE,text,EPD_DRAW_ALIGN_LEFT,false);}

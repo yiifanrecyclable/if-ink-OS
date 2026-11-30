@@ -51,6 +51,11 @@ size_t book_navigation_source_offset(size_t position) {
     if (book_markdown_active()) return book_markdown_navigation_offset(position);
     return s_epub ? book_epub_navigation_source_offset(s_epub, position) : SIZE_MAX;
 }
+bool book_subtoc_expandable(size_t position) { return book_epub_subtoc_expandable(s_epub,position); }
+book_subtoc_update_t book_subtoc_probe(size_t position) { return book_epub_subtoc_probe(s_epub,position); }
+bool book_subtoc_toggle(size_t position) { return book_epub_subtoc_toggle(s_epub,position); }
+bool book_subtoc_step(void) { return book_epub_subtoc_step(s_epub); }
+book_subtoc_view_t book_subtoc_view(void) { return book_epub_subtoc_view(s_epub); }
 esp_err_t book_chapter_title(size_t i, char *buf, size_t cap) {
     if (!buf || !cap) return ESP_ERR_INVALID_ARG;
     if (book_markdown_active() && i == 0) { snprintf(buf, cap, "正文"); return ESP_OK; }

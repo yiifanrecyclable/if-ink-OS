@@ -17,6 +17,7 @@
  * Starting temporary WiFi while already connected returned invalid state, so sync now routes by connection state.
  */
 #include "read_pico_search.h"
+#include "../read_pico_media_paths.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -176,7 +177,8 @@ static bool sd_relative_valid(const char *relative, bool allow_root) {
 // Markdown 的图片归属与事务目录只由文档服务写入。/ Only the document service mutates Markdown ownership and transaction storage.
 // 固定目录本身不可变，子文件仍按原规则管理。/ Fixed roots are immutable; child files retain their existing policies.
 static bool if_fixed_relative(const char *relative){
-    static const char *const roots[]={"books","markdown","fonts","pictures","banner pic"};
+    static const char *const roots[]={"books","markdown","fonts",PICO_PICTURES_REL,
+        PICO_BANNER_REL,PICO_WALLPAPER_REL,PICO_BANNER_LEGACY_REL};
     for(size_t i=0;i<sizeof(roots)/sizeof(roots[0]);++i)if(!strcasecmp(relative,roots[i]))return true;
     return false;
 }
@@ -1341,7 +1343,7 @@ static esp_err_t upload_handler(httpd_req_t *req) {
 }
 
 static esp_err_t media_upload_handler(httpd_req_t *req, const char *root, unsigned kind, size_t limit) {
-    bool quiet=!strcmp(root,"/sdcard/.web-fonts")||!strcmp(root,"/sdcard/banner pic");
+    bool quiet=!strcmp(root,"/sdcard/.web-fonts")||!strcmp(root,PICO_BANNER_PATH);
     if (!management_request(req)) return wifi_response(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址打开管理页面\"}");
     if (s_cfg.is_flash) return wifi_response(req, "400 Bad Request", "{\"error\":\"请插入 TF 卡后重试\"}");
     char query[512], encoded[361], name[121], path[320], part[328], replace[8];
@@ -1380,7 +1382,11 @@ static esp_err_t media_upload_handler(httpd_req_t *req, const char *root, unsign
 }
 
 static esp_err_t image_upload_handler(httpd_req_t *req) {
-    return media_upload_handler(req, "/sdcard/pictures", 1, IMAGE_UPLOAD_LIMIT);
+    return media_upload_handler(req, PICO_PICTURES_PATH, 1, IMAGE_UPLOAD_LIMIT);
+}
+
+static esp_err_t wallpaper_upload_handler(httpd_req_t *req) {
+    return media_upload_handler(req,PICO_WALLPAPER_PATH,1,2u*1024u*1024u);
 }
 
 static esp_err_t font_upload_handler(httpd_req_t *req) {
@@ -1889,7 +1895,7 @@ static esp_err_t file_download_handler(httpd_req_t *req){
     return result;
 }
 static esp_err_t banner_upload_handler(httpd_req_t *req){
-    return media_upload_handler(req,"/sdcard/banner pic",1,2u*1024u*1024u);
+    return media_upload_handler(req,PICO_BANNER_PATH,1,2u*1024u*1024u);
 }
 
 #include "transfer_editor_http.h"
@@ -2047,6 +2053,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
         { .uri = "/appearance", .method = HTTP_POST, .handler = editor_handler },
         { .uri = "/file", .method = HTTP_GET, .handler = file_download_handler },
         { .uri = "/banner-upload", .method = HTTP_PUT, .handler = banner_upload_handler },
+        { .uri = "/wallpaper-upload", .method = HTTP_PUT, .handler = wallpaper_upload_handler },
         { .uri = "/upload", .method = HTTP_PUT, .handler = upload_handler },
         { .uri = "/image-upload", .method = HTTP_PUT, .handler = image_upload_handler },
         { .uri = "/font-upload", .method = HTTP_PUT, .handler = font_upload_handler },

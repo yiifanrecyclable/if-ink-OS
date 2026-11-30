@@ -18,12 +18,12 @@ Titles wrap or trim at UTF-8 boundaries. Home displays up to six recent document
 顶部时间及电量区使用统一固定 28px 字号；首页日期与格言 Banner、内容切换胶囊、底部导航图标保持独立尺寸。首页阅读记录模块坐标固定，月份及星期英文保持标准 34px，七列方块阵列居中。键盘位置与按键格固定，文字在按键可用空间中适配；密集按钮同样按可用空间收敛。阅读正文、目录与阅读工具仍使用独立阅读设置。
 All status text uses fixed 28px type. The home date/quote banner, content capsule and navigation icons retain independent metrics. Calendar geometry stays fixed with 34px month/weekday labels and a centered seven-column array. Keyboard position and key cells stay fixed while labels fit available bounds, as do dense controls. Reading content, TOC and tools retain their independent reading settings.
 
-中英文共用一个系统字体，建议使用覆盖中文与拉丁字符的完整字体，不增加两套语言选择。读取已配置的 fonts 目录并兼容 TF 卡 font 目录及 assets/fonts。默认内建界面字库从 TF 标准字库补充动态标题，用户选择优先；重新插卡遵循已有字体恢复机制。
-Use one complete CJK/Latin system face. Scan configured fonts, the TF font alias and assets/fonts. The default built-in UI face falls back to the TF standard face for dynamic titles; explicit choices take priority and retain existing remount/reload behavior.
+字体文件使用 TF 卡 `fonts` 目录下的 TTF。中文界面的字体列表只显示覆盖中文的字体。英文界面可另选系统字体，未配置时沿用覆盖拉丁字符的通用字体。系统内建字库随固件提供，TF 卡上的 `PicoSans-Medium.ttf` 由设备文件管理、网页和云同步保护。用户直接读写 TF 卡时仍有原始文件访问权限。
+Store TTF fonts in the card's `fonts` directory. The Chinese settings list shows faces with Chinese coverage. The English interface can use its own choice and falls back to the general face when it covers Latin. The built-in face ships with firmware. Device file management, web transfer and cloud sync protect `PicoSans-Medium.ttf`. Direct card access still permits raw file edits.
 
-全新安装后，TF 卡就绪且缺少标准思源黑体时，首页会提示安装。可跳过，再从「设置 → 系统文字」选择「安装标准字库」。下载约 10.5 MB，校验通过后保存到 TF 卡的 `fonts/PicoSans-Medium.ttf`，保留已选字体。也可从资源包离线安装，OFL 许可随字体提供。
+全新安装后，TF 卡就绪且缺少标准思源黑体时，首页会提示安装。可先跳过，之后在「设置 → 系统文字」选择「安装标准字库」。联网安装下载约 10.5 MB，校验通过后将字体保存到 TF 卡 `fonts/PicoSans-Medium.ttf`。已选择的字体保留。也可离线从发行资源包复制字体，并查看附带的 OFL 许可。
 
-After a fresh installation, Home offers to install the standard font once a card is ready and the font is missing. You can skip the prompt and install it later under **Settings → System text**. The 10.5 MB download is verified and saved to `fonts/PicoSans-Medium.ttf` without changing your font choice. The resources package supplies the font and its OFL license for offline installation.
+After a fresh installation, Home offers to install the standard font once a card is ready and the font is missing. You can skip the prompt and use **Settings → System text → Install standard font** later. The download is about 10.5 MB and is saved as `fonts/PicoSans-Medium.ttf` only after verification. Existing font selections are preserved. The release resources package also supplies the font and its OFL license for offline installation.
 
 日期与时间 → 状态栏显示：可隐藏日期但始终显示时间，数字日期提供年-月-日、年/月/日、年.月.日、月-日、月/日五种格式；立即应用，备份可保存，旧备份保留当前日期显示偏好。首页日期 Banner 独立。
 Date & time → Status display: hide the date independently of time; choose YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD, MM-DD or MM/DD. Apply immediately and include preferences in backups; legacy backups retain current status-date preferences. The home date banner remains independent.

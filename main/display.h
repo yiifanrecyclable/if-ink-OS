@@ -24,6 +24,8 @@ extern "C" {
 /// 唤醒后的首个完整目标须清除壁纸；成功后自动恢复常规刷新。/ Clean wallpaper on the first complete post-wake target; ordinary refresh resumes after success.
 void display_resume_clean_next(void);
 bool display_resume_clean_pending(void);
+/// 底栏重新出现时清理其整个区域。/ Clean the complete navigation area when it next appears.
+void display_navigation_clean_next(void);
 
 // LCD 像素时钟：只决定有效像素段占一行的多少，剩下的由行结束段补足——行周期被锁在
 // 波形标定的帧周期上，所以调 pclk 不会让刷新变快，只影响 DMA 的供数余量。12MHz 是
@@ -109,8 +111,8 @@ void guard_draw_result(EpdiyHighlevelState* hl, enum EpdDrawError result);
 /// 同步自然分区刷新，覆盖完整导航；周期全刷保持。/ Synchronous natural regions include navigation and preserve periodic cleanup.
 enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect art);
 
-/// 四主页面底栏统一普通灰阶，等灰保持；主体与封面同步输出，不改阅读出口。
-/// Present soft body, calibrated covers and held-equal footer grays simultaneously without changing reader paths.
+/// 主体、封面与底栏同轮输出，必要时在同一轮完整清理底栏。
+/// Present body, covers and navigation together, including requested footer cleanup in the same scan.
 enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect art,EpdRect navigation);
 
 /// 列表滑动仅以柔和序列输出实际变化区域。/ Scrolling uses soft sequences for real differences only.

@@ -68,9 +68,11 @@ static EpdRect reader_layout_mode_rect(EpdRect grid, int row, int column) {
 static unsigned s_reader_names_shown;
 static bool s_reader_names_settled;
 static const char *reader_font_label(void) {
+    if (s_reader_language == CONTENT_LANGUAGE_VIETNAMESE) return UI_MSG("越南语阅读字体");
     return s_reader_english ? UI_MSG("英文阅读字体") : UI_MSG("阅读字体");
 }
 static uint8_t reader_font_coverage(void) {
+    if (s_reader_language == CONTENT_LANGUAGE_VIETNAMESE) return TTF_COVERAGE_VIETNAMESE;
     return (s_reader_english && !s_reader_localized_cover) ? TTF_COVERAGE_LATIN : TTF_COVERAGE_CHINESE;
 }
 static const ttf_font_item_t *reader_font_item(int index) {
@@ -138,7 +140,7 @@ static void reader_control_label(uint8_t *fb,EpdRect r,const char *text,const ch
     if(value&&*value){char detail[128];copy_text(detail,sizeof(detail),value);fit_fixed_text(detail,reader_px(UI_TEXT_CAPTION),238);reader_control_text(fb,r.x+r.width-12,r.y+r.height/2,UI_TEXT_CAPTION,detail,EPD_DRAW_ALIGN_RIGHT,false);}
 }
 static bool reader_layout_mode_enabled(int row, int column) {
-    if (row == 1 && column == 0 && s_reader_english) return false;
+    if (row == 1 && column == 0 && (s_reader_english || s_reader_language == CONTENT_LANGUAGE_VIETNAMESE)) return false;
     return row == 0 || column != 2 || reader_landscape();
 }
 static void draw_reader_layout_modes(uint8_t *fb, EpdRect grid) {
@@ -244,11 +246,25 @@ static void reader_control_slider(uint8_t *fb,int slider,const char *label,const
     draw_pill_slider(fb,r,"","",value,index,count,0,0);
     ui_hairline(fb,r.y+r.height+8,36,612,UI_GRAY_ITEM_LINE);
 }
+static void reader_progress_status(char *text,size_t cap,unsigned progress){
+    if(s_progress_drag){
+        ui_snprintf(text,cap,UI_MSG("松手跳转至 %u%%"),progress);
+    }else if(book_kind()==BOOK_KIND_EPUB){
+        char pages[40],title[128];
+        ui_snprintf(pages,sizeof(pages),UI_MSG("第 %u/%u 页"),(unsigned)s_page+1,(unsigned)book_layout_page_count());
+        reader_footer_chapter_name(title,sizeof(title));
+        ui_snprintf(text,cap,"%s%s%s",pages,title[0]?" · ":"",title);
+    }else{
+        ui_snprintf(text,cap,UI_MSG("本章 %u/%u 页 · %u/%u 节"),(unsigned)s_page+1,
+                    (unsigned)book_layout_page_count(),(unsigned)s_chapter+1,(unsigned)book_chapter_count());
+    }
+}
+
 static void reader_control_progress(uint8_t *fb){
     int caption=reader_px(UI_TEXT_CAPTION);unsigned progress=s_progress_drag?(unsigned)s_progress_percent:percent(s_page);
     int y=reader_progress_y(),thumb=36+612*(int)progress/100;
     epd_fill_rect((EpdRect){36,y-3,612,6},0xcc,fb);epd_fill_rect((EpdRect){36,y-3,thumb-36,6},0x44,fb);epd_fill_circle(thumb,y,12,0x44,fb);
-    char page[80];if(s_progress_drag)ui_snprintf(page,sizeof(page),UI_MSG("松手跳转至 %u%%"),progress);else ui_snprintf(page,sizeof(page),UI_MSG("本章 %u/%u 页 · %u/%u 节"),(unsigned)s_page+1,(unsigned)book_layout_page_count(),(unsigned)s_chapter+1,(unsigned)book_chapter_count());
+    char page[176];reader_progress_status(page,sizeof(page),progress);
     int page_width=612-(s_jump_back_valid?reader_jump_back_rect().width:0);
     fit_fixed_text(page,caption,page_width);
     reader_control_text(fb,36,y+caption/2+20,UI_TEXT_CAPTION,page,EPD_DRAW_ALIGN_LEFT,false);
@@ -419,7 +435,8 @@ static void reader_control_font_sample(uint8_t *fb){
             int above=0,below=0;ttf_measure_line_px(px,line,&above,&below);ttf_draw_text_px(fb,36,sample.y+(sample.height+above-below)/2,px,line,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);return;
         }
         char sample[160];size_t offset=reader_page_offset(s_page),n=0;
-        const char *example=s_reader_english?"Reading Aa 0123":"阅读 Aa 0123";
+        const char *example=s_reader_language==CONTENT_LANGUAGE_VIETNAMESE?"Đọc sách Aa 0123":
+            s_reader_english?"Reading Aa 0123":"阅读 Aa 0123";
         const char *at=s_text&&offset<s_text_len?s_text+offset:example;
         while(*at&&n<sizeof(sample)-5){if(*at=='\n'||*at=='\r'||*at=='\t'){sample[n++]=' ';++at;continue;}const char *end=at+1;while((*end&0xc0)==0x80)++end;size_t bytes=(size_t)(end-at);memcpy(sample+n,at,bytes);n+=bytes;at=end;}
         sample[n]=0;
@@ -524,7 +541,7 @@ static void draw_reader_panel(uint8_t *fb){
         }else if(s_reader_panel==READER_PANEL_BOOKMARKS){
             reader_bookmarks_t marks={0};bool valid=bookmark_load(&marks);int count=valid?marks.count:0;
             for(int row=0;row<rows&&first+row<count+2;++row){int i=first+row;EpdRect r=reader_control_row(row);
-                if(i==0)reader_control_label(fb,r,bookmark_is_current()?UI_MSG("移除当前位置书签"):UI_MSG("添加当前位置书签"),"");
+                if(i==0)reader_control_label(fb,r,valid&&bookmark_contains_current(&marks)?UI_MSG("移除当前位置书签"):UI_MSG("添加当前位置书签"),"");
                 else if(i==1)reader_control_label(fb,r,s_bookmark_edit?UI_MSG("结束删除书签"):UI_MSG("删除书签模式"),s_bookmark_edit?UI_MSG("开启"):UI_MSG("关闭"));
                 else{reader_bookmark_entry_t *mark=&marks.entries[count-(i-2)-1];char label[160],value[48];if(book_chapter_title(mark->chapter,label,sizeof(label))!=ESP_OK)ui_snprintf(label,sizeof(label),UI_MSG("章节 %u"),mark->chapter+1);ui_snprintf(value,sizeof(value),s_bookmark_edit?UI_MSG("点按删除"):UI_MSG("%u 节 ›"),mark->chapter+1);reader_control_label(fb,r,label,value);}
             }

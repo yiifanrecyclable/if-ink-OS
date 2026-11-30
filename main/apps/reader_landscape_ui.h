@@ -97,6 +97,8 @@ static void wide_pager(uint8_t *fb,int x,int page,int pages,bool jump) {
 static void draw_wide_tools(uint8_t *fb) {
     int x=wide_panel_x(true), width=WIDE_PANE_WIDTH;
     epd_fill_rect((EpdRect){x,0,width,UI_LOCK_WIDTH},UI_GRAY_WHITE,fb);
+    if(s_reader_panel==READER_PANEL_TOOLS&&s_reader_notice[0])
+        wide_text(fb,x+width/2,24,width-48,reader_px(UI_TEXT_CAPTION),s_reader_notice,EPD_DRAW_ALIGN_CENTER);
     int progress=s_progress_drag?s_progress_percent:(int)percent(s_page);
     char values[3][40];
     ui_snprintf(values[0],40,"%d%%",progress);
@@ -112,9 +114,8 @@ static void draw_wide_tools(uint8_t *fb) {
     epd_fill_rect((EpdRect){x+36,WIDE_PROGRESS_Y-3,length,6},0xcc,fb);
     epd_fill_rect((EpdRect){x+36,WIDE_PROGRESS_Y-3,fill,6},0x44,fb);
     epd_fill_circle(x+36+fill,WIDE_PROGRESS_Y,12,0x44,fb);
-    char status[96];
-    if (s_progress_drag) ui_snprintf(status,sizeof(status),UI_MSG("松手跳转至 %u%%"),(unsigned)progress);
-    else ui_snprintf(status,sizeof(status),UI_MSG("本章 %u/%u 页 · %u/%u 节"),(unsigned)s_page+1,(unsigned)book_layout_page_count(),(unsigned)s_chapter+1,(unsigned)book_chapter_count());
+    char status[176];
+    reader_progress_status(status,sizeof(status),(unsigned)progress);
     wide_text(fb,x+36,273,s_jump_back_valid?width-250:width-72,reader_px(UI_TEXT_CAPTION),status,EPD_DRAW_ALIGN_LEFT);
     if(s_jump_back_valid)
         wide_text(fb,x+width-36,273,166,reader_px(UI_TEXT_CAPTION),UI_MSG("返回跳转前"),EPD_DRAW_ALIGN_RIGHT);
@@ -181,15 +182,29 @@ static void draw_wide_toc(app_ctx_t *ctx,uint8_t *fb,int x) {
         if(at==current)epd_fill_rect(r,0xee,fb);
         char number[16],title[160];
         int target=book_toc_entry_target(at);
-        bool beginning=target==BOOK_TOC_START;
-        ui_snprintf(number,sizeof(number),"%02u",beginning?0:(unsigned)target+1);
-        if(beginning) ui_snprintf(title,sizeof(title),"%s",UI_MSG("封面/首页"));
-        else if(book_navigation_title((size_t)target,title,sizeof(title))!=ESP_OK||!title[0])
-            ui_snprintf(title,sizeof(title),UI_MSG("第 %u 节"),(unsigned)target+1);
+        bool epub=book_kind()==BOOK_KIND_EPUB;
+        bool child=epub&&target>=BOOK_TOC_CHILD_BASE;
+        const char *expander=book_toc_expander(target);
+        ui_snprintf(number,sizeof(number),"%02u",target==BOOK_TOC_START?0:(unsigned)target+1);
+        book_toc_target_label(target,title,sizeof(title));
         for(char *p=title;*p;++p)if((unsigned char)*p<32)*p=' ';
-        reader_control_text(fb,r.x+14,r.y+r.height/2,UI_TEXT_CAPTION,number,EPD_DRAW_ALIGN_LEFT,false);
+        int number_y=r.y+r.height/2;
+        int old_title_x=r.x+(epub?124:98);
+        int number_x=epub?x+BOOK_TOC_EPUB_EXPAND_RIGHT+6:r.x+14;
+        int caption=reader_px(UI_TEXT_CAPTION);
+        int title_x=book_toc_compact_title_x(number_x,old_title_x,caption);
+        if(expander) reader_control_text(fb,r.x+14,number_y,UI_TEXT_CAPTION,expander,EPD_DRAW_ALIGN_LEFT,false);
+        if(!child){
+            int width=old_title_x-number_x-12;
+            int px=ui_text_fit_px(UI_TEXT_CAPTION,number,width,caption);
+            int after_number=number_x+ui_text_fixed_width_px(px,number)+12;
+            if(title_x<after_number)title_x=after_number;
+            wide_text(fb,number_x,number_y,width,px,number,EPD_DRAW_ALIGN_LEFT);
+        }
         int reserve=at==current?98:0;
-        wide_text(fb,r.x+98,r.y+r.height/2,r.width-110-reserve,reader_px(UI_TEXT_BODY),title,EPD_DRAW_ALIGN_LEFT);
+        int indent=child?24:0;
+        title_x+=indent;
+        wide_text(fb,title_x,r.y+r.height/2,r.x+r.width-title_x-12-reserve,reader_px(UI_TEXT_BODY),title,EPD_DRAW_ALIGN_LEFT);
         if(reserve)reader_control_text(fb,r.x+r.width-10,r.y+r.height/2,UI_TEXT_CAPTION,UI_MSG("当前"),EPD_DRAW_ALIGN_RIGHT,false);
         ui_hairline(fb,r.y+r.height-1,r.x,r.width,UI_GRAY_ITEM_LINE);
     }
@@ -319,11 +334,12 @@ static void draw_wide_detail(app_ctx_t *ctx,uint8_t *fb,const char *face) {
         }
     }else if(s_reader_panel==READER_PANEL_BOOKMARKS){
         reader_bookmarks_t marks={0};
-        int count=bookmark_load(&marks)?marks.count:0, rows=wide_detail_rows(), first=s_control_page*rows;
+        bool valid=bookmark_load(&marks);
+        int count=valid?marks.count:0, rows=wide_detail_rows(), first=s_control_page*rows;
         for(int row=0;row<rows&&first+row<count+2;++row){
             int i=first+row;
             EpdRect r=wide_at(wide_detail_row(row),x);
-            if(i==0)wide_label(fb,r,bookmark_is_current()?UI_MSG("移除当前位置书签"):UI_MSG("添加当前位置书签"),"");
+            if(i==0)wide_label(fb,r,valid&&bookmark_contains_current(&marks)?UI_MSG("移除当前位置书签"):UI_MSG("添加当前位置书签"),"");
             else if(i==1)wide_label(fb,r,s_bookmark_edit?UI_MSG("结束删除书签"):UI_MSG("删除书签模式"),s_bookmark_edit?UI_MSG("开启"):UI_MSG("关闭"));
             else{
                 reader_bookmark_entry_t *mark=&marks.entries[count-(i-2)-1];

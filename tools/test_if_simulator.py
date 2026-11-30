@@ -51,6 +51,11 @@ with tempfile.TemporaryDirectory(dir=root/'build',prefix='if-ui-isolated-') as t
         for x in (left,right):
             assert all(tone(frame,x,y)==15 for y in range(1136,1216)),(active,x)
         assert any(tone(frame,x,y)==0 for y in range(1154,1199) for x in range(left+60,left+111))
+        for inactive in range(4):
+            if inactive==active:continue
+            tab_left=inactive*171
+            assert tone(frame,tab_left+12,1210)==12,(active,inactive)
+            assert any(tone(frame,x,y)==7 for y in range(1154,1199) for x in range(tab_left+60,tab_left+111)),(active,inactive)
         for x,y in ((left,1136),(right,1215)):
             assert render('baseline-home',events=f't,{x},{y},{x},{y}')['route']==active
     assert render('baseline-home',events='t,426,1176,426,1176')['route']==2

@@ -39,18 +39,19 @@ enum EpdDrawError e0470_page_turn_with_waveform(EpdiyHighlevelState *hl,EpdRect 
 static enum EpdDrawError region_result;
 static int region_calls;
 static int navigation_clean_calls;
+static bool last_navigation_cleanup;
 enum EpdDrawError e0470_update_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,const EpdWaveform *soft,const EpdWaveform *strong,enum EpdDrawMode mode){
     assert(hl&&area.x==0&&area.y==0&&area.width==684&&area.height==1216);
     assert(art.width==684&&soft&&strong&&mode==MODE_GL16);++region_calls;return region_result;
 }
 
-enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,EpdRect nav,const EpdWaveform *soft,const EpdWaveform *strong,const EpdWaveform *nav_wave){
+enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,EpdRect nav,const EpdWaveform *soft,const EpdWaveform *strong,const EpdWaveform *nav_wave,bool clean_navigation){
     assert(nav_wave==display_art_waveform());
     assert(nav.x==0&&nav.y==1136&&nav.width==684&&nav.height==80);
+    last_navigation_cleanup = clean_navigation;
     return e0470_update_regions(hl,area,art,soft,strong,MODE_GL16);
 }
-enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect nav,const EpdWaveform *nav_wave){
-    assert(nav_wave==display_art_waveform());
+enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect nav){
     assert(hl&&area.x==0&&area.y==0&&area.width==684&&area.height==1216);
     assert(nav.x==0&&nav.y==1136&&nav.width==684&&nav.height==80);
     ++navigation_clean_calls;
@@ -250,6 +251,22 @@ int main(void) {
         assert(hl.waveform==&E0470_WAVEFORM);
     }
     update_display_full(&hl);region_calls=navigation_clean_calls=0;draws=clears=0;region_result=EPD_DRAW_SUCCESS;
+    const EpdRect footer = {0,1136,684,80};
+    display_navigation_clean_next();
+    assert(update_display_navigation_page(&hl,(EpdRect){0},footer)==EPD_DRAW_SUCCESS);
+    assert(last_navigation_cleanup && region_calls==1 && !draws && !clears);
+    assert(update_display_navigation_page(&hl,(EpdRect){0},footer)==EPD_DRAW_SUCCESS);
+    assert(!last_navigation_cleanup && region_calls==2);
+    display_navigation_clean_next();
+    region_result=EPD_DRAW_NO_PHASES_AVAILABLE;
+    assert(update_display_navigation_page(&hl,(EpdRect){0},footer)==EPD_DRAW_SUCCESS);
+    assert(last_navigation_cleanup && draws==1 && last_mode==MODE_GC16 &&
+           waveform_at_draw==&E0470_FULL_WAVEFORM && !clears);
+    region_result=EPD_DRAW_SUCCESS;
+    assert(update_display_navigation_page(&hl,(EpdRect){0},footer)==EPD_DRAW_SUCCESS);
+    assert(!last_navigation_cleanup);
+
+    update_display_full(&hl);region_calls=navigation_clean_calls=0;draws=clears=0;
     for(int i=0;i<APP_UI_FAST_GC16_EVERY;++i)
         assert(update_display_navigation_page(&hl,(EpdRect){0,128,684,928},(EpdRect){0,1136,684,80})==EPD_DRAW_SUCCESS);
     assert(region_calls==APP_UI_FAST_GC16_EVERY-1&&navigation_clean_calls==1&&!draws&&!clears);

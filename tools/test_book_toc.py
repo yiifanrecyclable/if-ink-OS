@@ -18,6 +18,7 @@ void epd_draw_circle(int x,int y,int radius,uint8_t color,uint8_t *fb);
 """,
     "book_source.h": """#pragma once
 #include <stddef.h>
+#include "book_subtoc.h"
 typedef int esp_err_t;
 #define ESP_OK 0
 typedef enum {BOOK_KIND_TXT, BOOK_KIND_EPUB, BOOK_KIND_MARKDOWN} book_kind_t;
@@ -25,6 +26,8 @@ book_kind_t book_kind(void);
 size_t book_navigation_count(void);
 esp_err_t book_navigation_title(size_t position, char *out, size_t cap);
 size_t book_navigation_chapter(size_t position);
+bool book_subtoc_expandable(size_t position);
+book_subtoc_view_t book_subtoc_view(void);
 """,
     "book_markdown.h": """#pragma once
 #include <stdbool.h>
@@ -50,6 +53,7 @@ uint8_t app_settings_system_font_size(void);
 #define UI_MSG(text) (text)
 #define ui_snprintf snprintf
 int ui_text_effective_px(int px);
+int ui_text_fit_px(int px,const char *text,int width,int height);
 void ui_clear_page(uint8_t *fb);
 void ui_fill_round_rect(uint8_t *fb, EpdRect r, int radius, uint8_t gray);
 void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontFlags align,bool inverse);
@@ -67,10 +71,14 @@ HARNESS = r'''
 static book_kind_t kind = BOOK_KIND_EPUB;
 static uint8_t system_size = 120;
 static int titles, skip_labels, jump_summary, pager_labels, start_labels, zero_labels, outline_markers, borders;
+static int expansion_x, number_x, number_px, parent_title_x;
+static bool has_subheadings;
 static size_t nav_shift,seen_sources[8];
 static int seen_count;
 book_kind_t book_kind(void){return kind;}
 size_t book_navigation_count(void){return 7;}
+bool book_subtoc_expandable(size_t position){return has_subheadings&&position==1;}
+book_subtoc_view_t book_subtoc_view(void){return (book_subtoc_view_t){.parent=SIZE_MAX};}
 size_t book_markdown_navigation_depth(size_t position){return position==1;}
 bool book_markdown_navigation_children(size_t position){return position==0;}
 bool book_markdown_navigation_expanded(size_t position){return position==0;}
@@ -90,8 +98,10 @@ void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontF
     if(!strcmp(text,"«10")||!strcmp(text,"10»"))++skip_labels;
     if(!strcmp(text,"‹")||!strcmp(text,"›"))++pager_labels;
     if(!strcmp(text,"00"))++zero_labels;
+    if(!strcmp(text,"+")) expansion_x=x;
+    if(!strcmp(text,"02")) { number_x=x; number_px=px; }
     if(!strcmp(text,"−"))++outline_markers;
-    if(strstr(text,"第 99～109 节")) jump_summary++;
+    if(!strcmp(text,"目录第 9 / 14 页")) jump_summary++;
 }
 void ui_text_title_line(uint8_t *fb,EpdRect r,int px,const char *text,uint8_t background){
     (void)fb;(void)background;
@@ -99,10 +109,15 @@ void ui_text_title_line(uint8_t *fb,EpdRect r,int px,const char *text,uint8_t ba
     assert(!strchr(text,'\n') && !strchr(text,'\r') && !strchr(text,'\t'));
     if(kind==BOOK_KIND_MARKDOWN && !titles) assert(r.x==TOC_LEFT+79);
     if(kind==BOOK_KIND_MARKDOWN && titles==1) assert(r.x==TOC_LEFT+79+24);
+    if(kind==BOOK_KIND_EPUB && r.y==book_toc_row_rect(2).y) parent_title_x=r.x;
     if(!strcmp(text,"封面/首页")){assert(r.y==TOC_ROW_TOP);++start_labels;}
     ++titles;
 }
 int ui_text_fixed_width_px(int px,const char *text){int width=0;for(;*text;text++)if(((unsigned char)*text&0xc0)!=0x80)width+=((unsigned char)*text<128?px/2:px);return width;}
+int ui_text_fit_px(int px,const char *text,int width,int height){
+    while(px>16&&(px>height||ui_text_fixed_width_px(px,text)>width))--px;
+    return px;
+}
 bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 esp_err_t book_navigation_title(size_t position,char *out,size_t cap){
     size_t index=book_navigation_chapter(position);
@@ -114,7 +129,7 @@ esp_err_t book_navigation_title(size_t position,char *out,size_t cap){
 size_t book_navigation_chapter(size_t position){return position+nav_shift;}
 int main(void){
     const uint8_t sizes[] = {100,120,140,160};
-    const int expected_rows[] = {11,11,10,10};
+    const int expected_rows[] = {12,12,12,11};
     for (int i=0;i<4;++i) {
         system_size=sizes[i];
         int rows=expected_rows[i];
@@ -134,8 +149,8 @@ int main(void){
     int second_y=book_toc_row_rect(1).y+5;
     assert(book_toc_hit(100,first_y,0,1)==BOOK_TOC_START);
     assert(book_toc_hit(100,second_y,0,8)==0);
-    assert(book_toc_hit(100,first_y,1,12)==10);
-    assert(book_toc_hit(100,second_y,1,12)==-1);
+    assert(book_toc_hit(100,first_y,1,13)==11);
+    assert(book_toc_hit(100,second_y,1,13)==-1);
     assert(book_toc_hit(600,1060,0,8)==BOOK_TOC_SKIP_NEXT);
     assert(book_toc_hit(98,1060,0,80)==BOOK_TOC_SKIP_PREV);
     assert(book_toc_hit(190,1060,0,80)==BOOK_TOC_PREV);
@@ -154,10 +169,19 @@ int main(void){
     char long_title[160]; memset(long_title,'A',sizeof(long_title)-1);long_title[159]=0;
     fit_line(long_title,30,100);assert(strstr(long_title,"…")!=NULL);
     uint8_t fb=0;
-    book_toc_render(&fb,12,1,0,"");
-    assert(titles==11 && skip_labels==2 && pager_labels==2);
-    assert(borders==16 && start_labels==1 && zero_labels==1);
-    book_toc_render(&fb,12,1,1,"");
+    has_subheadings=true;
+    int parent_y=book_toc_row_rect(2).y+5;
+    assert(book_toc_hit(60,second_y,0,13)==0);
+    assert(book_toc_hit(60,parent_y,0,13)==BOOK_TOC_TOGGLE_BASE+1);
+    assert(book_toc_hit(90,parent_y,0,13)==1);
+    book_toc_render(&fb,13,1,0,"");
+    assert(expansion_x >= TOC_LEFT && expansion_x < BOOK_TOC_EPUB_EXPAND_RIGHT);
+    assert(number_x >= BOOK_TOC_EPUB_EXPAND_RIGHT && number_x > expansion_x);
+    int number_end=number_x+ui_text_fixed_width_px(number_px,"02");
+    assert(parent_title_x-number_end==(TOC_LEFT+120-number_end+1)/2);
+    assert(titles==12 && skip_labels==2 && pager_labels==2);
+    assert(borders==17 && start_labels==1 && zero_labels==1);
+    book_toc_render(&fb,13,1,1,"");
     assert(start_labels==1 && zero_labels==1);
     book_toc_render_jump(&fb,168,60);
     assert(jump_summary==1);
@@ -185,5 +209,6 @@ with tempfile.TemporaryDirectory() as tmp:
     output = directory / "test"
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-I", str(directory),
-                    "-I", str(SOURCE.parent), str(harness), "-o", str(output)], check=True)
+                    "-I", str(ROOT / "main/book"), "-I", str(SOURCE.parent),
+                    str(harness), "-o", str(output)], check=True)
     subprocess.run([str(output)], check=True)

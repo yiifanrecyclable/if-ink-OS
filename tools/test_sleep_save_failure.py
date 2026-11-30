@@ -40,17 +40,17 @@ typedef int app_wake_source_t;
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
 enum EpdDrawError {DRAW_OK};
-static bool s_lock_save_confirmed,cache_ok,transfer_ok=true;
-static int waits,caches,pmu,resumes,cleans,clears;
+static bool s_lock_save_confirmed,cache_ok,transfer_ok=true,wallpaper_ok;
+static int waits,caches,pmu,resumes,cleans,clears,fallbacks;
 static bool transfer_busy_after_handoff;
-static uint8_t fb[1],lock_4bpp_bin_start[1];
+static uint8_t fb[1];
 static bool read_pico_transfer_pause_for_sleep(void){return transfer_ok;}
 static void read_pico_transfer_resume_after_sleep(void){resumes++;}
 static void app_time_service_stop(void){}
 static uint8_t *epd_hl_get_framebuffer(void *hl){(void)hl;return fb;}
 static void epd_hl_set_all_white(void *hl){(void)hl;}
-static bool draw_wallpaper(uint8_t *p){(void)p;return true;}
-static void ui_draw_full_image(uint8_t *p,const uint8_t *q){(void)p;(void)q;}
+static bool ui_wallpaper_draw_lock(uint8_t *p){assert(p==fb);return wallpaper_ok;}
+static void ui_wallpaper_draw_lock_fallback(uint8_t *p){assert(p==fb);++fallbacks;}
 static enum EpdDrawError update_display_image_gray(void *hl){(void)hl;return DRAW_OK;}
 static void guard_draw_result(void *hl,enum EpdDrawError result){(void)hl;(void)result;}
 static void app_lock_wait_key_idle(int ms){(void)ms;}
@@ -71,11 +71,13 @@ static int64_t esp_timer_get_time(void){return 1000000;}
 '''+function+r'''
 int main(void){int64_t ignore=0;
  s_lock_save_confirmed=false;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(waits==3&&!caches&&!pmu&&resumes==1&&cleans==1);
+ assert(fallbacks==1);wallpaper_ok=true;
  waits=caches=pmu=0;s_lock_save_confirmed=true;cache_ok=false;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(waits==3&&caches==1&&!pmu);
  waits=caches=pmu=0;s_lock_save_confirmed=true;cache_ok=true;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(waits==3&&caches==1&&pmu==1);
  assert(clears==1);
  waits=caches=pmu=0;s_lock_save_confirmed=true;transfer_busy_after_handoff=true;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(waits==3&&pmu==1&&clears==2);
  waits=caches=pmu=0;transfer_ok=false;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(!waits&&!pmu);
+ assert(fallbacks==1);
  puts("PASS: persistent save/cache/handoff failure retains RAM in light sleep, timeouts stay locked, key wake works, active transfers are protected");}
 '''
 guard = timeout_guard[0] + '\n'

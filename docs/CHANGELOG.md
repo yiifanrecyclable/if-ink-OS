@@ -4,6 +4,14 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 0.2.7 Beta 2 / 2026-11-30
+
+- 书签上限提高到 96 条。升级时保留旧书签，首次增删时使用新版格式。
+- EPUB 目录可展开检测到的子章节。调整目录行数和编号间距。
+- 改善中英混排时连续右标点的换行，并增加越南语书籍的阅读字体支持。
+- 横幅与默认壁纸目录分别设为 `pictures/banner pic` 和 `pictures/wallpaper`，同时兼容旧目录。
+- 改进底部导航栏刷新，调整应用图标，锁屏缺少可用图片时显示文字兜底。
+
 ## 0.2.7 Beta 1 / 2026-11-27
 
 - 设置首页采用「个性化与连接」「系统与设备」两组，默认显示前者。标准标题栏右端显示版本号，列表可分页。/ Organize Settings into two paged groups and show the firmware version at the right of the header.

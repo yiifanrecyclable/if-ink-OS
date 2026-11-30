@@ -153,7 +153,8 @@ bool content_banner_decode(const void *data,size_t size,content_banner_config_t 
     if(loaded.version<3)loaded.text_y=CONTENT_BANNER_TEXT_AUTO;
     loaded.version=3;
     // 随内置示例改名迁移旧默认路径，其他自选图片保持原样。/ Migrate the renamed bundled default without changing other chosen artwork.
-    if(!strcmp(loaded.image,"/sdcard/banner pic/山水示例.png"))snprintf(loaded.image,sizeof(loaded.image),"%s",CONTENT_BANNER_DEFAULT_IMAGE);
+    if(!strcmp(loaded.image,PICO_BANNER_LEGACY_PATH "/山水示例.png"))
+        snprintf(loaded.image,sizeof(loaded.image),"%s",PICO_BANNER_LEGACY_PATH "/默认背景.png");
     *cfg=loaded;return true;
 }
 static esp_err_t banner_read_checked(content_banner_config_t *cfg){
@@ -399,7 +400,7 @@ bool content_english_system_font_valid(const char *path) {
 static const char *english_font_key(bool document) {
     return document ? "md_font_en" : "book_font_en";
 }
-static esp_err_t read_english_font(const char *key, char *path, size_t capacity, bool system) {
+static esp_err_t read_language_font(const char *key, char *path, size_t capacity, bool system) {
     if (!path || !capacity) return ESP_ERR_INVALID_ARG;
     char value[CONTENT_MARKDOWN_FONT_BYTES];
     size_t size = sizeof(value);
@@ -418,16 +419,19 @@ static esp_err_t read_english_font(const char *key, char *path, size_t capacity,
     return ESP_OK;
 }
 esp_err_t content_english_font_checked(bool document, char *path, size_t capacity) {
-    return read_english_font(english_font_key(document), path, capacity, false);
+    return read_language_font(english_font_key(document), path, capacity, false);
 }
 esp_err_t content_english_system_font_checked(char *path, size_t capacity) {
-    return read_english_font("sys_font_en", path, capacity, true);
+    return read_language_font("sys_font_en", path, capacity, true);
+}
+esp_err_t content_vietnamese_font_checked(char *path, size_t capacity) {
+    return read_language_font("book_font_vi", path, capacity, false);
 }
 const char *content_english_font(bool document) {
     static char path[CONTENT_MARKDOWN_FONT_BYTES];
     return content_english_font_checked(document, path, sizeof(path)) == ESP_OK ? path : "";
 }
-static esp_err_t store_english_font(const char *key, const char *path, bool system) {
+static esp_err_t store_language_font(const char *key, const char *path, bool system) {
     if (!(system ? content_english_system_font_valid(path) : content_font_path_valid(path, false))) return ESP_ERR_INVALID_ARG;
     records_handle_t handle;
     esp_err_t err = records_open("if_content", NVS_READWRITE, &handle);
@@ -439,10 +443,13 @@ static esp_err_t store_english_font(const char *key, const char *path, bool syst
 }
 
 esp_err_t content_english_font_set(bool document, const char *path) {
-    return store_english_font(english_font_key(document), path, false);
+    return store_language_font(english_font_key(document), path, false);
 }
 esp_err_t content_english_system_font_set(const char *path) {
-    return store_english_font("sys_font_en", path, true);
+    return store_language_font("sys_font_en", path, true);
+}
+esp_err_t content_vietnamese_font_set(const char *path) {
+    return store_language_font("book_font_vi", path, false);
 }
 
 // 编辑/导出读取保留错误；显示用旧入口仍可采用临时默认值。/ Editing/export preserves errors; legacy display readers may use temporary defaults.

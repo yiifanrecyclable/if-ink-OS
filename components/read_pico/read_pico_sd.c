@@ -8,6 +8,7 @@
  */
 
 #include "read_pico_sd.h"
+#include "../read_pico_media_paths.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -100,12 +101,13 @@ static void ensure_media_dirs(void) {
     if (mkdir("/sdcard/books", 0777) != 0 && errno != EEXIST) {
         ESP_LOGW(TAG, "mkdir books: %d", errno);
     }
-    (void)mkdir("/sdcard/banner pic",0777);
     (void)mkdir("/sdcard/markdown",0777);
     (void)mkdir("/sdcard/markdown/attachments",0777);
-    if (mkdir("/sdcard/pictures", 0777) != 0 && errno != EEXIST) {
+    if (mkdir(PICO_PICTURES_PATH, 0777) != 0 && errno != EEXIST) {
         ESP_LOGW(TAG, "mkdir pictures: %d", errno);
     }
+    (void)mkdir(PICO_BANNER_PATH,0777);
+    (void)mkdir(PICO_WALLPAPER_PATH,0777);
 }
 
 static esp_err_t mount_card(bool format_if_failed) {

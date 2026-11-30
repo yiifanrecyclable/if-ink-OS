@@ -116,6 +116,12 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   assert.match(html,/背景图缩放/);assert.match(html,/日期上下位置/);assert.match(html,/文字上下位置/);
   assert.match(t.nodes.get('storage').textContent, /TF 卡已就绪/);
   assert.equal(t.nodes.get('entries').children.length, 2);
+  for (const [button, path] of [['goBanner','pictures/banner pic'],['goWallpaper','pictures/wallpaper']]) {
+    t.nodes.get(button).onclick();await flush();
+    assert.equal(new URL('http://pico'+t.state.gets.at(-1)).searchParams.get('path'),path);
+    assert.match(vm.runInContext(`fixedFolderDescription(${JSON.stringify(path)})`,t.context),/不可更改/);
+  }
+  t = await setup();
   const folder = t.nodes.get('entries').children[0];
   assert.equal(folder.children[0].children[1].textContent,'默认书籍文件夹（不可更改）');assert.ok(folder.children[1].children.every(b=>b.disabled));
   folder.children[0].children[0].onclick();
@@ -233,9 +239,10 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   const afterDrag = vm.runInContext('[cropX,cropY]', t.context);
   assert.notDeepEqual(afterDrag, beforeDrag);
   await t.nodes.get('wallpaperSend').onclick();
-  assert.equal(t.state.sent.at(-1).url, '/image-upload?name=photo.jpg');
+  assert.equal(t.state.sent.at(-1).url, '/wallpaper-upload?name=photo.jpg');
   assert.match(t.nodes.get('wallpaperResult').textContent, /已保存为锁屏壁纸/);
   assert.equal(t.state.appearancePosts.at(-1).op,'wallpaper');
+  assert.equal(t.state.appearancePosts.at(-1).body.path,'/sdcard/pictures/wallpaper/photo.jpg');
   t=await setup();t.nodes.get('bannerContent').value='网页编辑';
   await vm.runInContext('livePreview()',t.context);assert.equal(t.state.appearancePosts.at(-1).op,'preview');
   assert.match(t.nodes.get('previewLabel').textContent,/实时设备排版/);assert.equal(t.state.appearance.banner.text,'自由阅读');
@@ -274,19 +281,19 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
     t.nodes.get('wallpaperFile').onchange();await flush();await t.nodes.get('wallpaperSend').onclick();
     assert.equal(new URL('http://pico'+t.state.sent[0].url).searchParams.get('name'),name);
     assert.equal(t.state.sent[0].file.type,type);
-    assert.equal(t.state.appearance.wallpaper,'/sdcard/pictures/'+name);
+    assert.equal(t.state.appearance.wallpaper,'/sdcard/pictures/wallpaper/'+name);
   }
   t=await setup({responses:[{status:409,body:{error:'同名文件已存在'}},{status:409,body:{error:'同名文件已存在'}},{status:200,body:{ok:true}}]});
   t.nodes.get('wallpaperFile').files=[{name:'雪山.jpg',size:1000}];t.nodes.get('wallpaperFile').onchange();await flush();await t.nodes.get('wallpaperSend').onclick();
   assert.deepEqual(t.state.sent.map(s=>new URL('http://pico'+s.url).searchParams.get('name')),['雪山.jpg','雪山 (1).jpg','雪山 (2).jpg']);
   assert.ok(t.state.sent.every(s=>!s.url.includes('overwrite')));
-  assert.equal(t.state.appearance.wallpaper,'/sdcard/pictures/雪山 (2).jpg');
+  assert.equal(t.state.appearance.wallpaper,'/sdcard/pictures/wallpaper/雪山 (2).jpg');
   t=await setup({responses:[{status:507,body:{error:'存储空间不足'}}]});
   t.nodes.get('wallpaperFile').files=[{name:'原名.png',size:1000}];t.nodes.get('wallpaperFile').onchange();await flush();await t.nodes.get('wallpaperSend').onclick();
   assert.equal(t.state.sent.length,1);assert.equal(t.state.appearance.wallpaper,'');
   assert.ok(!t.state.appearancePosts.some(p=>p.op==='wallpaper'));
   t=await setup();await vm.runInContext("useDeviceImage('wallpaper','pictures/设备原图.jpg')",t.context);await t.nodes.get('wallpaperSend').onclick();
   assert.equal(new URL('http://pico'+t.state.sent[0].url).searchParams.get('name'),'设备原图.jpg');
-  assert.equal(t.state.appearance.wallpaper,'/sdcard/pictures/设备原图.jpg');
+  assert.equal(t.state.appearance.wallpaper,'/sdcard/pictures/wallpaper/设备原图.jpg');
   console.log('transfer web: uploads/file actions, native preview/save, wallpaper names/MIME/numbered conflicts, failure preservation, text bounds, download and protected actions passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

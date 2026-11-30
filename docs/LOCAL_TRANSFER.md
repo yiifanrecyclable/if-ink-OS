@@ -19,7 +19,7 @@ The browser handles cropping and requests native previews after a 500ms pause. A
 
 ## 文件管理 / Files
 
-支持分页目录、上传、下载、新建文件夹、重命名、复制和删除。根目录中的books、markdown、fonts、pictures、banner pic分别标明默认用途和“不可更改”，目录本身禁止改名、复制、删除或作为修改目标；可正常打开、上传及管理允许操作的子文件。分类上传仍使用books、markdown、fonts、pictures。当前 Banner 使用的图片和明确指定的字体不可覆盖、改名或删除；先更换设置再管理这些资源。
+支持分页目录、上传、下载、新建文件夹、重命名、复制和删除。`books`、`markdown`、`fonts`、`pictures` 和两个图片子目录 `pictures/banner pic`、`pictures/wallpaper` 标有用途。固定目录本身不可改名、复制、删除或作为修改目标，目录内的文件可正常管理。老卡根目录下的 `banner pic` 仍受保护，原有素材和设置路径继续可用。分类上传使用 `books`、`markdown`、`fonts`、`pictures`。当前横幅图片和明确指定的字体受文件操作保护。
 
 Markdown 正文与附件可下载；上传或同名更新继续通过文档导入事务。受管目录的改名、复制和删除不在网页开放，请在设备内容页管理。隐藏缓存不可下载，普通下载仅作为附件发送。首版不提供在线编辑MD/TXT正文。
 
@@ -29,7 +29,7 @@ Browsing, uploads/downloads, folder creation, rename/copy/delete are available. 
 
 - `/appearance` GET读取完整快照，POST `op=preview|banner|wallpaper|font-match|font-release` 提交草稿。正文上限3071字节，必须带当前revision；日期和文字不是烘焙进背景的静态图层。
 - `/font-stage` PUT只接受32位小写十六进制令牌命名的TTF，写入`.web-fonts`；匹配、释放与正式安装由UI任务串行处理。`font-match`按完整文件字节查重，保存不得直接持久化临时路径。
-- `/banner-upload` PUT上传至`banner pic`，图片上限2MiB；应用前另验证可解码与尺寸。`/image-upload?wallpaper=1`旧直接应用入口已禁用。
+- `/banner-upload` 和 `/wallpaper-upload` 分别将编辑区生成的图片上传到 `pictures/banner pic` 和 `pictures/wallpaper`，单张上限 2 MiB。应用设置前另行验证解码和尺寸。`/image-upload` 继续用于上传普通图片，旧直接应用参数 `wallpaper=1` 仍被拒绝。
 - `/file?path=...` GET只读TF内公开相对路径；分段检查隐藏/越界路径，流式发送并核对完整长度，以附件、octet-stream、nosniff输出。
 - HTTP/UI单请求桥接以双引用持有任务。HTTP超时后，处理任务完成前仍保持存储busy；停止先取消pending再等待HTTP退出。排版和提交只在UI任务执行；预览不改变传输显示状态。
 - 字体须核对实际加载路径和文字覆盖，不能只看`ttf_font_open`的返回码。快照保存失败尝试恢复原值，但回退失败仍可能存在，必须保留“重新读取核实”的结果表述。

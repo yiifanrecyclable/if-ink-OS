@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include "nvs.h"
 #include "record_store.h"
+#include "book_bookmarks.h"
 
 #define HISTORY_MAX_RECORDS 512
 #define HISTORY_MAX_VALUE 4096
@@ -56,7 +57,15 @@ static bool valid_record(unsigned ns, uint8_t type, const char *key, const uint8
         if (!strcmp(key, "heatmap")) return type == NVS_TYPE_BLOB && len == 244 && magic == UINT32_C(0x52504831);
         return false;
     }
-    if (ns == 2) return book_key(key, 'm') && type == NVS_TYPE_BLOB && len >= 300;
+    if (ns == 2) {
+        bool current = book_key(key, 'v');
+        if ((!current && !book_key(key, 'm')) || type != NVS_TYPE_BLOB) return false;
+        const char *path = bookmark_record_path(data, len, current);
+        if (!path) return false;
+        char expected[11];
+        bookmark_key_for(path, current, expected);
+        return !strcmp(key, expected);
+    }
     if (ns == 3) return book_key(key, 'f') && type == NVS_TYPE_U8 && len == 1 && data[0] <= 1;
     if (ns == 4) return book_key(key, 't') && type == NVS_TYPE_BLOB && len >= 4;
     if(ns==6){
@@ -67,7 +76,8 @@ static bool valid_record(unsigned ns, uint8_t type, const char *key, const uint8
         }
         if(!strcmp(key,"md_font"))return type==NVS_TYPE_STR&&len<=CONTENT_MARKDOWN_FONT_BYTES&&
             data[len-1]==0&&strnlen((const char *)data,len)==len-1&&content_markdown_font_valid((const char *)data);
-        if(!strcmp(key,"book_font_en")||!strcmp(key,"md_font_en")||!strcmp(key,"sys_font_en"))return type==NVS_TYPE_STR&&
+        if(!strcmp(key,"book_font_en")||!strcmp(key,"md_font_en")||!strcmp(key,"sys_font_en")||
+           !strcmp(key,"book_font_vi"))return type==NVS_TYPE_STR&&
             len<=CONTENT_MARKDOWN_FONT_BYTES&&data[len-1]==0&&strnlen((const char *)data,len)==len-1&&
             (!strcmp(key,"sys_font_en")?content_english_system_font_valid((const char *)data):
                                          content_home_quote_font_valid((const char *)data));
@@ -138,13 +148,6 @@ bool book_history_record_valid(const char *space,uint8_t type,const char *key,co
         size_t n=strnlen(value,bytes);if(!n||n>=288||n+2>bytes)return false;
         size_t title=bytes-n-1;if(title>121||strnlen((const char*)v+n+1,title)!=title-1||title<2)return false;
         path=value;path_cap=n+1;prefix='t';
-    }
-    if(!strcmp(space,"rp_marks")){
-        uint32_t magic=0;memcpy(&magic,value,4);
-        if(magic==UINT32_C(0x52504d31)&&bytes==304){path=(const char*)v+14;path_cap=288;}
-        else if(magic==UINT32_C(0x52504d32)&&bytes==588){uint16_t count;memcpy(&count,v+8,2);if(count>24)return false;path=(const char*)v+12;path_cap=288;}
-        else return false;
-        prefix='m';
     }
     if(path){size_t n=strnlen(path,path_cap);if(!n||n==path_cap)return false;char expected[11];
         snprintf(expected,sizeof(expected),"%c_%08lx",prefix,(unsigned long)hash_bytes(UINT32_C(2166136261),path,n));

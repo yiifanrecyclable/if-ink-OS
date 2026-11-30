@@ -10,6 +10,7 @@
 #include "book/record_store.h"
 #include "book/storage_maintenance.h"
 #include "book/book_history_backup.h"
+#include "book/book_bookmarks.h"
 #include "book/book_progress.h"
 #include "book/book_title.h"
 #include "book/content_library.h"
@@ -85,19 +86,50 @@ int main(int argc,char **argv){
         assert(content_set_english_hyphenation(false)==ESP_OK);
         assert(content_english_system_font_set("builtin")==ESP_OK);
         assert(content_english_font_set(false,"/sdcard/fonts/English.ttf")==ESP_OK);
+        assert(content_vietnamese_font_set("/sdcard/fonts/Vietnamese.ttf")==ESP_OK);
+        legacy_reader_bookmark_t legacy={.magic=BOOKMARK_V1,.file_size=512,.chapter=2,.byte_off=24,
+            .path="/sdcard/books/old-mark.epub"};
+        reader_bookmarks_t prior={.magic=BOOKMARK_V2,.file_size=512,.count=BOOKMARK_V2_MAX,
+            .path="/sdcard/books/v2-mark.epub"};
+        reader_bookmarks_t marks={.magic=BOOKMARK_V3,.file_size=512,.count=BOOKMARK_MAX,
+            .path="/sdcard/books/new-mark.epub"};
+        char old_key[11],prior_key[11],key[11];
+        bookmark_key(legacy.path,old_key);bookmark_key(prior.path,prior_key);bookmark_key_for(marks.path,true,key);
+        for(unsigned i=0;i<BOOKMARK_MAX;++i){
+            marks.entries[i]=(reader_bookmark_entry_t){.chapter=2,.byte_off=i*3,.saved_s=UINT32_C(1704067200)+i};
+            if(i<BOOKMARK_V2_MAX)prior.entries[i]=marks.entries[i];
+        }
+        raw("rp_marks",old_key,NVS_TYPE_BLOB,&legacy,sizeof(legacy));
+        raw("rp_marks",prior_key,NVS_TYPE_BLOB,&prior,bookmark_v3_size(BOOKMARK_V2_MAX));
+        records_handle_t h;assert(records_open("rp_marks",NVS_READWRITE,&h)==ESP_OK);
+        assert(records_set_blob(h,key,&marks,sizeof(marks))==ESP_OK);
+        assert(!book_history_record_valid("rp_marks",NVS_TYPE_BLOB,key,&marks,sizeof(marks)-1));
+        assert(!book_history_record_valid("rp_marks",NVS_TYPE_BLOB,prior_key,&marks,sizeof(marks)));
         f=fopen("build/simulator/history.bin","w+b");assert(f);assert(!book_history_backup_write(f));
         rewind(f);assert(book_history_backup_validate(f));
+        assert(records_erase_key(h,key)==ESP_OK);
         content_document_layout_t updated=initial;updated.margin=8;
         assert(content_document_layout_save(&updated)==ESP_OK);
         assert(content_set_english_hyphenation(true)==ESP_OK);
         assert(content_english_system_font_set("/sdcard/fonts/Replaced.ttf")==ESP_OK);
         assert(content_english_font_set(false,"")==ESP_OK);
+        assert(content_vietnamese_font_set("")==ESP_OK);
         rewind(f);assert(!book_history_backup_restore(f));fclose(f);
+        reader_bookmarks_t restored;
+        size_t n=sizeof(restored);
+        assert(records_get_blob(h,key,&restored,&n)==ESP_OK&&n==sizeof(marks)&&!memcmp(&restored,&marks,n));
+        n=sizeof(restored);
+        assert(records_get_blob(h,prior_key,&restored,&n)==ESP_OK&&n==bookmark_v3_size(BOOKMARK_V2_MAX)&&!memcmp(&restored,&prior,n));
+        n=sizeof(restored);
+        assert(records_get_blob(h,old_key,&restored,&n)==ESP_OK&&n==sizeof(legacy)&&!memcmp(&restored,&legacy,n));
+        records_close(h);
         assert(content_document_layout_load(&updated)==ESP_OK&&!memcmp(&updated,&initial,sizeof(updated)));
         assert(!content_english_hyphenation());
         assert(content_set_english_hyphenation(true)==ESP_OK);
         char english[160];assert(content_english_system_font_checked(english,sizeof(english))==ESP_OK&&!strcmp(english,"builtin"));
         assert(!strcmp(content_english_font(false),"/sdcard/fonts/English.ttf"));
+        char vietnamese[160];assert(content_vietnamese_font_checked(vietnamese,sizeof(vietnamese))==ESP_OK);
+        assert(!strcmp(vietnamese,"/sdcard/fonts/Vietnamese.ttf"));
         assert(exists("wifi","password"));puts("PASS merged backup/restore and credentials preserved");return 0;
     }
     if(!strcmp(argv[1],"source-changed")){

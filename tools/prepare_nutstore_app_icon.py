@@ -18,11 +18,10 @@ if sha256(source).hexdigest() != expected:
     parser.error("Logo does not match the referenced Nutstore artwork")
 
 width, height = 96, 66
-background = 0xee
 with Image.open(args.logo) as logo:
     emblem = logo.convert("RGBA").crop((1, 2, 81, 57))
 emblem = emblem.resize((width, height), Image.Resampling.LANCZOS)
-tile = Image.new("RGBA", emblem.size, (background, background, background, 255))
+tile = Image.new("RGBA", emblem.size, "white")
 gray = Image.alpha_composite(tile, emblem).convert("L")
 levels = [(value + 8) // 17 for value in gray.tobytes()]
 packed = bytes(left | (right << 4) for left, right in zip(levels[::2], levels[1::2]))
@@ -34,7 +33,6 @@ lines = [
     "#pragma once",
     f"#define NUTSTORE_APP_ICON_WIDTH {width}",
     f"#define NUTSTORE_APP_ICON_HEIGHT {height}",
-    f"#define NUTSTORE_APP_ICON_BACKGROUND 0x{background:02x}",
     "static const unsigned char nutstore_app_icon[] = {",
 ]
 for start in range(0, len(packed), 16):

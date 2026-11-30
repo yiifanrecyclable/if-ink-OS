@@ -128,10 +128,11 @@ static app_redraw_t reader_panel_item(app_ctx_t *ctx,int i,uint16_t x,uint16_t y
     }else if(s_reader_panel==READER_PANEL_BOOKMARKS){
         if(i==0){(void)bookmark_toggle();return APP_REDRAW_PAGE;}
         if(i==1){s_bookmark_edit=!s_bookmark_edit;return APP_REDRAW_PAGE;}
-        reader_bookmarks_t marks={0};if(!bookmark_load(&marks)||i-2>=marks.count)return APP_REDRAW_NONE;
-        int at=marks.count-(i-2)-1;
-        if(s_bookmark_edit){s_bookmark_selected=UINT32_C(1)<<at;s_bookmark_delete_confirm=true;return APP_REDRAW_PAGE;}
-        reader_bookmark_entry_t mark=marks.entries[at];reader_remember_jump();
+        reader_bookmark_entry_t mark;
+        size_t selection=bookmark_list_item((size_t)(i-2),&mark);
+        if(!selection)return APP_REDRAW_NONE;
+        if(s_bookmark_edit){s_bookmark_selected=selection;s_bookmark_delete_confirm=true;return APP_REDRAW_PAGE;}
+        reader_remember_jump();
         if(load_saved_chapter(ctx,mark.chapter,mark.byte_off)){s_reader_panel=READER_PANEL_NONE;save_progress();}return APP_REDRAW_PAGE;
     }else if(s_reader_panel==READER_PANEL_REFRESH_SETTINGS||s_reader_panel==READER_PANEL_TURN_SETTINGS||s_reader_panel==READER_PANEL_STATS||s_reader_panel==READER_PANEL_STATS_RECENT){
         if(i==0)return reader_show_panel(READER_PANEL_BASIC);

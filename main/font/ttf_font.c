@@ -1543,8 +1543,10 @@ static bool pack_glyph_tree(int root_gid) {
         return true;
     }
     if (root_gid < 0 || root_gid >= num_glyphs) return true;
+    packed_root = -1;
 
     int tree[TTF_TREE_MAX];
+    uint32_t starts[TTF_TREE_MAX];
     int tree_n = 0;
     tree[tree_n++] = root_gid;
 
@@ -1572,8 +1574,14 @@ static bool pack_glyph_tree(int root_gid) {
                 )) {
                 used = varied;
             }
+        } else if (tree_n > 1) {
+            // 邻接字形共享 loca 槽，为空组件保留可读的零轮廓记录。
+            // Adjacent glyphs share a loca slot. Give empty components an explicit empty outline.
+            used = 10;
+            if (used > TTF_GLYF_ARENA - packed) return false;
+            memset(blob, 0, used);
         }
-        set_work_loca(gid, packed);
+        starts[i] = packed;
         packed += used;
         packed = (packed + 3u) & ~3u;
         if (packed > TTF_GLYF_ARENA) return false;
@@ -1582,6 +1590,9 @@ static bool pack_glyph_tree(int root_gid) {
             return false;
         }
     }
+    // glyf 窗口按发现顺序填充；相邻 ID 的起点优先于上一个字形的尾偏移。
+    // The glyf window follows discovery order. If IDs are adjacent, their true starts take priority.
+    for (int i = 0; i < tree_n; ++i) set_work_loca(tree[i], starts[i]);
     packed_root = root_gid;
     packed_weight = current_weight;
     return true;
@@ -2034,6 +2045,22 @@ bool ttf_font_has_text(const char *text) {
     return true;
 }
 
+static bool face_covers_text(const stbtt_fontinfo *face, unsigned glyphs, const char *sample) {
+    while (*sample) {
+        unsigned glyph = (unsigned)stbtt_FindGlyphIndex(face, (int)decode_utf8(&sample));
+        if (!glyph || glyph >= glyphs) return false;
+    }
+    return true;
+}
+
+// 检查预组合越南语字形。/ Check the precomposed Vietnamese alphabet.
+static const char vietnamese_alphabet[] = "ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝàáâãèéêìíòóôõùúý"
+    "ĂăĐđĨĩŨũƠơƯưẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹ";
+
+bool ttf_font_has_vietnamese(void) {
+    return font_ready && face_covers_text(&font_info, num_glyphs, vietnamese_alphabet);
+}
+
 void ttf_set_weight(int wght) {
     current_weight = clamp_weight(wght);
 }
@@ -2454,12 +2481,12 @@ static uint8_t probe_coverage(uint8_t *cmap, uint32_t size, unsigned glyphs) {
         unsigned glyph = (unsigned)stbtt_FindGlyphIndex(&face, cp);
         if (!glyph || glyph >= glyphs) return 0;
     }
-    const char *sample = "中文大小上下左右年月日文章人天地、。，";
-    while (*sample) {
-        unsigned glyph = (unsigned)stbtt_FindGlyphIndex(&face, (int)decode_utf8(&sample));
-        if (!glyph || glyph >= glyphs) return TTF_COVERAGE_LATIN;
-    }
-    return TTF_COVERAGE_LATIN | TTF_COVERAGE_CHINESE;
+    uint8_t coverage = TTF_COVERAGE_LATIN;
+    if (face_covers_text(&face, glyphs, "中文大小上下左右年月日文章人天地、。，"))
+        coverage |= TTF_COVERAGE_CHINESE;
+    if (face_covers_text(&face, glyphs, vietnamese_alphabet))
+        coverage |= TTF_COVERAGE_VIETNAMESE;
+    return coverage;
 }
 
 static bool coverage_read(int fd, uint32_t offset, void *data, size_t size) {
@@ -2475,7 +2502,7 @@ static bool coverage_read(int fd, uint32_t offset, void *data, size_t size) {
 }
 
 uint8_t ttf_font_path_coverage(const char *path) {
-    if (ttf_font_path_is_builtin(path)) return TTF_COVERAGE_LATIN | TTF_COVERAGE_CHINESE;
+    if (ttf_font_path_is_builtin(path)) return TTF_COVERAGE_LATIN | TTF_COVERAGE_CHINESE | TTF_COVERAGE_VIETNAMESE;
     int fd = open(path, O_RDONLY);
     if (fd < 0) return 0;
     uint8_t header[12 + 32 * 16], maxp[6];

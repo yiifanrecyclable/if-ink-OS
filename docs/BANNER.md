@@ -4,11 +4,11 @@
 
 Long-press the Home banner, or use Settings → Display & Personalization → Home Banner for an in-place preview. Background, date and text are independent layers. Changes remain drafts until Save; Cancel or leaving the editor discards them.
 
-- 背景：在同一个选择页选“无背景图”或直接浏览 TF 文件夹选择 PNG/JPG/JPEG，默认从根目录 `banner pic` 开始浏览。图片保持原比例居中铺满 684×300 区域，超出部分裁切；单图最大 2 MiB。选图页底部显示格式、推荐尺寸和缩放裁切说明。系统示例为左侧思考猩猩、右侧留白的白底灰度 PNG，TF路径为 `banner pic/默认背景.png`。
+- 背景可在同一页关闭，或浏览 PNG、JPG、JPEG 缩略图。选择器默认打开 `pictures/banner pic`，有旧目录的卡可从「旧版横幅」继续选图。图片等比例居中铺满 684×300 区域，超出部分裁切，单图最大 2 MiB。选图页底部显示格式、尺寸和首页加载速度提示。
 - 日期：独立开启/关闭，通过“高度调节”同行右侧短滑块移动，范围为 Banner 顶部以下 4–260px。
 - 文字：独立开启/关闭，开启后显示正文级“编辑内容”“选择字体”“对齐方式”“高度调节”。字号 48–120px 滑块收在字体选择页，文字最多四行，可通过键盘“换行”手动分行；格言左右安全边距为18px，换行与四种对齐共用648px宽度；四种水平对齐图标位于标题同行，高度通过同行右侧短滑块在整个 Banner 内调节，按实际字形高度限制边界。
 
-- Background: choose None or browse TF PNG/JPG/JPEG images on the same selection page, starting in `banner pic`. Images preserve aspect ratio and fill/crop the 684×300 area, with a 2 MiB file limit. The bundled grayscale PNG places a thoughtful ape at left on a white background, at `banner pic/默认背景.png`.
+- Choose no background or browse PNG, JPG, and JPEG thumbnails in `pictures/banner pic`. A Legacy banners folder links to existing artwork on upgraded cards. Images fill the 684×300 area with centered cropping and a 2 MiB limit.
 - Date: toggle independently and move vertically using a short slider on the right of the Height row between offsets 4 and 260px.
 - Text: toggle independently; when enabled, edit content, choose font or adjust placement. The font page includes the 48–120px size slider. Text supports up to four lines, including manual breaks through the keyboard’s Newline button, with four inline horizontal alignment controls and a short inline height slider spanning the full banner height, constrained by actual ink height.
 
@@ -34,6 +34,6 @@ With artwork enabled, the banner divider spans the full screen width. The Banner
 
 ## 内置可选底图 / Bundled optional artwork
 
-从0.1.4起，固件携带思考大猩猩原图（684×300 PNG），开机或插卡挂载成功时释放到 `banner pic/思考大猩猩.png`。释放采用临时文件、长度及CRC校验；缺卡暂缓，同名已有文件不覆盖。只提供可选文件，不修改Banner的开启状态、背景选择、文字、字体或位置。
+固件在卡就绪后将可选的思考大猩猩图片安装到 `pictures/banner pic/思考大猩猩.png`。安装通过临时文件和校验保护同名已有文件。老卡上的横幅素材和保存的背景路径继续使用。
 
-The 0.1.4 image is installed after media becomes ready, verified before renaming, and never overwrites existing artwork or alters Banner preferences.
+The optional artwork is verified and installed as `pictures/banner pic/思考大猩猩.png` when the card is ready. Existing files and saved background paths are preserved.

@@ -19,6 +19,7 @@
 #include "../font/font_path_policy.h"
 #include "nvs.h"
 #include "record_store.h"
+#include "book_bookmarks.h"
 #include "shelf_perf.h"
 #include "esp_timer.h"
 #include <dirent.h>
@@ -241,23 +242,17 @@ static bool hash_asset(digest_t *h, const char *path) {
         digest_update(h, sum, 32);
     return ok && hashed;
 }
-static void marks_key(const char *path,char key[11]){
-    uint32_t hash=UINT32_C(2166136261);
-    for(const unsigned char *p=(const unsigned char *)path;*p;++p)hash=(hash^*p)*UINT32_C(16777619);
-    snprintf(key,11,"m_%08lx",(unsigned long)hash);
-}
-static esp_err_t read_marks(records_handle_t h,const char *key,const char *path,uint8_t **data,size_t *size,size_t *offset){
+static esp_err_t read_marks(records_handle_t h,const char *key,const char *path,bool current,uint8_t **data,size_t *size,size_t *offset){
     esp_err_t err=records_get_blob(h,key,NULL,size);
     if(err!=ESP_OK)return err;
+    if(!*size||*size>sizeof(reader_bookmarks_t))return ESP_ERR_INVALID_SIZE;
     *data=malloc(*size);
     if(!*data)return ESP_ERR_NO_MEM;
     err=records_get_blob(h,key,*data,size);
     if(err!=ESP_OK)return err;
-    uint32_t magic=0;
-    if(*size>=4)memcpy(&magic,*data,4);
-    *offset=magic==UINT32_C(0x52504d31)?14:magic==UINT32_C(0x52504d32)?12:SIZE_MAX;
-    if(*offset==SIZE_MAX||*size<*offset+LOCAL_PATH_MAX||
-       !memchr(*data+*offset,0,LOCAL_PATH_MAX)||strcmp((char *)*data+*offset,path))return ESP_ERR_INVALID_STATE;
+    const char *stored=bookmark_record_path(*data,*size,current);
+    if(!stored||strcmp(stored,path))return ESP_ERR_INVALID_STATE;
+    *offset=(const uint8_t *)stored-*data;
     return ESP_OK;
 }
 static esp_err_t clear_reader(const char *path){
@@ -266,12 +261,15 @@ static esp_err_t clear_reader(const char *path){
     records_handle_t h;
     err=records_open("rp_marks",NVS_READWRITE,&h);
     if(err!=ESP_OK)return err;
-    char key[11];marks_key(path,key);
-    uint8_t *data=NULL;size_t size=0,offset=0;
-    err=read_marks(h,key,path,&data,&size,&offset);
-    free(data);
-    if(err==ESP_OK)err=records_erase_key(h,key);
-    if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;
+    // 先删旧记录，避免中途失败让旧书签重新出现。/ Clear legacy first so interrupted cleanup cannot resurrect it.
+    for(int current=0;current<=1&&err==ESP_OK;++current){
+        char key[11];bookmark_key_for(path,current,key);
+        uint8_t *data=NULL;size_t size=0,offset=0;
+        err=read_marks(h,key,path,current,&data,&size,&offset);
+        free(data);
+        if(err==ESP_OK)err=records_erase_key(h,key);
+        if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;
+    }
     if(err==ESP_OK)err=records_commit(h);
     records_close(h);
     return err;
@@ -280,19 +278,22 @@ static esp_err_t copy_marks(const char *source,const char *target){
     records_handle_t h;
     esp_err_t err=records_open("rp_marks",NVS_READWRITE,&h);
     if(err!=ESP_OK)return err;
-    char from[11],to[11];marks_key(source,from);marks_key(target,to);
-    uint8_t *data=NULL;size_t size=0,offset=0;
-    err=read_marks(h,from,source,&data,&size,&offset);
-    if(err==ESP_OK){
-        if(!strcmp(from,to))err=ESP_ERR_INVALID_STATE;
-        else{
-            memset(data+offset,0,LOCAL_PATH_MAX);
+    for(int current=0;current<=1&&err==ESP_OK;++current){
+        char from[11],to[11];
+        bookmark_key_for(source,current,from);
+        bookmark_key_for(target,current,to);
+        if(!strcmp(from,to)){err=ESP_ERR_INVALID_STATE;break;}
+        uint8_t *data=NULL;size_t size=0,offset=0;
+        err=read_marks(h,from,source,current,&data,&size,&offset);
+        if(err==ESP_OK){
+            memset(data+offset,0,BOOK_STORE_PATH_MAX);
             memcpy(data+offset,target,strlen(target)+1);
             err=records_set_blob(h,to,data,size);
-            if(err==ESP_OK)err=records_commit(h);
-        }
-    }else if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;
-    free(data);records_close(h);
+        }else if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;
+        free(data);
+    }
+    if(err==ESP_OK)err=records_commit(h);
+    records_close(h);
     return err;
 }
 typedef esp_err_t (*local_doc_visit_t)(const char *,const struct stat *,void *);

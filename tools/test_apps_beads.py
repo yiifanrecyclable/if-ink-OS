@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     assert all(grid_tone(x,y)==11 for x in range(684) for y in (80,393,706,1019))
     for x,y in centers:
         assert any(grid_tone(ix,iy)<9 for ix in range(x-38,x+39) for iy in range(y-66,y+8))
+        assert grid_tone(x-53,y-32)==grid_tone(x+53,y-32)==15
     for event in (tap(342,549),tap(570,549),tap(114,863),tap(342,863),tap(570,863),tap(64,1092),tap(620,1092),
                   'k,0,0,0,0','k,2,0,0,0','a,550,600,110,600','t,114,236,342,236'):
         state=render('files-0',event,-1)

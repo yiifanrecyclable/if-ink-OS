@@ -46,11 +46,13 @@ void display_flash_end(void) { xSemaphoreGiveRecursive(s_output_lock); }
 static const char* TAG = "read_pico";
 static bool s_bulk_io;
 static bool s_resume_clean;
+static bool s_navigation_clean;
 static bool s_landscape_water_interrupted;
 static int s_pclk_mhz = DISPLAY_PCLK_DEFAULT_MHZ;
 
 void display_resume_clean_next(void) { DISPLAY_GUARD; s_resume_clean=true; }
 bool display_resume_clean_pending(void) { DISPLAY_GUARD; return s_resume_clean; }
+void display_navigation_clean_next(void) { DISPLAY_GUARD; s_navigation_clean = true; }
 
 void display_set_bulk_io(bool active) {
     DISPLAY_GUARD;
@@ -138,7 +140,7 @@ static enum EpdDrawError resume_clean(EpdiyHighlevelState *hl) {
         retry.b = result;
 #endif
     }
-    if(result==EPD_DRAW_SUCCESS)s_resume_clean=false;
+    if(result==EPD_DRAW_SUCCESS){s_resume_clean=false;s_navigation_clean=false;}
     s_page_refreshes=0;
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return result;
 }
@@ -266,6 +268,7 @@ enum EpdDrawError update_display_full(EpdiyHighlevelState* hl) {
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
     epd_poweron();
     enum EpdDrawError result = hl_update(hl, &E0470_WAVEFORM, MODE_GC16, true, NULL, false);
+    if (result == EPD_DRAW_SUCCESS) s_navigation_clean = false;
     rails_keepalive();
     return result;
 }
@@ -290,9 +293,8 @@ enum EpdDrawError update_display_home_clean(EpdiyHighlevelState* hl){
     if(s_resume_clean)return resume_clean(hl);
     use_scan_for(&E0470_FULL_WAVEFORM,MODE_GC16);
     epd_poweron();
-    // 首页强刷只改变主体策略，底栏与其余主页采用相同校准；无第二轮输出。
-    // Home cleanup changes the body only; its footer shares the other roots' calibration without a second pass.
-    enum EpdDrawError result=e0470_update_navigation_clean(hl,(EpdRect){0,0,684,1216},(EpdRect){0,1136,684,80},display_art_waveform());
+    // 强刷覆盖主体与底栏，不增加第二轮扫描。/ Clean body and footer without a second scan.
+    enum EpdDrawError result=e0470_update_navigation_clean(hl,(EpdRect){0,0,684,1216},(EpdRect){0,1136,684,80});
     if(result==EPD_DRAW_NO_PHASES_AVAILABLE){
         epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
         result=epd_hl_update_screen_full(hl,MODE_GC16,25);
@@ -304,6 +306,8 @@ enum EpdDrawError update_display_home_clean(EpdiyHighlevelState* hl){
         result=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
     }
     s_page_refreshes=0;
+    if (result == EPD_DRAW_SUCCESS) s_navigation_clean = false;
+    ESP_LOGI(TAG, "navigation and body cleanup result=%d", result);
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return result;
 }
 
@@ -447,12 +451,15 @@ enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect
     if(no_art)art=(EpdRect){0,0,684,1216};
     use_scan_for(&E0470_WAVEFORM,MODE_GL16);
     epd_poweron();
-    // 采用kiikoread普通模式：文字柔和、封面保留校准灰阶，同时输出；底栏独立保持等灰。
-    // Follow kiikoread ordinary mode: present soft text and calibrated covers together, holding unchanged footer grays.
+    const bool clean_navigation = s_navigation_clean;
+    // 恢复底栏时只加重底栏序列，主体与封面按原有策略同步输出。
+    // On reentry, strengthen only the footer while body and covers retain their existing profiles.
     enum EpdDrawError err=e0470_update_navigation_regions(hl,(EpdRect){0,0,684,1216},art,navigation,
-        display_natural_waveform(),no_art?display_natural_waveform():display_art_waveform(),display_art_waveform());
+        display_natural_waveform(),no_art?display_natural_waveform():display_art_waveform(),
+        display_art_waveform(),clean_navigation);
     if(err==EPD_DRAW_NO_PHASES_AVAILABLE){
-        epd_hl_waveform(hl,&E0470_WAVEFORM);err=epd_hl_update_screen_full(hl,MODE_GL16,25);
+        epd_hl_waveform(hl,clean_navigation?&E0470_FULL_WAVEFORM:&E0470_WAVEFORM);
+        err=epd_hl_update_screen_full(hl,clean_navigation?MODE_GC16:MODE_GL16,25);
     }else if(err!=EPD_DRAW_SUCCESS){
         // 不把半途光学状态当作参考帧；失败统一重建完整目标。/ Never treat an interrupted optical state as the baseline; rebuild the complete target after failure.
         if(err & EPD_DRAW_EMPTY_LINE_QUEUE){
@@ -462,6 +469,8 @@ enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect
         err=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
         s_page_refreshes=0;
     }
+    if (err == EPD_DRAW_SUCCESS) s_navigation_clean = false;
+    if (clean_navigation) ESP_LOGI(TAG, "navigation reentry cleanup result=%d", err);
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return err;
 }
 

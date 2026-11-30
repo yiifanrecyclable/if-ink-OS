@@ -15,6 +15,7 @@
 #include "esp_err.h"
 #include "html_text.h"
 #include "content_language.h"
+#include "book_subtoc.h"
 
 typedef struct book_epub book_epub_t;
 /// 打开 EPUB；失败时 out 置空，成功后由 close 释放。/ Open EPUB; clear out on failure, close owns successful cleanup.
@@ -30,6 +31,11 @@ size_t book_epub_navigation_chapter(book_epub_t *book, size_t position);
 esp_err_t book_epub_navigation_title(book_epub_t *book, size_t position, char *buf, size_t cap);
 const char *book_epub_navigation_anchor(book_epub_t *book, size_t position);
 size_t book_epub_navigation_source_offset(book_epub_t *book, size_t position);
+bool book_epub_subtoc_expandable(book_epub_t *book, size_t position);
+book_subtoc_update_t book_epub_subtoc_probe(book_epub_t *book, size_t position);
+bool book_epub_subtoc_toggle(book_epub_t *book, size_t position);
+bool book_epub_subtoc_step(book_epub_t *book);
+book_subtoc_view_t book_epub_subtoc_view(const book_epub_t *book);
 /// 复制 UTF-8 标题，容量不足报错而不截断。/ Copy a UTF-8 title; report insufficient capacity instead of truncating.
 esp_err_t book_epub_chapter_title(book_epub_t *book, size_t index, char *buf, size_t cap);
 /// 阅读页只显示实际标题。/ Return an actual reader caption, if available.

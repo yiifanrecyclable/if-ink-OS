@@ -28,9 +28,6 @@ _binary_builtin_ttf_end:
 _binary_display_test_png_start:
 .incbin "$image"
 _binary_display_test_png_end:
-.global _binary_lock_4bpp_bin_start
-_binary_lock_4bpp_bin_start:
-.incbin "$PWD/main/assets/lock_4bpp.bin"
 .global _binary_loading_4bpp_bin_start
 _binary_loading_4bpp_bin_start:
 .incbin "$PWD/main/assets/loading_4bpp.bin"

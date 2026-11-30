@@ -104,7 +104,7 @@ static void check_english_alignment(uint8_t *fb) {
     const EpdRect rect = {0, 0, 74, 15};
     blk_t block = {.len = len, .image = -1};
     book_layout_set_first_line_indent(0);
-    book_layout_set_english_justification(true);
+    book_layout_set_prose_language(CONTENT_LANGUAGE_ENGLISH);
     assert(book_layout_build_blocks(text, len, &block, 1, rect, 10));
     assert(book_layout_page_count() == 2 && book_layout_page_start_offset(1) == 7);
     drawn[0] = 0;
@@ -129,12 +129,36 @@ static void check_english_alignment(uint8_t *fb) {
     drawn[0] = 0;
     book_layout_draw_page(fb, 1, rect, 10);
     assert(!strcmp(drawn, "sky") && last_draw_x == 20);
-    book_layout_set_english_justification(false);
+    book_layout_set_prose_language(CONTENT_LANGUAGE_UNKNOWN);
     assert(book_layout_build_blocks(text, len, &block, 1, rect, 10));
     drawn[0] = 0;
     book_layout_draw_page(fb, 0, rect, 10);
     assert(last_draw_x == 60);
     book_layout_set_markdown(false, NULL, NULL, 0);
+    book_layout_set_first_line_indent(2);
+}
+
+static void check_vietnamese_alignment(uint8_t *fb) {
+    const char text[] = "đỏ sao mây";
+    const EpdRect rect = {0, 0, 74, 15};
+    book_layout_set_first_line_indent(0);
+    book_layout_set_hyphenation(true);
+    book_layout_set_prose_language(CONTENT_LANGUAGE_VIETNAMESE);
+    assert(book_layout_build(text, strlen(text), rect, 10));
+    drawn[0] = 0;
+    fitted_target = 0;
+    book_layout_draw_page(fb, 0, rect, 10);
+    assert(!strcmp(drawn, "đỏ sao") && fitted_target == rect.width && fitted_word_spaces);
+
+    const char word[] = "ai nghiêng";
+    assert(book_layout_build(word, strlen(word), rect, 10));
+    drawn[0] = 0;
+    book_layout_draw_page(fb, 0, rect, 10);
+    assert(!strcmp(drawn, "ai"));
+    drawn[0] = 0;
+    book_layout_draw_page(fb, 1, rect, 10);
+    assert(!strcmp(drawn, "nghiêng"));
+    book_layout_set_prose_language(CONTENT_LANGUAGE_UNKNOWN);
     book_layout_set_first_line_indent(2);
 }
 
@@ -176,7 +200,7 @@ int main(void) {
     }
     assert(book_layout_build("abcd）", strlen("abcd）"), narrow, 10));
     drawn[0]=0;book_layout_draw_page(&fb,0,narrow,10);
-    assert(!strcmp(drawn,"abcd"));
+    assert(book_layout_page_count() == 1 && !strcmp(drawn,"abcd）"));
     const char *authored = "ab-cd ef";
     assert(book_layout_build(authored, strlen(authored), narrow, 10));
     drawn[0]=0;book_layout_draw_page(&fb,0,narrow,10);
@@ -227,6 +251,7 @@ int main(void) {
     book_layout_set_hyphenation(true);
     book_layout_set_first_line_indent(2);
     check_english_alignment(&fb);
+    check_vietnamese_alignment(&fb);
 
     assert(book_layout_build("", 0, r, 10));
     assert(book_layout_page_count() == 1);
@@ -429,7 +454,7 @@ int main(void) {
     book_layout_set_first_line_indent(0);
     r = (EpdRect){0, 0, 40, 15};
     assert(book_layout_build("甲乙丙丁，戊", strlen("甲乙丙丁，戊"), r, 10));
-    assert(book_layout_page_start_offset(1) == 9);
+    assert(book_layout_page_start_offset(1) == strlen("甲乙丙丁，"));
     book_layout_set_first_line_indent(2);
     const char opener[] = "甲（乙丙";
     r.width = 20;
@@ -543,6 +568,61 @@ int main(void) {
     drawn[0] = 0; fitted_target = 0;
     book_layout_draw_page(&fb, 0, r, 10);
     assert(!strcmp(drawn, "甲乙丙丁，") && fitted_target == 43);
+    // 自动折行不能在连续右标点之间分页；横排和竖排都需保留原文偏移。
+    // Automatic wraps must not split adjacent closers across pages in either orientation.
+    const char grouped[] = "甲乙丙丁，”戊己";
+    const char reversed[] = "甲乙丙丁”，戊己";
+    const char *const grouped_cases[] = {grouped, reversed};
+    for (size_t i = 0; i < sizeof(grouped_cases) / sizeof(grouped_cases[0]); ++i) {
+        const char *source = grouped_cases[i];
+        assert(book_layout_build(source, strlen(source), r, 10));
+        assert(book_layout_page_start_offset(1) == strlen("甲乙丙"));
+        drawn[0] = 0;
+        book_layout_draw_page(&fb, 1, r, 10);
+        assert(!strncmp(drawn, source + strlen("甲乙丙"), strlen("丁，”")));
+    }
+    r.width = 46;
+    assert(book_layout_build(grouped, strlen(grouped), r, 10));
+    assert(book_layout_page_start_offset(1) == strlen("甲乙丙丁，”"));
+
+    const char mixed_closers[] = "x dog，”尾";
+    r = (EpdRect){0, 0, 50, 15};
+    for (int hyphenate = 0; hyphenate <= 1; ++hyphenate) {
+        book_layout_set_hyphenation(hyphenate);
+        assert(book_layout_build(mixed_closers, strlen(mixed_closers), r, 10));
+        assert(book_layout_page_start_offset(1) == strlen("x "));
+        drawn[0] = 0;
+        book_layout_draw_page(&fb, 1, r, 10);
+        assert(!strncmp(drawn, "dog，”", strlen("dog，”")));
+    }
+    r.x = 40;
+    r.width = 40;
+    book_layout_set_markdown(true, NULL, NULL, 0);
+    blk_t markdown_prose = {.len = strlen(grouped), .image = -1};
+    assert(book_layout_build_blocks(grouped, markdown_prose.len, &markdown_prose, 1, r, 10));
+    assert(book_layout_page_start_offset(1) == strlen("甲乙丙"));
+    drawn[0] = 0;
+    book_layout_draw_page(&fb, 1, r, 10);
+    assert(!strncmp(drawn, "丁，”", strlen("丁，”")));
+    book_layout_set_markdown(false, NULL, NULL, 0);
+
+    book_layout_set_vertical(true);
+    r = (EpdRect){40, 0, 15, 40};
+    const char vertical_closers[] = "甲乙丙，”丁戊";
+    assert(book_layout_build(vertical_closers, strlen(vertical_closers), r, 10));
+    assert(book_layout_page_start_offset(1) == strlen("甲乙"));
+    drawn[0] = 0;
+    book_layout_draw_page(&fb, 1, r, 10);
+    assert(!strncmp(drawn, "丙，”", strlen("丙，”")));
+    book_layout_set_vertical(false);
+
+    r = (EpdRect){40, 0, 40, 15};
+    const char explicit_break[] = "甲乙丙丁\n，”戊己";
+    assert(book_layout_build(explicit_break, strlen(explicit_break), r, 10));
+    assert(book_layout_page_start_offset(1) == strlen("甲乙丙丁\n"));
+    drawn[0] = 0;
+    book_layout_draw_page(&fb, 1, r, 10);
+    assert(!strcmp(drawn, "，”戊己"));
     // 居中块的首行不应带入普通段落缩进。/ A centered block must not inherit first-line body indent.
     blk_t centered = {.offset = 0, .len = strlen("甲乙丙丁戊己"), .align = 1, .indent_percent = 200, .image = -1};
     r = (EpdRect){40, 0, 30, 15};

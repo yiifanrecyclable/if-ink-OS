@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include "epdiy.h"
 #include "html_text.h"
+#include "content_language.h"
 
 /// 重排借用文本；空文一页，失败清空布局，超过 4096 页返回 false。/ Borrow and paginate; empty text has one page, failure clears layout, over 4096 pages fails.
 bool book_layout_build(const char* utf8, size_t len, EpdRect rect, int px);
@@ -27,8 +28,9 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
 void book_layout_set_spacing(unsigned line_percent, unsigned paragraph_percent);
 /// 正文额外字间距为 -4/-2/0/+2/+4 像素。/ Extra body tracking is -4/-2/0/+2/+4 pixels.
 void book_layout_set_hyphenation(bool enabled);
-/// 纯英文正文的两端对齐只扩展词间空格。/ Justify English prose using only interword spaces.
-void book_layout_set_english_justification(bool enabled);
+/// 英语与越南语正文只扩展词间空格；越南语不合成断词连字符。
+/// English and Vietnamese justify interword spaces. Vietnamese uses no synthetic hyphens.
+void book_layout_set_prose_language(content_language_t language);
 void book_layout_set_typography(int tracking_px);
 /// 普通正文首行缩进 0..3 字；不改变标题及居中、右对齐块。/ Indent ordinary body paragraphs by 0..3 em; keep headings and aligned blocks unchanged.
 void book_layout_set_first_line_indent(unsigned em);

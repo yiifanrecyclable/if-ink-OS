@@ -34,6 +34,16 @@ int main(void){
     assert(beyond);
     FILE *nested=fopen(POOL"/nested/child.png","wb");assert(nested);fputs("Good",nested);fclose(nested);
     assert(wallpaper_rotation_count(POOL)==83);
+    assert(!mkdir(POOL"/banner pic",0700));assert(!mkdir(POOL"/banner pic/nested",0700));
+    file("banner pic/nested/large.png","Good");
+    assert(!mkdir(POOL"/banner pic - album",0700));file("banner pic - album/photo.png","Good");
+    assert(wallpaper_rotation_count(POOL"/")==84);
+    assert(!wallpaper_rotation_selectable(POOL"/BANNER PIC/nested/"));
+    assert(wallpaper_rotation_selectable(POOL"/banner pic - album"));
+    assert(wallpaper_rotation_pick(POOL"/banner pic/",NULL,0,valid,NULL,chosen,sizeof(chosen)));
+    assert(!mkdir(WALLPAPER_CARD_ROOT"/banner pic",0700));
+    FILE *old=fopen(WALLPAPER_CARD_ROOT"/banner pic/old.png","wb");assert(old);fputs("Good",old);fclose(old);
+    assert(wallpaper_rotation_pick(WALLPAPER_CARD_ROOT"/banner pic/",NULL,0,valid,NULL,chosen,sizeof(chosen)));
     assert(!wallpaper_rotation_pick(WALLPAPER_CARD_ROOT,NULL,0,valid,NULL,chosen,sizeof(chosen)));
     char deep[288]=POOL;for(int i=0;i<14;i++){strcat(deep,"/d");assert(!mkdir(deep,0700));}
     wallpaper_rotation_status_t status;assert(!wallpaper_rotation_pick_checked(POOL,NULL,0,valid,NULL,chosen,sizeof(chosen),&status)&&status==WALLPAPER_ROTATION_LIMIT);

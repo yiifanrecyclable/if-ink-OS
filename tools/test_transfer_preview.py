@@ -12,6 +12,7 @@ def png(w,h):
  return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,0,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes([160])*w)*h))+chunk(b'IEND',b'')
 with tempfile.TemporaryDirectory(prefix='web-http-',dir=ROOT/'build') as tmp:
  session=Path(tmp);card=session/'card';card.mkdir();(card/'books').mkdir();(card/'books/资料.html').write_bytes(b'<script>must download as attachment</script>')
+ (card/'banner pic').mkdir();old_banner=card/'banner pic/old.png';old_banner.write_bytes(png(684,300))
  with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
  proc=subprocess.Popen([os.environ.get('PICO_TEST_PYTHON',os.sys.executable),str(ROOT/'tools/simulator/transfer_preview.py'),'--port',str(port),'--session',str(session)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
  def request(path,body=None,method=None):
@@ -36,21 +37,25 @@ with tempfile.TemporaryDirectory(prefix='web-http-',dir=ROOT/'build') as tmp:
   assert request('/pindou/save',b'bad','POST')[0]==400
   code,body,_=request('/appearance');assert code==200;settings=json.loads(body)
   image=png(684,300);code,_,_=request('/banner-upload?name=test.png',image,'PUT');assert code==200
-  draft={**settings['banner'],'revision':settings['revision'],'background':True,'image':'/sdcard/banner pic/test.png','font':'','text':'HTTP native preview','size':48,'text_y':100,'date_y':16}
+  assert request('/file?path=banner%20pic/old.png')[1]==old_banner.read_bytes()
+  assert not (card/'banner pic/test.png').exists() and (card/'pictures/banner pic/test.png').read_bytes()==image
+  draft={**settings['banner'],'revision':settings['revision'],'background':True,'image':'/sdcard/pictures/banner pic/test.png','font':'','text':'HTTP native preview','size':48,'text_y':100,'date_y':16}
   code,pixels,_=request('/appearance?op=preview',json.dumps(draft).encode(),'POST');assert code==200 and len(pixels)==102600
   code,body,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==200 and json.loads(body)['banner']['text']==draft['text']
   code,_,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==409
-  code,copy,headers=request('/file?path=banner%20pic/test.png');assert code==200 and copy==image and headers['Content-Disposition']=='attachment' and headers['X-Content-Type-Options']=='nosniff'
+  code,copy,headers=request('/file?path=pictures/banner%20pic/test.png');assert code==200 and copy==image and headers['Content-Disposition']=='attachment' and headers['X-Content-Type-Options']=='nosniff'
   code,_,_=request('/file?path=books/%E8%B5%84%E6%96%99.html');assert code==200
   code,_,_=request('/file?path=markdown/.index/secret');assert code==400
-  code,_,_=request('/files',json.dumps({'action':'delete','path':'banner pic/test.png'}).encode(),'POST');assert code==409
+  code,_,_=request('/files',json.dumps({'action':'delete','path':'pictures/banner pic/test.png'}).encode(),'POST');assert code==409
   code,_,_=request('/files',json.dumps({'action':'delete','path':'markdown/test.md'}).encode(),'POST');assert code==403
   code,_,_=request('/document-upload?name=test.md',b'# HTTP Markdown\n\nText only.','PUT');assert code==200
   assert (card/'markdown/test.md').read_text()=='# HTTP Markdown\n\nText only.'
   code,body,_=request('/appearance');assert code==200;current=json.loads(body)
-  image=png(684,1216);assert request('/image-upload?name=lock.png',image,'PUT')[0]==200
-  code,body,_=request('/appearance?op=wallpaper',json.dumps({'revision':current['revision'],'path':'/sdcard/pictures/lock.png'}).encode(),'POST');assert code==200 and json.loads(body)['wallpaper'].endswith('/lock.png')
-  for directory in ('books','markdown','fonts','pictures','banner pic'):
+  image=png(684,1216);assert request('/wallpaper-upload?name=lock.png',image,'PUT')[0]==200
+  assert (card/'pictures/wallpaper/lock.png').read_bytes()==image and not (card/'pictures/lock.png').exists()
+  assert request('/image-upload?name=other.png',image,'PUT')[0]==200 and (card/'pictures/other.png').exists()
+  code,body,_=request('/appearance?op=wallpaper',json.dumps({'revision':current['revision'],'path':'/sdcard/pictures/wallpaper/lock.png'}).encode(),'POST');assert code==200 and json.loads(body)['wallpaper']=='/sdcard/pictures/wallpaper/lock.png'
+  for directory in ('books','markdown','fonts','pictures','banner pic','pictures/banner pic','pictures/wallpaper'):
    for action in ('rename','copy','delete'):
     request_body={'action':action,'path':directory,'target':'other'}
     assert request('/files',json.dumps(request_body).encode(),'POST')[0]==403

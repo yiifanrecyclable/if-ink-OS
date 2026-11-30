@@ -111,5 +111,12 @@ with tempfile.TemporaryDirectory(prefix='file-thumbnails-',dir=R/'build') as tmp
     gesture(612,83);assert p.state['files_grid']==1
     gesture(138,330);assert p.state['files_dir']=='/sdcard/pictures/album' and p.state['files_grid']==1
     gesture(612,83);assert p.state['files_grid']==0
+    for name in ('banner pic','wallpaper'):
+        (card/'pictures'/name).mkdir()
+    listed=frame('/sdcard/pictures')
+    notes={item['path']:item['note'] for item in listed['files_items']}
+    assert notes['/sdcard/pictures/banner pic'] and notes['/sdcard/pictures/wallpaper']
+    state=frame('/sdcard/pictures/banner pic',toggle)
+    assert state['files_grid_geometry'][:2]==[2,4]
 
 print('PASS: native image-folder notes and inherited modes; grid hits/open/long-press/paging; persistent thumbnail reuse and invalidation; bad-image fallback; all four UI sizes; source images and reading data untouched.')

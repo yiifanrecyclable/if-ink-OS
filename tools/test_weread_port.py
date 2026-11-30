@@ -38,7 +38,8 @@ with tempfile.TemporaryDirectory(prefix="pico-weread-") as directory:
     reader = work / "reader-test"
     subprocess.run([shutil.which("cc"), "-std=c11", "-Wall", "-Wextra", "-Werror",
                    "-I" + str(ROOT / "tools/book_epub_stubs"), "-I" + str(ROOT / "tools/zip_host_stubs"),
-                   "-I" + str(ROOT / "main/book"), str(ROOT / "tools/weread_epub_reader_test.c"),
+                   "-I" + str(ROOT / "main"), "-I" + str(ROOT / "main/book"),
+                   str(ROOT / "tools/weread_epub_reader_test.c"),
                    *[str(ROOT / "main/book" / name) for name in
                      ("book_epub.c", "zip_reader.c", "html_text.c", "book_index_cache.c")],
                    "-lz", "-o", str(reader)], check=True, timeout=60)

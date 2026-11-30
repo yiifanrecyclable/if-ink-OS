@@ -145,6 +145,15 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
 
         config.write_bytes(saved)
         print('PASS persistent Banner: exact overlap and date parity, cross-process reuse, CRC recovery, failed-write fallback, same-size/mtime replacement.')
+    new_folder=card/'pictures/banner pic';new_folder.mkdir(parents=True)
+    (new_folder/'new.png').write_bytes(png(684,300,187))
+    assert banner(render('baseline-home')[1])==banner(all_on) and config.read_bytes()==saved
+    moved_picker,_=render(events=picker)
+    assert [path for path in moved_picker['banner_items'] if path]==['/sdcard/banner pic','/sdcard/pictures/banner pic/new.png']
+    legacy_picker,_=render(events=picker+';'+choose_tile(0))
+    assert '/sdcard/banner pic/dark.png' in legacy_picker['banner_items']
+    chosen,_=render(events=picker+';'+choose_tile(1))
+    assert chosen['settings_page']==21 and config.read_bytes()==saved
     (card/'banner pic/dark.png').unlink();info,missing=render('baseline-home');assert info['route']==-1 and banner(missing)==banner(initial)
     # The quote can move across the full banner; actual ink remains within both bounds.
     current=list(struct.unpack('<IH6B192s160s288sH2x',saved));current[2]=0;current[3]=0

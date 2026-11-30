@@ -10,11 +10,12 @@ from urllib.parse import urlsplit,parse_qs,unquote
 from pindou_preview import PindouStore,FRAME_BYTES
 ROOT=Path(__file__).resolve().parents[2]
 LOCK=threading.RLock()
+FIXED_DIRS=('books','markdown','fonts','pictures','pictures/banner pic','pictures/wallpaper','banner pic')
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=8768);parser.add_argument('--session',type=Path,default=ROOT/'build/os016-preview/session');args=parser.parse_args()
     session=args.session.resolve();card=session/'card';build=session/'build/simulator';build.mkdir(parents=True,exist_ok=True)
     if not card.is_dir() or not str(session).startswith(str(ROOT/'build')+'/'):raise SystemExit('An existing isolated build session is required')
-    for name in ('books','markdown','pictures','banner pic','fonts'):(card/name).mkdir(exist_ok=True)
+    for name in FIXED_DIRS[:-1]:(card/name).mkdir(parents=True,exist_ok=True)
     pindou=PindouStore(card)
     def path_for(relative,root=False):
         parts=relative.split('/')
@@ -83,7 +84,7 @@ def main():
                     if route=='/appearance':return self.respond(*native(q.get('op',''),body))
                     if route!='/files':return self.respond(404,{'error':'未知接口'})
                     relative=body.get('path','');target=body.get('target','');action=body.get('action');source=path_for(relative,action=='mkdir')
-                    if (action!='mkdir' and relative.lower() in ('books','markdown','fonts','pictures','banner pic')) or target.lower() in ('books','markdown','fonts','pictures','banner pic'):return self.respond(403,{'error':'默认文件夹不可更改，请管理文件夹内的文件'})
+                    if (action!='mkdir' and relative.lower() in FIXED_DIRS) or target.lower() in FIXED_DIRS:return self.respond(403,{'error':'默认文件夹不可更改，请管理文件夹内的文件'})
                     if managed(relative) or (target and managed(target)):return self.respond(403,{'error':'此目录由文档服务管理，请在设备端操作'})
                     dest=path_for(target) if action!='delete' else None
                     if action not in ('copy','mkdir') and not writable(source):return self.respond(409,{'error':'资源正在被首页 Banner 使用，请先更换设置'})
@@ -99,7 +100,11 @@ def main():
             try:
                 with LOCK:
                     route,q=self.query();length=int(self.headers.get('Content-Length','0'))
-                    roots={'/upload':'books','/document-upload':'markdown','/font-upload':'fonts','/image-upload':'pictures','/banner-upload':'banner pic','/font-stage':'.web-fonts'}
+                    roots={'/upload':'books','/document-upload':'markdown','/font-upload':'fonts',
+                           '/image-upload':'pictures','/banner-upload':'pictures/banner pic',
+                           '/wallpaper-upload':'pictures/wallpaper','/font-stage':'.web-fonts'}
+                    if route in ('/image-upload','/wallpaper-upload','/banner-upload') and q.get('wallpaper')=='1':
+                        return self.respond(400,{'error':'请通过编辑区校验并保存锁屏壁纸'})
                     relative=q.get('path','') if route=='/file-upload' else roots.get(route,'')+'/'+q.get('name','')
                     if route=='/font-stage':
                         import re
@@ -110,7 +115,7 @@ def main():
                     if managed(relative) and not document:return self.respond(403,{'error':'请使用上传文档板块'})
                     if not writable(target):return self.respond(409,{'error':'文件正在被 Banner 使用'})
                     if target.exists() and q.get('overwrite')!='1':return self.respond(409,{'error':'同名文件已存在'})
-                    limit=262144 if document else 2097152 if route=='/banner-upload' else 32*1024*1024
+                    limit=262144 if document else 2097152 if route in ('/banner-upload','/wallpaper-upload') else 32*1024*1024
                     if length<=0 or length>limit:return self.respond(413,{'error':'文件超过上限'})
                     target.parent.mkdir(parents=True,exist_ok=True);stage=card/('.web-stage-'+uuid.uuid4().hex+('.md' if document else '.tmp'))
                     try:

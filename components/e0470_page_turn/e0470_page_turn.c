@@ -400,7 +400,8 @@ static void navigation_lut(uint8_t *lut, const EpdWaveformPhases *phases, int ph
 
 static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     EpdRect strong_area, EpdRect navigation, const EpdWaveform* soft_waveform,
-    const EpdWaveform* strong_waveform, enum EpdDrawMode strong_mode, const EpdWaveform *navigation_waveform) {
+    const EpdWaveform* strong_waveform, enum EpdDrawMode strong_mode,
+    const EpdWaveform *navigation_waveform, bool clean_navigation) {
     const int w = epd_width(), h = epd_height();
     if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb ||
         !hl->dirty_lines || !hl->dirty_columns) return EPD_DRAW_NO_PHASES_AVAILABLE;
@@ -423,16 +424,19 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
         soft->phases <= 0 || strong->phases <= 0 || soft->phases > REGION_PHASE_CAP ||
         strong->phases > REGION_PHASE_CAP || soft->phase_times || strong->phase_times)
         return EPD_DRAW_NO_PHASES_AVAILABLE;
-    const EpdWaveformPhases* nav = has_navigation ? e0470_waveform_phases(navigation_waveform, MODE_GL16) : NULL;
+    const EpdWaveformPhases* nav = has_navigation ? e0470_waveform_phases(
+        clean_navigation ? &E0470_FULL_WAVEFORM : navigation_waveform,
+        clean_navigation ? MODE_GC16 : MODE_GL16) : NULL;
     if (has_navigation && (!nav || !nav->luts || nav->phases <= 0 ||
         nav->phases > REGION_PHASE_CAP || nav->phase_times)) return EPD_DRAW_NO_PHASES_AVAILABLE;
-    // 仅底栏发生真实变化时重建灰底；同页重绘/滚动不重复驱动它。/ Recalibrate navigation only when its actual pixels change; same-page repaint/scroll leaves it undriven.
-    bool nav_changed = false;
-    if (has_navigation) {
+    // 清理轮包括等灰像素；其余刷新跳过数值完全相同的底栏。
+    // Cleanup includes equal grays; ordinary updates skip an unchanged footer.
+    bool drive_navigation = has_navigation && clean_navigation;
+    if (has_navigation && !drive_navigation) {
         EpdRect crop = rotate_to_fb(navigation);
-        for (int y = crop.y; y < crop.y + crop.height && !nav_changed; ++y) {
+        for (int y = crop.y; y < crop.y + crop.height && !drive_navigation; ++y) {
             size_t offset = ((size_t)y * w + crop.x) / 2;
-            nav_changed = memcmp(hl->front_fb + offset, hl->back_fb + offset, (size_t)crop.width / 2) != 0;
+            drive_navigation = memcmp(hl->front_fb + offset, hl->back_fb + offset, (size_t)crop.width / 2) != 0;
         }
     }
     // 文字、插图与底栏只按区域选表，所有区域同时开始，不使用错相条带。
@@ -451,7 +455,7 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     for (int i = 0; i < count - 1; ++i) {
         if (bounds[i] == bounds[i + 1]) continue;
         starts[bands] = bounds[i]; ends[bands] = bounds[i + 1];
-        profiles[bands] = has_navigation && bounds[i] >= navigation.y ? (nav_changed ? 2 : -1) :
+        profiles[bands] = has_navigation && bounds[i] >= navigation.y ? (drive_navigation ? 2 : -1) :
             bounds[i] >= strong_area.y && bounds[i] < strong_area.y + strong_area.height ? 1 : 0;
         ++bands;
     }
@@ -473,15 +477,16 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     epd_poweron();
     enum EpdDrawError error = EPD_DRAW_SUCCESS;
     int ticks = phases;
-    if (nav_changed && nav->phases > ticks) ticks = nav->phases;
+    if (drive_navigation && nav->phases > ticks) ticks = nav->phases;
     for (int tick = 0; tick < ticks; ++tick) {
         if (tick < soft->phases) epd_build_1ppB_lut_1k(luts[0], soft, tick);
         else memset(luts[0], 0, 1024);
         if (tick < strong->phases) epd_build_1ppB_lut_1k(luts[1], strong, tick);
         else memset(luts[1], 0, 1024);
         if (has_navigation) {
-            if (nav_changed && tick < nav->phases) navigation_lut(luts[2], nav, tick);
-            else memset(luts[2], 0, 1024);
+            if (!drive_navigation || tick >= nav->phases) memset(luts[2], 0, 1024);
+            else if (clean_navigation) epd_build_1ppB_lut_1k(luts[2], nav, tick);
+            else navigation_lut(luts[2], nav, tick);
         }
         epd_set_col_phase_luts(lut_ptrs, starts, ends, profiles, bands);
         error = epd_draw_base(epd_full_screen(), hl->difference_fb, epd_full_screen(),
@@ -498,17 +503,18 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
 // 保持既有分区调用与阅读水波纹路径独立。/ Keep existing region callers independent of reader ripple.
 enum EpdDrawError e0470_update_regions(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
     const EpdWaveform* soft, const EpdWaveform* strong, enum EpdDrawMode mode) {
-    return update_regions(hl, area, art, (EpdRect){0}, soft, strong, mode, NULL);
+    return update_regions(hl, area, art, (EpdRect){0}, soft, strong, mode, NULL, false);
 }
 
 enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState* hl, EpdRect area,
-    EpdRect art, EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong, const EpdWaveform *nav) {
+    EpdRect art, EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
+    const EpdWaveform *nav, bool clean_navigation) {
     if (navigation.height <= 0) return EPD_DRAW_INVALID_CROP;
-    return update_regions(hl, area, art, navigation, soft, strong, MODE_GL16, nav);
+    return update_regions(hl, area, art, navigation, soft, strong, MODE_GL16, nav, clean_navigation);
 }
 
-enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState* hl, EpdRect area, EpdRect navigation, const EpdWaveform *nav) {
+enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState* hl, EpdRect area, EpdRect navigation) {
     if (navigation.height <= 0) return EPD_DRAW_INVALID_CROP;
     return update_regions(hl, area, area, navigation, &E0470_FULL_WAVEFORM,
-        &E0470_FULL_WAVEFORM, MODE_GC16, nav);
+        &E0470_FULL_WAVEFORM, MODE_GC16, NULL, true);
 }

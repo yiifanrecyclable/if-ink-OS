@@ -12,24 +12,31 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def latin_fixture(face):
+def latin_fixture(face, vietnamese=False):
     """Retain the bundled face's ASCII glyph IDs and drop its Chinese mappings."""
     font = bytearray(face)
     count = struct.unpack_from(">H", font, 4)[0]
     record = next(i for i in range(12, 12 + count * 16, 16) if font[i:i + 4] == b"cmap")
     offset, capacity = struct.unpack_from(">II", font, record + 8)
-    subtable = struct.pack(">HHHHH", 6, 200, 0, 32, 95) + struct.pack(">95H", *range(1, 96))
-    cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + subtable
+    if vietnamese:
+        # Only coverage matters in this fixture. Map the extra ranges to valid glyph IDs, without Han.
+        groups = [(32, 126, 1), (0xC0, 0xFF, 100), (0x102, 0x1B0, 200), (0x1EA0, 0x1EF9, 400)]
+        subtable = struct.pack(">HHIII", 12, 0, 16 + 12 * len(groups), 0, len(groups))
+        subtable += b"".join(struct.pack(">III", *group) for group in groups)
+        cmap = struct.pack(">HHHHI", 0, 1, 3, 10, 12) + subtable
+    else:
+        subtable = struct.pack(">HHHHH", 6, 200, 0, 32, 95) + struct.pack(">95H", *range(1, 96))
+        cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + subtable
     assert len(cmap) <= capacity
     font[offset:offset + len(cmap)] = cmap
     struct.pack_into(">I", font, record + 12, len(cmap))
     return font
 
 
-def make_epub(path, first, second, local_cover=False):
+def make_epub(path, first, second, local_cover=False, language="en-US"):
     with ZipFile(path, "w") as archive:
         archive.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
-        language = "zh-CN" if local_cover else "en-US"
+        language = "zh-CN" if local_cover else language
         first_file = "coverpage.xhtml" if local_cover else "a.xhtml"
         archive.writestr("book.opf", f"""<package xmlns:dc="http://purl.org/dc/elements/1.1/">
           <metadata><dc:title>An English book</dc:title><dc:language>{language}</dc:language></metadata>
@@ -73,6 +80,8 @@ with tempfile.TemporaryDirectory(prefix="reader-language-", dir=ROOT / "build") 
     make_epub(card / "books/Late mixed.epub", english, chinese)
     make_epub(card / "books/Localized cover.epub", english, english, local_cover=True)
     make_epub(card / "books/Mixed cover.epub", english + chinese, english, local_cover=True)
+    vietnamese = "Bầu trời xanh, những đám mây trắng trôi qua ngọn đồi."
+    make_epub(card / "books/Vietnamese.epub", vietnamese, vietnamese, language="vi-VN")
 
     def render(path, events="", panel=0, screen="book-1"):
         files = screen == "files-0"
@@ -135,6 +144,23 @@ with tempfile.TemporaryDirectory(prefix="reader-language-", dir=ROOT / "build") 
     assert not render("books/French.txt")["reader_english"]
     epub = render("books/English.epub")
     assert epub["reader_english"] and epub["font_path"].endswith("/B-Latin.ttf"), epub
+    for _ in range(2):  # Fresh and cached OPF metadata.
+        vi = render("books/Vietnamese.epub", "t,125,1057,125,1057", panel=3)
+        assert not vi["reader_english"] and not vi["reader_vertical"], vi
+        assert vi["font_path"].endswith("/N-Chinese.ttf"), vi
+    assert (nvs / "book_vertical").read_bytes() == b"\1"
+    vietnamese_file = card / "fonts/C-Vietnamese.ttf"
+    vietnamese_file.write_bytes(latin_fixture(full, vietnamese=True))
+    vi_book = "books/Vietnamese.epub"
+    assert render(vi_book, panel=5)["reader_font_count"] == 3
+    assert pick(vi_book, 0)["font_path"].endswith("/C-Vietnamese.ttf")
+    assert render(vi_book)["font_path"].endswith("/C-Vietnamese.ttf")
+    assert render("books/Mixed.txt", panel=5)["reader_font_count"] == 2
+    assert render("books/Mixed.txt")["font_path"].endswith("/N-Chinese.ttf")
+    assert render("books/English.epub")["font_path"].endswith("/B-Latin.ttf")
+    assert render("books/English.txt", screen="settings-5")["system_font_count"] == 3
+    vietnamese_file.unlink()
+    assert render(vi_book)["font_path"].endswith("/N-Chinese.ttf")
     cover = render("books/Localized cover.epub", panel=5)
     assert cover["reader_english"] and not cover["reader_vertical"], cover
     assert cover["reader_font_count"] == 2 and cover["font_path"].endswith("/N-Chinese.ttf"), cover

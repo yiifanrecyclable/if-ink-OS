@@ -31,9 +31,13 @@ static size_t s_line_capacity;
 static EpdRect s_rect;
 static int s_px;
 static bool s_markdown;
-static bool s_english_justification;
+static bool s_word_space_prose;
 
-void book_layout_set_english_justification(bool enabled) { s_english_justification = enabled; }
+static bool s_vietnamese_prose;
+void book_layout_set_prose_language(content_language_t language) {
+    s_vietnamese_prose = language == CONTENT_LANGUAGE_VIETNAMESE;
+    s_word_space_prose = language == CONTENT_LANGUAGE_ENGLISH || s_vietnamese_prose;
+}
 
 static uint8_t s_heading_px[3] = {72, 64, 56};
 static const text_style_t *s_styles;
@@ -240,6 +244,11 @@ static bool prohibited_line_end(uint32_t cp) {
             return true;
         default: return false;
     }
+}
+
+static int closing_hang_limit(int margin, int px) {
+    if (margin <= 4) return 0;
+    return px / 3 < margin - 4 ? px / 3 : margin - 4;
 }
 
 uint32_t book_layout_generation(void) { return s_generation; }
@@ -479,10 +488,10 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
     bool first_line = block ? off == block->offset :
         off == 0 || s_text[off - 1] == '\n' || s_text[off - 1] == '\r';
     *align = block ? block->align : HTML_ALIGN_DEFAULT;
-    if (!s_english_justification && *align == HTML_ALIGN_LEFT) *align = HTML_ALIGN_DEFAULT;
+    if (!s_word_space_prose && *align == HTML_ALIGN_LEFT) *align = HTML_ALIGN_DEFAULT;
     bool left_edge = *align == HTML_ALIGN_DEFAULT || *align == HTML_ALIGN_LEFT;
     bool prose = !*heading && left_edge && !(block && block->literal);
-    bool english_prose = prose && s_english_justification;
+    bool word_space_prose = prose && s_word_space_prose;
     // 首行缩进由阅读设置统一控制；书内标题和对齐块仍保持原本的位置。
     // The reader setting controls paragraph indent; headings and aligned blocks keep their placement.
     *indent = 0;
@@ -529,7 +538,7 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
                 if (bearing > 0) *indent -= bearing;
             }
         }
-    } else if (english_prose) {
+    } else if (word_space_prose) {
         while (visible_off < limit && s_text[visible_off] == ' ') ++visible_off;
     }
     s_line_source = visible_off;
@@ -539,12 +548,15 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
     uint32_t last_cp = 0;
     int64_t width = 0;
     int64_t last_width = 0;
+    size_t closing_group_start = visible_off;
+    int64_t closing_group_width = 0;
     int glyph_count = 0;
     size_t word_start = visible_off, split_at = 0;
     int64_t word_start_width = 0, split_width = 0;
     int dash_width = 0;
     unsigned dash_style = UINT32_MAX;
     bool synthetic_hyphen = false, previous_joiner = false, split_draws_dash = false;
+    bool hanging_closers = false;
     book_hyphen_range_t range = {0};
     bool hyphenate = s_hyphenate && !*heading && !(block && block->literal);
     s_line[0] = 0;
@@ -587,24 +599,17 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
             *indent = 0;
             available = extent;
         }
-        if (candidate > available) {
-            if (end == visible_off) return false;
-            // 先尝试容纳行尾标点，再决定是否在单词内部折行。
-            // Try hanging a closing mark before splitting the preceding word.
-            bool closing = !word_continues && (prohibited_line_start(cp) || (cp == '-' && previous_part) || image_note);
-            if (closing && !s_vertical) {
-                int hang = s_rect.x > 4 ? *px / 3 : 0;
-                if (hang > s_rect.x - 4) hang = s_rect.x - 4;
-                int squeeze = glyph_count > 1 ? (glyph_count - 1) * 3 : 0;
-                if (candidate <= (int64_t)available + hang + squeeze ||
-                    (glyph_count == 1 && candidate <= (int64_t)available + *px * 2)) {
-                    memcpy(s_line + end - visible_off, glyph, n);
-                    s_line[end - visible_off + n] = 0;
-                    width = candidate;
-                    end += n;
-                    break;
-                }
-            }
+        bool closing = !word_continues && (prohibited_line_start(cp) || (cp == '-' && previous_part) || image_note);
+        if (hanging_closers && !closing) break;
+        if (candidate > available && end == visible_off) return false;
+        if (candidate > available && closing && !s_vertical) {
+            int hang = closing_hang_limit(s_rect.x, *px);
+            bool fitted = !*heading && !*align && !(block && block->literal);
+            int squeeze = fitted && glyph_count >= 2 ? glyph_count * 3 : 0;
+            hanging_closers = candidate <= (int64_t)available + hang + squeeze ||
+                (glyph_count == 1 && candidate <= (int64_t)available + *px * 2);
+        }
+        if (candidate > available && !hanging_closers) {
             if (word_continues || (closing && previous_part)) {
                 if (split_at > visible_off) {
                     end = split_at;
@@ -621,15 +626,13 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
                     width = word_start_width;
                     break;
                 }
-                if (!word_continues) break;
             }
-            if (closing) {
-                if (last_start > visible_off) {
-                    end = last_start;
-                    s_line[end - visible_off] = 0;
-                    width = last_width;
-                    break;
-                }
+            if (closing && closing_group_start > visible_off) {
+                // 连续右标点放不下时，连同前一个字一起移到下一行。
+                // Move the entire closing run with its preceding glyph if it cannot fit.
+                end = closing_group_start;
+                width = closing_group_width;
+                break;
             }
             // 若最后一个字是左括号，将它回退到下一行；极窄行则让括号和首字成组悬挂。
             // Move a trailing opener to the next line; on a one-glyph line keep the pair together.
@@ -651,9 +654,14 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
             split_at = 0;
             word_start = end;
             word_start_width = width;
-            range = hyphenate && book_latin_letter(cp) &&
+            range = hyphenate && !s_vietnamese_prose && book_latin_letter(cp) &&
                 (end > visible_off || !book_word_before(s_text + (block ? block->offset : 0), s_text + end))
                 ? book_hyphen_range(s_text + end, s_text + limit) : (book_hyphen_range_t){0};
+        }
+        // 回退右标点时保留完整单词。/ Keep the word intact when moving closing punctuation to the next line.
+        if (!closing && !word_continues && !paragraph_padding(cp) && !prohibited_line_end(last_cp)) {
+            closing_group_start = end;
+            closing_group_width = width;
         }
         last_width = width;
         width = candidate;
@@ -667,7 +675,7 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
     }
     s_line_source_length = end - visible_off;
     if (!synthetic_hyphen) {
-        if (english_prose) {
+        if (word_space_prose) {
             // 折行留下的空格不占行尾宽度，原文字节偏移仍由 end 保留。
             // Do not count wrap spaces at the right edge. Keep end in source coordinates.
             while (s_line_source_length && s_line[s_line_source_length - 1] == ' ') {
@@ -878,8 +886,8 @@ size_t book_layout_page_for_offset(size_t off) {
 
 static bool layout_justify_gap(uint32_t previous, uint32_t next, bool image_notes) {
     if (image_notes && next == HTML_NOTE_IMAGE_CP) return false;
-    if (!s_english_justification && image_notes && previous == HTML_NOTE_IMAGE_CP) return true;
-    return ttf_justify_gap(previous, next, s_english_justification);
+    if (!s_word_space_prose && image_notes && previous == HTML_NOTE_IMAGE_CP) return true;
+    return ttf_justify_gap(previous, next, s_word_space_prose);
 }
 
 static int line_delta(size_t len, int natural, int target, int px, int *adjustable, bool image_notes) {
@@ -893,7 +901,7 @@ static int line_delta(size_t len, int natural, int target, int px, int *adjustab
     }
     int delta = target - natural;
     *adjustable = delta < 0 ? glyphs - 1 : stretchable;
-    return ttf_justify_fits(delta, *adjustable, px, s_english_justification) ? delta : 0;
+    return ttf_justify_fits(delta, *adjustable, px, s_word_space_prose) ? delta : 0;
 }
 
 static void draw_markdown_line(uint8_t *fb, int x, int baseline, int px, bool heading,
@@ -1029,7 +1037,7 @@ static void link_line(uint8_t *fb, link_probe_t *probe, EpdRect line, int px, in
                 at += n;
                 if (at < end) last += tracking;
             }
-        } else if (!ttf_text_range_px(px, s_line, tracking, target, s_english_justification, start, end, &first, &last,
+        } else if (!ttf_text_range_px(px, s_line, tracking, target, s_word_space_prose, start, end, &first, &last,
                                       fb ? &ink_bottom : NULL)) continue;
         present_link_span(fb, probe, link, line, px, first, last, baseline + ink_bottom, baseline);
     }
@@ -1235,11 +1243,10 @@ static int draw_slice(uint8_t* fb,size_t page,EpdRect body,int px,book_layout_cu
                 (line_block && next >= line_block->offset + line_block->len);
             int target = 0;
             if (!heading && !align && !(line_block && line_block->literal) && (!final_line || line_width > available)) {
-                // 容许行尾标点悬挂，不拉长已经超宽的英文行。/ Allow hanging punctuation without expanding an overwide English line.
-                int hang = s_rect.x > 4 ? line_px / 3 : 0;
-                if (hang > s_rect.x - 4) hang = s_rect.x - 4;
+                // 容许行尾标点悬挂，不拉长已经超宽的拉丁文行。/ Allow hanging punctuation without expanding an overwide Latin line.
+                int hang = closing_hang_limit(s_rect.x, line_px);
                 target = line_width > available ? available + hang : available;
-                if (s_english_justification && line_width > available && target > line_width) target = line_width;
+                if (s_word_space_prose && line_width > available && target > line_width) target = line_width;
             }
             if (s_markdown) {
                 draw_markdown_line(fb,x,baseline,line_px,heading,line_width,target,rect.y+(int)used,line_height,rect);
@@ -1248,7 +1255,7 @@ static int draw_slice(uint8_t* fb,size_t page,EpdRect body,int px,book_layout_cu
                 int tracking = heading ? 0 : s_tracking_px;
                 if (image_notes) draw_image_note_line(fb, probe, line, line_px, baseline, tracking, line_width, target);
                 else {
-                    if (fb && target) ttf_draw_text_px_fitted(fb, x, baseline, line_px, s_line, tracking, target, s_english_justification, 0, 15);
+                    if (fb && target) ttf_draw_text_px_fitted(fb, x, baseline, line_px, s_line, tracking, target, s_word_space_prose, 0, 15);
                     else if (fb && tracking) ttf_draw_text_px_spaced(fb, x, baseline, line_px, s_line, tracking, 0, 15);
                     else if (fb) ttf_draw_text_px(fb, x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
                     if (s_link_count) link_line(fb, probe, line, line_px, tracking, target, baseline);

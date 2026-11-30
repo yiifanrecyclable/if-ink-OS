@@ -34,6 +34,7 @@
 #include "file_references.h"
 #include "file_thumbnail.h"
 #include "file_thumbnail_ui.h"
+#include "../assets/file_app_icons.h"
 #include "../assets/nutstore_app_icon.h"
 #include "book_cover.h"
 #include "read_pico_sd.h"
@@ -178,8 +179,8 @@ static int s_thumb_page=-1;
 static char s_thumb_dir[288];
 // 使用路径段边界，不能把pictures-old误判为图片目录。/ Match path segments, never pictures-old.
 static int image_tree(const char *path) {
-    static const char *const roots[]={"/sdcard/pictures","/sdcard/banner pic"};
-    for(int i=0;i<2;++i){size_t n=strlen(roots[i]);if(!strncasecmp(path,roots[i],n)&&(!path[n]||path[n]=='/'))return i;}
+    static const char *const roots[]={PICO_BANNER_PATH,PICO_BANNER_LEGACY_PATH,PICO_PICTURES_PATH};
+    for(int i=0;i<3;++i){size_t n=strlen(roots[i]);if(!strncasecmp(path,roots[i],n)&&(!path[n]||path[n]=='/'))return i<2?1:0;}
     return -1;
 }
 static bool grid_available(void){return s_folder>=0&&s_view==FILE_VIEW_LIST&&(s_picker||image_tree(folder_root(s_folder))>=0);}
@@ -220,8 +221,10 @@ static const char *root_note(const char *path){
     if(!strcasecmp(path,"/sdcard/books"))return UI_MSG("书籍目录");
     if(!strcasecmp(path,"/sdcard/fonts"))return UI_MSG("字体目录");
     if(!strcasecmp(path,"/sdcard/markdown"))return UI_MSG("文档目录");
-    if(!strcasecmp(path,"/sdcard/pictures"))return UI_MSG("图片目录");
-    if(!strcasecmp(path,"/sdcard/banner pic"))return UI_MSG("Banner目录");
+    if(!strcasecmp(path,PICO_PICTURES_PATH))return UI_MSG("图片目录");
+    if(!strcasecmp(path,PICO_BANNER_PATH))return UI_MSG("Banner目录");
+    if(!strcasecmp(path,PICO_WALLPAPER_PATH))return UI_MSG("壁纸目录");
+    if(!strcasecmp(path,PICO_BANNER_LEGACY_PATH))return UI_MSG("旧版横幅");
     return NULL;
 }
 /* ---- 应用九宫格 / App grid ---- */
@@ -254,7 +257,6 @@ enum {
     APPS_COUNT = sizeof(app_tiles) / sizeof(app_tiles[0]),
     APPS_GRID_TOP = UI_STATUS_HEIGHT + 24, APPS_PAGER_Y = UI_NAV_TOP - 44,
     APPS_GRID_HEIGHT = APPS_PAGER_Y - 72 - APPS_GRID_TOP,
-    APPS_ICON_SIZE = 112, APPS_ICON_BACKGROUND = 0xee,
 };
 
 static int apps_page_count(void) {
@@ -271,44 +273,26 @@ static EpdRect apps_cell(int slot) {
 }
 
 static void apps_draw_icon(uint8_t *fb, app_tile_t app, int x, int y) {
-    const uint8_t bg = app == APP_TILE_CLOUD ? NUTSTORE_APP_ICON_BACKGROUND : APPS_ICON_BACKGROUND;
-    int half = APPS_ICON_SIZE / 2;
-    ui_fill_round_rect(fb, (EpdRect){x - half, y - half, APPS_ICON_SIZE, APPS_ICON_SIZE}, 24, bg);
+    const EpdRect file_icon = {x - FILE_APP_ICON_SIZE / 2, y - FILE_APP_ICON_SIZE / 2,
+                               FILE_APP_ICON_SIZE, FILE_APP_ICON_SIZE};
     switch (app) {
     case APP_TILE_STORAGE:
-        epd_fill_rect((EpdRect){x - 29,y - 36,58,72}, UI_GRAY_BLACK, fb);
-        epd_fill_triangle(x - 29,y - 36,x - 12,y - 36,x - 29,y - 19,bg,fb);
-        for (int i = 0; i < 4; ++i)
-            epd_fill_rect((EpdRect){x - 9 + i * 7,y - 29,4,15},bg,fb);
-        ui_fill_round_rect(fb,(EpdRect){x - 20,y - 2,40,24},4,bg);
-        epd_fill_rect((EpdRect){x - 13,y + 7,26,4},UI_GRAY_BLACK,fb);
+        ui_bitmap_draw(fb, file_icon, storage_app_icon);
         break;
     case APP_TILE_TRANSFER:
-        // 文件夹与双向箭头。/ Folder with arrows for transfers in both directions.
-        ui_fill_round_rect(fb,(EpdRect){x - 40,y - 29,38,22},6,UI_GRAY_BLACK);
-        ui_fill_round_rect(fb,(EpdRect){x - 40,y - 19,80,52},8,UI_GRAY_BLACK);
-        epd_fill_rect((EpdRect){x - 24,y - 6,42,5},bg,fb);
-        epd_fill_triangle(x + 16,y - 13,x + 27,y - 4,x + 16,y + 5,bg,fb);
-        epd_fill_rect((EpdRect){x - 18,y + 13,42,5},bg,fb);
-        epd_fill_triangle(x - 16,y + 6,x - 27,y + 15,x - 16,y + 24,bg,fb);
+        ui_bitmap_draw(fb, file_icon, transfer_app_icon);
         break;
     case APP_TILE_CLOUD:
         ui_bitmap_draw(fb, (EpdRect){x - NUTSTORE_APP_ICON_WIDTH / 2, y - NUTSTORE_APP_ICON_HEIGHT / 2,
                                    NUTSTORE_APP_ICON_WIDTH, NUTSTORE_APP_ICON_HEIGHT}, nutstore_app_icon);
         break;
     case APP_TILE_BEADS:
-        for (int i = 0; i < 9; ++i) {
-            static const uint8_t inks[] = {0x99,0x55,0x99,0x55,0x11,0x55,0x99,0x55,0x99};
-            int bx = x + (i % 3 - 1) * 25, by = y + (i / 3 - 1) * 25;
-            epd_fill_circle(bx,by,10,inks[i],fb);
-            epd_fill_circle(bx,by,3,bg,fb);
-        }
+        ui_bitmap_draw(fb, file_icon, beads_app_icon);
         break;
 #ifdef IFINK_INKBUDDY
     case APP_TILE_TERMINAL:
-        ui_fill_round_rect(fb,(EpdRect){x - 40,y - 31,80,62},8,UI_GRAY_BLACK);
-        ui_draw_icon(fb,x - 13,y,27,UI_ICON_CHEVRON_RIGHT,UI_GRAY_WHITE);
-        epd_fill_rect((EpdRect){x + 3,y + 9,20,4},bg,fb);
+        ui_draw_icon(fb,x - 13,y,48,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
+        epd_fill_rect((EpdRect){x + 7,y + 13,25,4},UI_GRAY_BLACK,fb);
         break;
 #endif
     }
@@ -912,7 +896,7 @@ static const EpdRect font_slider={36,760,612,84};
 typedef enum { FONT_APPLY_SYSTEM, FONT_APPLY_READING, FONT_APPLY_COUNT } font_apply_target_t;
 static EpdRect font_apply_rect(int index){
     const int gap=12, width=(UI_LOCK_WIDTH-72-gap)/FONT_APPLY_COUNT;
-    int x=s_font_preview_coverage==TTF_COVERAGE_LATIN?(UI_LOCK_WIDTH-width)/2:36+index*(width+gap);
+    int x=ttf_coverage_latin_only(s_font_preview_coverage)?(UI_LOCK_WIDTH-width)/2:36+index*(width+gap);
     return(EpdRect){x,1080,width,90};
 }
 static bool file_tapped(EpdRect rect,const ui_gesture_event_t *ev){
@@ -954,7 +938,7 @@ static void render_font_preview(uint8_t *fb){
     int title_px=ui_text_fit_px(UI_TEXT_TITLE,name,480,64);
     ui_nav_subpage_header(fb,name,title_px);
     render_font_sample_and_slider(fb);
-    bool latin_only=s_font_preview_coverage==TTF_COVERAGE_LATIN;
+    bool latin_only=ttf_coverage_latin_only(s_font_preview_coverage);
     const char *labels[]={UI_MSG("系统字体"),
                           latin_only?UI_MSG("英文阅读字体"):UI_MSG("阅读字体")};
     int first_target=latin_only?FONT_APPLY_READING:FONT_APPLY_SYSTEM;
@@ -1038,7 +1022,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
                 ui_text_vc(fb,342,y,UI_TEXT_CAPTION,count,EPD_DRAW_ALIGN_CENTER,false);
                 ui_draw_icon(fb,58,y,28,UI_ICON_CHEVRON_LEFT,s_page?0:0x90);ui_draw_icon(fb,626,y,28,UI_ICON_CHEVRON_RIGHT,s_page+1<pages?0:0x90);}
         }
-        if(s_picker)picker_button(fb,s_picker_rotation?UI_MSG("使用此文件夹"):UI_MSG("使用默认壁纸"),!s_picker_rotation||wallpaper_rotation_directory_valid(s_dir));
+        if(s_picker)picker_button(fb,s_picker_rotation?UI_MSG("使用此文件夹"):UI_MSG("使用默认壁纸"),!s_picker_rotation||wallpaper_rotation_selectable(s_dir));
     } else {
         apps_draw(fb);
     }
@@ -1277,7 +1261,7 @@ static app_redraw_t apply_preview_font(font_apply_target_t target){
     }
     esp_err_t err;
     const char *notice;
-    bool latin_only=s_font_preview_coverage==TTF_COVERAGE_LATIN;
+    bool latin_only=ttf_coverage_latin_only(s_font_preview_coverage);
     switch(target){
     case FONT_APPLY_SYSTEM:
         err=app_font_save_choice(APP_FONT_SYSTEM,ui_i18n_english(),path);
@@ -1315,7 +1299,7 @@ static app_redraw_t font_preview_gesture(const app_ctx_t *ctx,const ui_gesture_e
     if(!tap)return APP_REDRAW_NONE;
     if(ui_nav_subpage_close_hit(ev)){s_view=FILE_VIEW_LIST;return APP_REDRAW_PAGE;}
     if(!font_preview_can_apply())return APP_REDRAW_NONE;
-    int first_target=s_font_preview_coverage==TTF_COVERAGE_LATIN?FONT_APPLY_READING:FONT_APPLY_SYSTEM;
+    int first_target=ttf_coverage_latin_only(s_font_preview_coverage)?FONT_APPLY_READING:FONT_APPLY_SYSTEM;
     for(int i=first_target;i<FONT_APPLY_COUNT;++i)if(file_tapped(font_apply_rect(i),ev))return apply_preview_font(i);
     return APP_REDRAW_NONE;
 }
@@ -1409,6 +1393,7 @@ static app_redraw_t picker_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev){
             file_notice(UI_MSG("已使用默认壁纸"));s_picker_done=true;return APP_REDRAW_PAGE;
         }
         if(!wallpaper_rotation_directory_valid(s_dir)){file_notice(UI_MSG("请勿选择根目录"));return APP_REDRAW_PAGE;}
+        if(!wallpaper_rotation_selectable(s_dir)){file_notice(UI_MSG("请选择壁纸目录"));return APP_REDRAW_PAGE;}
         wallpaper_rotation_status_t status=ui_wallpaper_check_subtree(s_dir);
         if(status!=WALLPAPER_ROTATION_OK){file_notice(status==WALLPAPER_ROTATION_LIMIT?UI_MSG("目录过大，请选择子目录"):status==WALLPAPER_ROTATION_IO?UI_MSG("文件夹读取失败"):status==WALLPAPER_ROTATION_MEMORY?UI_MSG("内存不足，请重试"):UI_MSG("无合适壁纸，请重选"));return APP_REDRAW_PAGE;}
         if(app_settings_set_wallpaper_directory(s_dir)!=ESP_OK){(void)app_settings_take_save_error();file_notice(UI_MSG("保存失败，请重试"));return APP_REDRAW_PAGE;}
@@ -1645,7 +1630,9 @@ const app_desc_t app_files = {
 void app_files_wallpaper_open(app_ctx_t *ctx,bool rotating){
     clear_thumbnails();picker_preview_clear();s_picker=true;s_picker_rotation=rotating;s_picker_done=false;s_now_ms=ctx->now_ms;
     s_folder=3;s_page=0;s_view=FILE_VIEW_LIST;s_scan_pending=false;s_confirm=FILE_CONFIRM_NONE;s_message[0]=0;
-    snprintf(s_dir,sizeof(s_dir),"/sdcard/pictures");scan_folder(3);prepare_thumbnails();
+    struct stat st;
+    const char *path=!stat(PICO_WALLPAPER_PATH,&st)&&S_ISDIR(st.st_mode)?PICO_WALLPAPER_PATH:PICO_PICTURES_PATH;
+    snprintf(s_dir,sizeof(s_dir),"%s",path);scan_folder(3);prepare_thumbnails();
 }
 void app_files_wallpaper_close(void){clear_thumbnails();picker_preview_clear();s_picker=false;s_picker_done=false;s_scan_pending=false;s_status_area=(EpdRect){0};}
 void app_files_wallpaper_render(app_ctx_t *ctx,uint8_t *fb){render(ctx,fb);}
@@ -1658,8 +1645,8 @@ app_redraw_t app_files_wallpaper_key(app_ctx_t *ctx,int key){
         if (redraw != APP_REDRAW_NONE) prepare_thumbnails();
         return redraw;
     }
-    // Pictures is the entry directory. Other directories still use the on-screen parent action.
-    bool exit = s_view == FILE_VIEW_LIST && (!strcmp(s_dir,"/sdcard/pictures") || !strcmp(s_dir,"/sdcard"));
+    // 壁纸入口和卡根退出，其余目录使用上一级。/ Exit from the wallpaper entry or card root; other folders go up.
+    bool exit = s_view == FILE_VIEW_LIST && (!strcmp(s_dir,PICO_WALLPAPER_PATH)||!strcmp(s_dir,PICO_PICTURES_PATH)||!strcmp(s_dir,"/sdcard"));
     EpdRect target = exit ? ui_nav_subpage_close_rect() : picker_up_rect();
     ui_gesture_event_t tap = ui_tap_at(target.x + target.width / 2, target.y + target.height / 2);
     return app_files_wallpaper_gesture(ctx,&tap);

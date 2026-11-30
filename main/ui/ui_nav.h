@@ -15,7 +15,8 @@
 #define UI_NAV_PAGER_TOP (UI_NAV_TOP - 88)
 #define UI_NAV_SHADOW_DEPTH 7
 #define UI_NAV_ACTIVE_GRAY 0x44
-#define UI_NAV_INACTIVE_GRAY 0x88
+#define UI_NAV_INACTIVE_GRAY 0xcc
+#define UI_NAV_INACTIVE_INK 0x77
 #define UI_NAV_BACK_BORDER_GRAY 0x58
 #define UI_STATUS_SIGNATURE_PX 28
 #define UI_SUBPAGE_RULE_Y UI_PAGE_Y(151)
@@ -24,6 +25,8 @@
 EpdRect ui_nav_rect(void);
 
 void ui_nav_draw(uint8_t *fb, int active);
+/// 用于核对整页绘制是否包含系统底栏。/ Count bottom-bar paints for full-page presentation.
+unsigned ui_nav_draw_revision(void);
 void ui_nav_status(uint8_t *fb);
 void ui_nav_reader_status(uint8_t *fb, const char *title, bool landscape);
 /// 状态栏短暂通知；到期由页面tick清除并仅重绘状态栏，避免整屏闪烁。

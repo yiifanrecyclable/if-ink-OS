@@ -29,7 +29,11 @@ typedef struct {
     uint8_t coverage;
 } ttf_font_item_t;
 
-enum { TTF_COVERAGE_LATIN = 1, TTF_COVERAGE_CHINESE = 2 };
+enum { TTF_COVERAGE_LATIN = 1, TTF_COVERAGE_CHINESE = 2, TTF_COVERAGE_VIETNAMESE = 4 };
+
+static inline bool ttf_coverage_latin_only(uint8_t coverage) {
+    return (coverage & (TTF_COVERAGE_LATIN | TTF_COVERAGE_CHINESE)) == TTF_COVERAGE_LATIN;
+}
 
 typedef struct {
     uint32_t glyphs;
@@ -80,6 +84,7 @@ int ttf_font_count(void);
 const ttf_font_item_t* ttf_font_item(int index);
 /// 只读字体字符映射，不打开字形轮廓或切换当前字库。/ Inspect the cmap without opening outlines or changing the active face.
 uint8_t ttf_font_path_coverage(const char *path);
+bool ttf_font_has_vietnamese(void);
 void ttf_font_picker_begin(unsigned revision, uint32_t media_epoch);
 void ttf_font_picker_invalidate(void);
 bool ttf_font_picker_pending(void);

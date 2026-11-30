@@ -82,6 +82,7 @@
 #include "app_content_open.h"
 #include "app_registry.h"
 #include "book_layout.h"
+#include "book_bookmarks.h"
 #include "book_hyphen.h"
 #include "book_cover.h"
 #include "book_epub.h"
@@ -146,7 +147,6 @@ static int document_rows(void);
 #define BOOK_MARGIN_MAX 60
 #define BOOK_MARGIN_CHOICES (BOOK_MARGIN_MAX - BOOK_MARGIN_MIN + 1)
 #define BOOK_TOOL_COUNT 5
-#define BOOKMARK_MAX 24
 
 // 保留现行页面编号，供模拟器及历史性能日志对照。/ Preserve live page IDs for simulator and performance logs.
 typedef enum { SHELF, READING, TOC, MANAGE, SEARCH = 6, EDIT, DOCUMENTS } book_view_t;
@@ -636,6 +636,7 @@ static size_t s_chapter_lead_skip;
 static unsigned s_chapter_lead_height;
 static char s_font_path[192];
 static bool s_reader_english;
+static content_language_t s_reader_language;
 static bool s_reader_localized_cover;
 static char* s_text;
 bool app_book_reader_body_visible(void) {
@@ -685,7 +686,7 @@ static int s_reader_preview_tracking;
 static char s_reader_notice[64];
 static int64_t s_reader_notice_until;
 static bool s_bookmark_edit, s_bookmark_delete_confirm, s_bookmark_delete_error;
-static uint32_t s_bookmark_selected;
+static size_t s_bookmark_selected; // 从 1 开始，0 表示未选。/ One-based; zero means no selection.
 static reader_multi_t s_reader_multi;
 static int s_control_page, s_shortcut_slot;
 static bool s_help_hide;
@@ -1473,33 +1474,6 @@ static void set_reader_view(book_view_t view) {
 }
 
 /* ---- 阅读工具层 / Reader overlays ---- */
-typedef struct {
-    uint32_t magic, file_size, byte_off;
-    uint16_t chapter;
-    char path[BOOK_STORE_PATH_MAX];
-} legacy_reader_bookmark_t;
-
-typedef struct {
-    uint16_t chapter;
-    uint16_t reserved;
-    uint32_t byte_off;
-    uint32_t saved_s;
-} reader_bookmark_entry_t;
-
-typedef struct {
-    uint32_t magic, file_size;
-    uint16_t count, reserved;
-    char path[BOOK_STORE_PATH_MAX];
-    reader_bookmark_entry_t entries[BOOKMARK_MAX];
-} reader_bookmarks_t;
-
-static void bookmark_key(const char* path, char key[11]) {
-    uint32_t hash = UINT32_C(2166136261);
-    for (const unsigned char* p = (const unsigned char*)path; *p; ++p)
-        hash = (hash ^ *p) * UINT32_C(16777619);
-    ui_snprintf(key, 11, "m_%08lx", (unsigned long)hash);
-}
-
 // 从书架移除只隐藏条目，不动文件也不清进度；再次打开这本书会重新上书架。
 // Removing from the shelf hides the entry only: no file or progress is touched, and opening the
 // book again puts it back. 值为完整路径，命中的同键记录属于别的书时拒绝覆盖。
@@ -1547,107 +1521,125 @@ static bool shelf_hidden_save(const char *path, bool hidden) {
     records_close(h);
     return err == ESP_OK;
 }
-static bool bookmark_read_handle(records_handle_t h, reader_bookmarks_t* marks) {
-    if (!marks || !s_path[0]) return false;
+static esp_err_t bookmark_read_handle(records_handle_t h, reader_bookmarks_t* marks) {
+    if (!marks || !s_path[0]) return ESP_ERR_INVALID_ARG;
     memset(marks, 0, sizeof(*marks));
-    char key[11]; bookmark_key(s_path, key);
-    size_t size = 0;
-    if (records_get_blob(h, key, NULL, &size) != ESP_OK) return false;
-    if (size == sizeof(legacy_reader_bookmark_t)) {
+    char key[11]; bookmark_key_for(s_path, true, key);
+    size_t size = sizeof(*marks);
+    esp_err_t err = records_get_blob(h, key, marks, &size);
+    bool current = err != ESP_ERR_NVS_NOT_FOUND;
+    if (!current) {
+        bookmark_key(s_path, key);
+        size = sizeof(*marks);
+        err = records_get_blob(h, key, marks, &size);
+    }
+    if (err != ESP_OK) return err;
+    const char *path = bookmark_record_path(marks, size, current);
+    if (!path || strcmp(path, s_path)) return ESP_ERR_INVALID_RESPONSE;
+    if (marks->file_size != s_file_size) return ESP_ERR_NOT_FOUND;
+    if (marks->magic == BOOKMARK_V1) {
         legacy_reader_bookmark_t old;
-        size = sizeof(old);
-        if (records_get_blob(h, key, &old, &size) != ESP_OK ||
-            old.magic != UINT32_C(0x52504d31) || old.file_size != s_file_size ||
-            strcmp(old.path, s_path)) return false;
-        marks->magic = UINT32_C(0x52504d32);
-        marks->file_size = old.file_size;
+        memcpy(&old, marks, sizeof(old));
+        marks->reserved = 0;
         marks->count = 1;
         copy_text(marks->path, sizeof(marks->path), old.path);
         marks->entries[0] = (reader_bookmark_entry_t){
             .chapter = old.chapter, .byte_off = old.byte_off,
         };
-        return true;
     }
-    if (size != sizeof(*marks) || records_get_blob(h, key, marks, &size) != ESP_OK) return false;
-    return marks->magic == UINT32_C(0x52504d32) && marks->file_size == s_file_size &&
-        marks->count <= BOOKMARK_MAX && !strcmp(marks->path, s_path);
+    return ESP_OK;
 }
 
 static bool bookmark_load(reader_bookmarks_t* marks) {
     if (!marks || !s_path[0]) return false;
     records_handle_t h;
     if (records_open("rp_marks", NVS_READONLY, &h) != ESP_OK) return false;
-    bool ok = bookmark_read_handle(h, marks);
+    bool ok = bookmark_read_handle(h, marks) == ESP_OK;
     records_close(h);
     return ok;
 }
-static bool bookmark_is_current(void) {
-    reader_bookmarks_t marks;
-    if (!bookmark_load(&marks)) return false;
+static bool bookmark_contains_current(const reader_bookmarks_t *marks) {
     size_t offset = book_kind() == BOOK_KIND_MARKDOWN ? book_layout_page_start_offset(s_page) :
         reader_stored_offset(reader_page_offset(s_page));
-    for (size_t i = 0; i < marks.count; ++i)
-        if (marks.entries[i].chapter == s_chapter && marks.entries[i].byte_off == offset) return true;
+    for (size_t i = 0; i < marks->count; ++i)
+        if (marks->entries[i].chapter == s_chapter && marks->entries[i].byte_off == offset) return true;
     return false;
 }
+
+static bool bookmark_is_current(void) {
+    reader_bookmarks_t marks;
+    return bookmark_load(&marks) && bookmark_contains_current(&marks);
+}
+
 static size_t bookmark_count(void) {
     reader_bookmarks_t marks;
     return bookmark_load(&marks) ? marks.count : 0;
 }
 
-static void bookmark_compact(reader_bookmarks_t* marks, uint32_t selected) {
-    size_t write = 0;
-    for (size_t i = 0; i < marks->count; ++i)
-        if (!(selected & (UINT32_C(1) << i))) marks->entries[write++] = marks->entries[i];
-    marks->count = (uint16_t)write;
+// 列表最新条目在前，读取完成再执行章节跳转。/ List newest first and finish reading before seeking.
+static size_t bookmark_list_item(size_t index, reader_bookmark_entry_t *entry) {
+    reader_bookmarks_t marks;
+    if (!bookmark_load(&marks) || index >= marks.count) return 0;
+    size_t selection = marks.count - index;
+    *entry = marks.entries[selection - 1];
+    return selection;
 }
+
+static void bookmark_remove_at(reader_bookmarks_t* marks, size_t at) {
+    --marks->count;
+    memmove(&marks->entries[at], &marks->entries[at + 1],
+            (marks->count - at) * sizeof(marks->entries[0]));
+}
+
+static esp_err_t bookmark_write_handle(records_handle_t h, reader_bookmarks_t *marks) {
+    char key[11]; bookmark_key_for(s_path, true, key);
+    marks->magic = BOOKMARK_V3;
+    // 保留零条记录，避免删除最后一个书签后又读回旧格式。/ Keep an empty record to suppress legacy fallback.
+    esp_err_t err = records_set_blob(h, key, marks, bookmark_v3_size(marks->count));
+    return err == ESP_OK ? records_commit(h) : err;
+}
+
 static bool bookmark_delete_selected(void) {
     if (!s_bookmark_selected || !s_path[0]) return false;
-    records_handle_t h;
-    if (records_open("rp_marks", NVS_READWRITE, &h) != ESP_OK) return false;
     reader_bookmarks_t marks;
-    bool valid = bookmark_read_handle(h, &marks);
-    esp_err_t err = valid ? ESP_OK : ESP_ERR_NOT_FOUND;
-    if (valid) {
-        bookmark_compact(&marks, s_bookmark_selected);
-        char key[11]; bookmark_key(s_path, key);
-        err = marks.count ? records_set_blob(h, key, &marks, sizeof(marks)) : records_erase_key(h, key);
-        if (err == ESP_OK) err = records_commit(h);
+    record_store_lock();
+    records_handle_t h;
+    esp_err_t err = records_open("rp_marks", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = bookmark_read_handle(h, &marks);
+        if (err == ESP_OK && s_bookmark_selected > marks.count) err = ESP_ERR_NOT_FOUND;
+        if (err == ESP_OK) {
+            bookmark_remove_at(&marks, s_bookmark_selected - 1);
+            err = bookmark_write_handle(h, &marks);
+        }
+        records_close(h);
     }
-    records_close(h);
+    record_store_unlock();
     if (err != ESP_OK) return false;
     s_bookmark_selected = 0;
     s_bookmark_edit = marks.count != 0;
     return true;
 }
-static bool bookmark_toggle(void) {
-    if (!s_path[0] || s_chapter >= book_chapter_count()) return false;
-    records_handle_t h;
-    if (records_open("rp_marks", NVS_READWRITE, &h) != ESP_OK) return false;
-    char key[11]; bookmark_key(s_path, key);
+static esp_err_t bookmark_toggle_handle(records_handle_t h, bool *removed, bool *full) {
     reader_bookmarks_t marks;
-    bool valid = bookmark_read_handle(h, &marks);
-    if (!valid) {
+    esp_err_t err = bookmark_read_handle(h, &marks);
+    if (err == ESP_ERR_NVS_NOT_FOUND || err == ESP_ERR_NOT_FOUND) {
         memset(&marks, 0, sizeof(marks));
-        marks.magic = UINT32_C(0x52504d32);
         marks.file_size = s_file_size;
         copy_text(marks.path, sizeof(marks.path), s_path);
-    }
+    } else if (err != ESP_OK) return err;
     uint32_t offset = (uint32_t)(book_kind() == BOOK_KIND_MARKDOWN ?
         book_layout_page_start_offset(s_page) : reader_stored_offset(reader_page_offset(s_page)));
     size_t found = marks.count;
     for (size_t i = 0; i < marks.count; ++i)
         if (marks.entries[i].chapter == s_chapter && marks.entries[i].byte_off == offset) { found = i; break; }
-    bool remove = found < marks.count;
-    if (remove) {
-        memmove(&marks.entries[found], &marks.entries[found + 1],
-                (marks.count - found - 1) * sizeof(marks.entries[0]));
-        --marks.count;
+    *removed = found < marks.count;
+    if (*removed) {
+        bookmark_remove_at(&marks, found);
     } else {
         if (marks.count == BOOKMARK_MAX) {
-            memmove(&marks.entries[0], &marks.entries[1],
-                    (BOOKMARK_MAX - 1) * sizeof(marks.entries[0]));
-            --marks.count;
+            *full = true;
+            return ESP_ERR_INVALID_SIZE;
         }
         time_t now = time(NULL);
         marks.entries[marks.count++] = (reader_bookmark_entry_t){
@@ -1655,15 +1647,25 @@ static bool bookmark_toggle(void) {
             .saved_s = now >= 1704067200 ? (uint32_t)now : 0,
         };
     }
-    esp_err_t err = marks.count ? records_set_blob(h, key, &marks, sizeof(marks)) : records_erase_key(h, key);
-    if (err == ESP_ERR_NVS_NOT_FOUND && !marks.count) err = ESP_OK;
-    if (err == ESP_OK) err = records_commit(h);
-    records_close(h);
+    return bookmark_write_handle(h, &marks);
+}
+
+static bool bookmark_toggle(void) {
+    if (!s_path[0] || s_chapter >= book_chapter_count()) return false;
+    bool removed = false, full = false;
+    record_store_lock();
+    records_handle_t h;
+    esp_err_t err = records_open("rp_marks", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        copy_text(s_reader_notice, sizeof(s_reader_notice), remove ? UI_MSG("书签已移除") : UI_MSG("书签已添加"));
+        err = bookmark_toggle_handle(h, &removed, &full);
+        records_close(h);
+    }
+    record_store_unlock();
+    if (err == ESP_OK) {
+        copy_text(s_reader_notice, sizeof(s_reader_notice), removed ? UI_MSG("书签已移除") : UI_MSG("书签已添加"));
         s_reader_notice_until = esp_timer_get_time() / 1000 + 1600;
     } else {
-        copy_text(s_reader_notice, sizeof(s_reader_notice), UI_MSG("书签保存失败"));
+        copy_text(s_reader_notice, sizeof(s_reader_notice), full ? UI_MSG("书签已满，请先删除一条") : UI_MSG("书签保存失败"));
         s_reader_notice_until = esp_timer_get_time() / 1000 + 2200;
     }
     return err == ESP_OK;
@@ -1738,7 +1740,8 @@ static app_redraw_t save_reader_rule(int value,bool offset) {
 }
 
 static bool reader_book_vertical(void) {
-    return !s_reader_english && book_kind() != BOOK_KIND_MARKDOWN && app_settings_book_vertical();
+    return !s_reader_english && s_reader_language != CONTENT_LANGUAGE_VIETNAMESE &&
+        book_kind() != BOOK_KIND_MARKDOWN && app_settings_book_vertical();
 }
 
 static EpdRect reader_portrait_close_rect(void) {
@@ -1766,7 +1769,8 @@ static void draw_reader_header(uint8_t *fb) {
     else ui_nav_subpage_frame(fb);
     char header[128];
     copy_text(header, sizeof(header), s_book_title[0] ? s_book_title : s_title);
-    bool use_system = s_reader_english && !ttf_font_has_text(header);
+    bool use_system = (s_reader_english || s_reader_language == CONTENT_LANGUAGE_VIETNAMESE) &&
+        !ttf_font_has_text(header);
     if (use_system) app_font_activate_system();
     const int title_px = 32;
     int above = 0, below = 0;
@@ -2118,7 +2122,7 @@ static size_t current_toc_position(void) {
     if(book_kind()==BOOK_KIND_MARKDOWN){size_t best=0,offset=book_layout_page_start_offset(s_page);for(size_t i=0;i<count;i++){if(book_navigation_source_offset(i)>offset)break;best=i;}return best;}
     const bool has_start = book_kind() == BOOK_KIND_EPUB;
     if (s_selected_toc < count && book_navigation_chapter(s_selected_toc) == s_chapter)
-        return s_selected_toc + has_start;
+        return has_start ? book_toc_epub_position(s_selected_toc, s_chapter) : s_selected_toc;
     size_t selected = SIZE_MAX;
     size_t best_chapter = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -2126,7 +2130,7 @@ static size_t current_toc_position(void) {
         if (chapter > s_chapter) continue;
         if (selected == SIZE_MAX || chapter > best_chapter) { selected = i; best_chapter = chapter; }
     }
-    return selected == SIZE_MAX ? (has_start ? 0 : SIZE_MAX) : selected + has_start;
+    return has_start ? book_toc_epub_position(selected, s_chapter) : selected;
 }
 // 补封面只擦除本格图片区；标题、进度和其他区域保持原帧，输出范围仍沿用整格。
 // Replace only this cell's image band; retain titles, progress and all other pixels, with the existing cell output area.
@@ -2455,9 +2459,10 @@ static void free_book(void) {
     s_selected_toc = SIZE_MAX;
     s_jump_offset = SIZE_MAX;
     s_reader_english = false;
+    s_reader_language = CONTENT_LANGUAGE_UNKNOWN;
     s_reader_localized_cover = false;
-    book_layout_set_english_justification(false);
-    app_font_set_english_mode(false, false);
+    book_layout_set_prose_language(s_reader_language);
+    app_font_set_reading_language(s_reader_language, false);
     book_close();
     s_path[0] = 0;
     s_book_title[0] = 0;
@@ -2899,7 +2904,7 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
     const content_language_t language = book_language_for_text(chapter, &loaded, &localized_cover);
     const bool english = language == CONTENT_LANGUAGE_ENGLISH;
     if (note_action == CHAPTER_FOLLOW_NOTE && !s_note_open && note_link) {
-        if (english == s_reader_english && localized_cover == s_reader_localized_cover &&
+        if (language == s_reader_language && localized_cover == s_reader_localized_cover &&
             open_reader_note_card(chapter, note_link, &loaded, anchor_offset)) {
             html_text_free(&loaded);
             return true;
@@ -2974,16 +2979,19 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
     lock_draw();
     invalidate_prep();
     const bool previous_english = s_reader_english;
+    const content_language_t previous_language = s_reader_language;
     const bool previous_localized_cover = s_reader_localized_cover;
-    const bool font_profile_changed = english != previous_english || localized_cover != previous_localized_cover;
+    const bool font_profile_changed = english != previous_english || localized_cover != previous_localized_cover ||
+        (language == CONTENT_LANGUAGE_VIETNAMESE) != (previous_language == CONTENT_LANGUAGE_VIETNAMESE);
+    s_reader_language = language;
     if (!s_text || font_profile_changed) {
         s_reader_english = english;
         s_reader_localized_cover = localized_cover;
-        app_font_set_english_mode(english, localized_cover);
+        app_font_set_reading_language(language, localized_cover);
         app_font_activate_reading();
     }
     book_layout_set_chapter_lead(lead_skip, lead_height);
-    book_layout_set_english_justification(english);
+    book_layout_set_prose_language(language);
     s_reader_dims_ctx = (reader_dims_ctx_t){chapter, loaded.images, loaded.image_count};
     book_layout_set_image_dims(book_kind()==BOOK_KIND_EPUB||book_kind()==BOOK_KIND_MARKDOWN ? reader_image_dims : NULL, &s_reader_dims_ctx);
     book_layout_set_markdown(book_kind()==BOOK_KIND_MARKDOWN,s_md_sizes+1,loaded.styles,loaded.style_count);
@@ -2995,11 +3003,12 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
     if (!ok && trim_reader_covers(READER_COVERS_RETRY))
         ok = book_layout_build_blocks(loaded.utf8, loaded.len, loaded.blocks, loaded.count, new_body, s_px);
     if (!ok) {
+        s_reader_language = previous_language;
+        book_layout_set_prose_language(previous_language);
         if (font_profile_changed) {
             s_reader_english = previous_english;
             s_reader_localized_cover = previous_localized_cover;
-            book_layout_set_english_justification(previous_english);
-            app_font_set_english_mode(previous_english, previous_localized_cover);
+            app_font_set_reading_language(previous_language, previous_localized_cover);
             if (s_text) app_font_restore_reading(s_font_path);
             book_layout_set_vertical(reader_book_vertical());
         }
@@ -4243,10 +4252,11 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
     free(s_next_fb);
     s_next_fb = NULL;
     bool loaded = ttf_font_select_context(false,item->path) == ESP_OK && !strcmp(ttf_font_path(),item->path);
-    bool reflowed = loaded && (same_face || reflow_reading_font(off));
+    bool supported = loaded && app_font_reading_face_supported();
+    bool reflowed = supported && (same_face || reflow_reading_font(off));
     unlock_draw();
     esp_err_t saved = ESP_FAIL;
-    if (reflowed) saved = app_font_save_choice(APP_FONT_READING, s_reader_english, item->path);
+    if (reflowed) saved = app_font_save_current_reading_choice(item->path);
     if (saved != ESP_OK) {
         lock_draw();
         bool intact = (!loaded || same_face) && ttf_font_ready() && !strcmp(ttf_font_path(),previous);
@@ -4255,6 +4265,7 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
         if (!restored) book_layout_free();
         unlock_draw();
         const char *notice = !loaded ? UI_MSG("字体无法加载") :
+            !supported ? UI_MSG("此字体缺少越南语字形") :
             !reflowed ? UI_MSG("排版失败，请重试") : UI_MSG("字体保存失败，请重试");
         if (!restored) {
             ui_nav_notice_show(notice,ctx->now_ms);
@@ -4266,7 +4277,6 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
         return APP_REDRAW_PAGE;
     }
     copy_text(s_font_path, sizeof(s_font_path), item->path);
-    if (s_reader_english) app_font_set_english_mode(true, s_reader_localized_cover);
     s_reader_panel = READER_PANEL_FONT_SETTINGS;
     prepare_inline_image();
     save_progress();
@@ -4402,7 +4412,8 @@ static app_redraw_t reader_slider_commit(app_ctx_t* ctx) {
 }
 
 static app_redraw_t apply_book_presentation(bool vertical, app_book_screen_t screen) {
-    if (!s_text || book_kind() == BOOK_KIND_MARKDOWN || (vertical && s_reader_english)) return APP_REDRAW_NONE;
+    if (!s_text || book_kind() == BOOK_KIND_MARKDOWN ||
+        (vertical && (s_reader_english || s_reader_language == CONTENT_LANGUAGE_VIETNAMESE))) return APP_REDRAW_NONE;
     bool previous_vertical = reader_book_vertical();
     app_book_screen_t previous_screen = s_reader_screen;
     size_t anchor = reader_page_offset(s_page);
@@ -4837,26 +4848,33 @@ static app_redraw_t document_details_action(app_ctx_t *ctx, const ui_gesture_eve
 
 
 static app_redraw_t reader_toc_target(app_ctx_t *ctx, int target, uint16_t x) {
+    if (book_kind() == BOOK_KIND_EPUB && target >= BOOK_TOC_TOGGLE_BASE) {
+        size_t parent = (size_t)(target - BOOK_TOC_TOGGLE_BASE);
+        if (!book_subtoc_toggle(parent)) return APP_REDRAW_NONE;
+        ctx->leaf = (int)((parent + 1) / (reader_landscape() ? WIDE_TOC_ROWS : BOOK_TOC_ROWS));
+        return APP_REDRAW_PAGE;
+    }
     if(target>=0&&book_kind()==BOOK_KIND_MARKDOWN&&x<106+book_markdown_navigation_depth((size_t)target)*24){
         if(book_markdown_navigation_toggle((size_t)target)){s_selected_toc=SIZE_MAX;if(ctx->leaf>=leaves())ctx->leaf=leaves()-1;return APP_REDRAW_PAGE;}
     }
     bool book_start = target == BOOK_TOC_START && book_kind() == BOOK_KIND_EPUB;
+    bool child = target >= BOOK_TOC_CHILD_BASE && book_kind() == BOOK_KIND_EPUB;
     if (book_start || (target >= 0 && !s_message[0])) {
-        size_t chapter = book_start ? 0 : book_navigation_chapter((size_t)target);
+        size_t chapter = book_toc_target_chapter(target);
         if (chapter >= book_chapter_count()) return APP_REDRAW_NONE;
         save_progress();
         bool leaving_note = book_start && s_note_open;
         size_t previous_chapter = leaving_note ? s_note_origin.chapter : s_chapter;
         size_t previous_offset = leaving_note ? s_note_origin.byte_off : reader_page_offset(s_page);
-        const char *anchor = book_start ? NULL : book_navigation_anchor((size_t)target);
-        size_t source_offset = book_start ? SIZE_MAX : book_navigation_source_offset((size_t)target);
+        const char *anchor = book_start || child ? NULL : book_navigation_anchor((size_t)target);
+        size_t source_offset = book_start || child ? SIZE_MAX : book_navigation_source_offset((size_t)target);
         set_reader_view(READING);
         if (load_chapter_at(ctx, chapter, 0, false, anchor, source_offset,
                             book_start ? CHAPTER_BOOK_START : CHAPTER_KEEP_NOTE, NULL)) {
             s_jump_back_valid = true;
             s_jump_back_chapter = previous_chapter;
             s_jump_back_offset = previous_offset;
-            if (!book_start) {
+            if (!book_start && !child) {
                 s_selected_toc = (size_t)target;
                 char entry_title[sizeof(s_title)];
                 esp_err_t title_result = book_kind() == BOOK_KIND_EPUB
@@ -5461,6 +5479,22 @@ static app_redraw_t shelf_cover_tick(app_ctx_t *ctx) {
     }
     return APP_REDRAW_NONE;
 }
+static book_subtoc_update_t reader_toc_idle(const app_ctx_t *ctx) {
+    if (s_view != TOC || s_toc_jump_open || s_message[0] || book_kind() != BOOK_KIND_EPUB)
+        return BOOK_SUBTOC_IDLE;
+    if (book_subtoc_view().pending) return book_subtoc_step() ? BOOK_SUBTOC_REDRAW : BOOK_SUBTOC_WORK;
+    int rows = reader_landscape() ? WIDE_TOC_ROWS : BOOK_TOC_ROWS;
+    size_t first = (size_t)ctx->leaf * rows;
+    size_t count = book_toc_entry_count();
+    for (size_t i = first; i < first + rows && i < count; ++i) {
+        int target = book_toc_entry_target(i);
+        if (target < 0 || target >= BOOK_TOC_CHILD_BASE) continue;
+        book_subtoc_update_t update = book_subtoc_probe((size_t)target);
+        if (update != BOOK_SUBTOC_IDLE) return update;
+    }
+    return BOOK_SUBTOC_IDLE;
+}
+
 static app_redraw_t on_tick(app_ctx_t* ctx) {
     track_ticket_stats(ctx);
     const cst836u_touch_t *touch=ctx->touch;
@@ -5474,6 +5508,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 
     if (reader_poll_landscape_direction(ctx)) return APP_REDRAW_PAGE;
     if (ctx->consumed) return APP_REDRAW_NONE;
+    if (!(touch && touch->touched) && !ctx->pressed && !ctx->released &&
+        reader_toc_idle(ctx) == BOOK_SUBTOC_REDRAW) return APP_REDRAW_PAGE;
     reader_prefetch_idle(ctx);
     if(!reader_landscape()&&s_view==TOC&&s_toc_jump_open&&s_toc_jump_drag&&touch&&touch->touched&&touch->count==1)return reader_toc_preview(ctx,touch->x,false);
     if(!reader_landscape()&&s_progress_drag&&s_reader_panel==READER_PANEL_TOOLS&&touch&&touch->touched&&touch->count==1)return reader_progress_preview(ctx,touch->x);

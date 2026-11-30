@@ -84,6 +84,8 @@ static void test_directory_upload(void) {
     assert(sd_decode_relative("diagnostics/ifink-settings.csv",relative,false));
     assert(sd_decode_relative("pictures/photo.v2.png",relative,false));
     assert(if_fixed_relative("books")&&if_fixed_relative("fonts")&&if_fixed_relative("pictures")&&if_fixed_relative("banner pic")&&if_fixed_relative("markdown"));
+    assert(if_fixed_relative("pictures/banner pic")&&if_fixed_relative("PICTURES/WALLPAPER"));
+    assert(!if_fixed_relative("pictures/banner pic/photo.png")&&!if_fixed_relative("pictures/wallpaper/photo.png"));
     assert(!if_fixed_relative("pictures/album"));
     snprintf(target, sizeof(target), "%s/books", root); assert(!mkdir(target, 0700));
     remaining = 53;

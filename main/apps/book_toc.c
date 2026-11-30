@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
- * 自定义固件修改：Markdown 大纲使用可折叠父子标题，图书目录保留原行为。
- * Modified derivative: collapsible Markdown headings; retain book TOC behavior.
+ * 自定义固件修改：显示 Markdown 大纲和按需补齐的 EPUB 二级标题。
+ * Modified derivative: show Markdown outlines and on-demand EPUB subheadings.
  * 中文：目录只呈现章节导航，和书架列表、旧示例菜单完全分离。
  * English: The directory only navigates chapters and shares no shelf or demo-menu rendering.
  */
@@ -14,14 +14,14 @@
 #include "settings.h"
 #include "ui_kit.h"
 
-enum { TOC_LEFT = 36, TOC_RIGHT = 648, TOC_ROW_TOP = UI_PAGE_Y(202),
-       TOC_ROW_BOTTOM = 1000, TOC_MIN_ROW_STEP = 72 };
+enum { TOC_LEFT = 36, TOC_RIGHT = 648, TOC_ROW_TOP = UI_PAGE_Y(178),
+       TOC_ROW_BOTTOM = 1008, TOC_MIN_ROW_STEP = 70 };
 
 static int toc_step(void) {
     // 翻页和绘制都以设置字号为准，不依赖上一帧的字体上下文。
     // Use the configured size for both pagination and drawing, regardless of the previous frame.
     int body_px = (UI_TEXT_BODY * app_settings_system_font_size() + 50) / 100;
-    int step = body_px + 36;
+    int step = body_px + 32;
     return step < TOC_MIN_ROW_STEP ? TOC_MIN_ROW_STEP : step;
 }
 
@@ -31,12 +31,72 @@ int book_toc_visible_rows(void) {
 }
 
 size_t book_toc_entry_count(void) {
-    return book_navigation_count() + (book_kind() == BOOK_KIND_EPUB);
+    size_t count = book_navigation_count();
+    return book_kind() == BOOK_KIND_EPUB ? count + 1 + book_subtoc_view().count : count;
 }
 
 int book_toc_entry_target(size_t index) {
     if (book_kind() != BOOK_KIND_EPUB) return (int)index;
-    return index ? (int)(index - 1) : BOOK_TOC_START;
+    if (!index) return BOOK_TOC_START;
+    --index;
+    book_subtoc_view_t sub = book_subtoc_view();
+    if (index > sub.parent) {
+        size_t child = index - sub.parent - 1;
+        if (child < sub.count) return BOOK_TOC_CHILD_BASE + (int)child;
+        index -= sub.count;
+    }
+    return (int)index;
+}
+
+static const book_subheading_t *subheading(int target) {
+    if (book_kind() != BOOK_KIND_EPUB || target < BOOK_TOC_CHILD_BASE) return NULL;
+    book_subtoc_view_t sub = book_subtoc_view();
+    size_t child = (size_t)(target - BOOK_TOC_CHILD_BASE);
+    return child < sub.count ? &sub.items[child] : NULL;
+}
+
+size_t book_toc_target_chapter(int target) {
+    const book_subheading_t *item = subheading(target);
+    return item ? item->chapter : target == BOOK_TOC_START ? 0 : book_navigation_chapter((size_t)target);
+}
+
+void book_toc_target_label(int target, char *title, size_t cap) {
+    const book_subheading_t *item = subheading(target);
+    if (item || target == BOOK_TOC_START) {
+        ui_snprintf(title, cap, "%s", item ? item->title : UI_MSG("封面/首页"));
+        return;
+    }
+    char spine_default[32];
+    ui_snprintf(spine_default, sizeof(spine_default), UI_MSG("第 %u 节"), (unsigned)book_toc_target_chapter(target) + 1);
+    if (book_navigation_title((size_t)target, title, cap) != ESP_OK || !title[0] || !strcmp(title, spine_default))
+        ui_snprintf(title, cap, UI_MSG("第 %u 节"), (unsigned)target + 1);
+}
+
+const char *book_toc_expander(int target) {
+    if (book_kind() != BOOK_KIND_EPUB || target < 0 || target >= BOOK_TOC_CHILD_BASE ||
+        !book_subtoc_expandable((size_t)target)) return NULL;
+    book_subtoc_view_t sub = book_subtoc_view();
+    return (size_t)target != sub.parent ? "+" : sub.pending ? "…" : "−";
+}
+
+int book_toc_compact_title_x(int number_x, int old_title_x, int caption_px) {
+    int digit_end = number_x + ui_text_fixed_width_px(caption_px, "00");
+    return digit_end < old_title_x ? digit_end + (old_title_x - digit_end + 1) / 2 : old_title_x;
+}
+
+int book_toc_entry_action(size_t index, uint16_t x) {
+    int target = book_toc_entry_target(index);
+    // 扩展区和原目录跳转分开，手势起止落点也使用不同目标。/ Keep expand and jump as distinct gesture targets.
+    if (x < BOOK_TOC_EPUB_EXPAND_RIGHT && book_toc_expander(target)) return BOOK_TOC_TOGGLE_BASE + target;
+    return target;
+}
+
+size_t book_toc_epub_position(size_t authored, size_t chapter) {
+    book_subtoc_view_t sub = book_subtoc_view();
+    for (size_t i = 0; i < sub.count; ++i)
+        if (sub.items[i].chapter == chapter) return sub.parent + 2 + i;
+    if (authored == SIZE_MAX) return 0;
+    return authored + 1 + (authored > sub.parent ? sub.count : 0);
 }
 
 int book_toc_pages(size_t chapters) {
@@ -98,7 +158,7 @@ int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters) {
     for (int row = 0; row < rows; ++row) {
         size_t index = (size_t)page * rows + row;
         if (index >= chapters) break;
-        if (ui_rect_hit(book_toc_row_rect(row), x, y)) return book_toc_entry_target(index);
+        if (ui_rect_hit(book_toc_row_rect(row), x, y)) return book_toc_entry_action(index, x);
     }
     return -1;
 }
@@ -149,34 +209,45 @@ void book_toc_render(uint8_t *fb, size_t chapters, size_t current, int page, con
         ui_text_fixed(fb, 342, 408, 25, UI_MSG("这本书没有可用目录"), EPD_DRAW_ALIGN_CENTER, false);
     } else {
         int rows = BOOK_TOC_ROWS;
+        book_kind_t kind = book_kind();
         for (int row = 0; row < rows; ++row) {
             size_t index = (size_t)page * rows + row;
             if (index >= chapters) break;
             int target = book_toc_entry_target(index);
             bool beginning = target == BOOK_TOC_START;
-            size_t source_index = beginning ? 0 : book_navigation_chapter((size_t)target);
+            size_t source_index = book_toc_target_chapter(target);
             if (source_index == SIZE_MAX) break;
             EpdRect r = book_toc_row_rect(row);
             bool selected = index == current;
             epd_fill_rect(r,selected?0xee:UI_GRAY_WHITE,fb);
             toc_border(fb, r, 20, selected);
             char number[16]; ui_snprintf(number, sizeof(number), "%02u", beginning ? 0 : (unsigned)target + 1);
-            int indent=book_kind()==BOOK_KIND_MARKDOWN?(int)book_markdown_navigation_depth(index)*24:0;
-            if(book_kind()==BOOK_KIND_MARKDOWN){
+            bool child = kind == BOOK_KIND_EPUB && target >= BOOK_TOC_CHILD_BASE;
+            int indent=kind==BOOK_KIND_MARKDOWN?(int)book_markdown_navigation_depth(index)*24:child?24:0;
+            int old_title_x = r.x + (kind == BOOK_KIND_EPUB ? 120 : 79);
+            int number_x = kind == BOOK_KIND_EPUB ? BOOK_TOC_EPUB_EXPAND_RIGHT + 6 : r.x + 22;
+            int caption = ui_text_effective_px(UI_TEXT_CAPTION);
+            int title_x = old_title_x;
+            if (kind != BOOK_KIND_MARKDOWN)
+                title_x = book_toc_compact_title_x(number_x, old_title_x, caption);
+            if(kind==BOOK_KIND_MARKDOWN){
                 if(book_markdown_navigation_children(index))ui_text_fixed(fb,r.x+22+indent,r.y+(r.height-ui_text_effective_px(UI_TEXT_BODY))/2,ui_text_effective_px(UI_TEXT_BODY),book_markdown_navigation_expanded(index)?"−":"+",EPD_DRAW_ALIGN_LEFT,false);
-            }else ui_text_fixed(fb, r.x + 22, r.y+(r.height-ui_text_effective_px(UI_TEXT_CAPTION))/2, ui_text_effective_px(UI_TEXT_CAPTION), number, EPD_DRAW_ALIGN_LEFT, false);
+            }else if(!child){
+                const char *mark = book_toc_expander(target);
+                if (mark) ui_text_fixed(fb, r.x + 12, r.y+(r.height-caption)/2,
+                                         caption, mark, EPD_DRAW_ALIGN_LEFT, false);
+                caption = ui_text_fit_px(UI_TEXT_CAPTION, number, old_title_x-number_x-12, caption);
+                int after_number = number_x + ui_text_fixed_width_px(caption,number) + 12;
+                if (title_x < after_number) title_x = after_number;
+                ui_text_fixed(fb, number_x, r.y+(r.height-caption)/2,
+                              caption, number, EPD_DRAW_ALIGN_LEFT, false);
+            }
             char raw[160] = "", label[160];
-            if (beginning)
-                ui_snprintf(raw, sizeof(raw), "%s", UI_MSG("封面/首页"));
-            else if (book_navigation_title((size_t)target, raw, sizeof(raw)) != ESP_OK || !raw[0])
-                ui_snprintf(raw, sizeof(raw), UI_MSG("第 %u 节"), (unsigned)target + 1);
-            char spine_default[32];
-            ui_snprintf(spine_default, sizeof(spine_default), UI_MSG("第 %u 节"), (unsigned)source_index + 1);
-            if (strcmp(raw, spine_default) == 0)
-                ui_snprintf(raw, sizeof(raw), UI_MSG("第 %u 节"), (unsigned)target + 1);
+            book_toc_target_label(target, raw, sizeof(raw));
             one_line(label, sizeof(label), raw);
             if (!label[0]) ui_snprintf(label, sizeof(label), UI_MSG("第 %u 节"), (unsigned)target + 1);
-            ui_text_title_line(fb,(EpdRect){r.x+79+indent,r.y,(selected?410:495)-indent,r.height},ui_text_effective_px(UI_TEXT_BODY),label,selected?0xee:UI_GRAY_WHITE);
+            int label_offset=title_x-r.x+indent;
+            ui_text_title_line(fb,(EpdRect){r.x+label_offset,r.y,(selected?489:574)-label_offset,r.height},ui_text_effective_px(UI_TEXT_BODY),label,selected?0xee:UI_GRAY_WHITE);
             if (selected)
                 ui_text_fixed(fb, r.x + r.width - 22, r.y+(r.height-ui_text_effective_px(UI_TEXT_CAPTION))/2, ui_text_effective_px(UI_TEXT_CAPTION), UI_MSG("当前"),
                               EPD_DRAW_ALIGN_RIGHT, false);
@@ -215,19 +286,17 @@ void book_toc_render_jump_preview(uint8_t *fb,size_t chapters,int percent){
     ui_text_fixed(fb, 99, 751, 23, UI_MSG("目标位置"), EPD_DRAW_ALIGN_LEFT, false);
     int pages = book_toc_pages(chapters);
     int target = book_toc_page_from_percent(percent, pages);
-    bool has_start = book_kind() == BOOK_KIND_EPUB;
-    size_t first = (size_t)target * BOOK_TOC_ROWS + !has_start;
-    size_t last = first + BOOK_TOC_ROWS - 1;
-    size_t last_number = chapters - (chapters && has_start);
-    if (last > last_number) last = last_number;
-    if (first == 0) first = 1;
     char summary[160];
-    if (has_start && !last_number)
-        ui_snprintf(summary, sizeof(summary), "%s", UI_MSG("封面/首页"));
-    else if (chapters)
+    if (book_kind() == BOOK_KIND_EPUB) {
+        if (chapters <= 1) ui_snprintf(summary, sizeof(summary), "%s", UI_MSG("封面/首页"));
+        else ui_snprintf(summary, sizeof(summary), UI_MSG("目录第 %d / %d 页"), target + 1, pages);
+    } else if (chapters) {
+        size_t first = (size_t)target * BOOK_TOC_ROWS + 1;
+        size_t last = first + BOOK_TOC_ROWS - 1;
+        if (last > chapters) last = chapters;
         ui_snprintf(summary, sizeof(summary), UI_MSG("约第 %d / %d 页 · 第 %u～%u 节"),
-                 target + 1, pages, (unsigned)first, (unsigned)last);
-    else ui_snprintf(summary, sizeof(summary), UI_MSG("这本书没有可用目录"));
+                    target + 1, pages, (unsigned)first, (unsigned)last);
+    } else ui_snprintf(summary, sizeof(summary), UI_MSG("这本书没有可用目录"));
     fit_line(summary, 25, 486);
     ui_text_fixed(fb, 99, 786, 25, summary, EPD_DRAW_ALIGN_LEFT, false);
 }

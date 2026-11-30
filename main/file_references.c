@@ -21,7 +21,7 @@
 // 固定布局、版本及CRC；不存指针、不枚举目录、不储存凭据。
 // Versioned fixed layout + CRC; no pointers, directory walks, or credentials.
 enum { SYSTEM_FONT, READING_FONT, WALLPAPER, MARKDOWN_FONT, BANNER_FONT,
-       ENGLISH_BOOK_FONT, ENGLISH_DOC_FONT, ENGLISH_SYSTEM_FONT, REF_COUNT };
+       ENGLISH_BOOK_FONT, ENGLISH_DOC_FONT, ENGLISH_SYSTEM_FONT, VIETNAMESE_BOOK_FONT, REF_COUNT };
 typedef struct {
     char magic[8],source[REF_CAP],target[REF_CAP];
     char before[3][REF_CAP],after[3][REF_CAP];
@@ -36,6 +36,8 @@ typedef struct {
     uint32_t crc_v3;
     char english_system[REF_CAP];
     uint32_t crc_v4;
+    char vietnamese_book[REF_CAP];
+    uint32_t crc_v5;
 } intent_t;
 static bool below(const char *path,const char *root){size_t n=strlen(root);return n&&!strncasecmp(path,root,n)&&(!path[n]||path[n]=='/');}
 static bool valid_path(const char *p){
@@ -57,6 +59,7 @@ static const char *get_ref(int i){
 static esp_err_t read_ref(int i,char value[REF_CAP]){
     if(i==MARKDOWN_FONT)return content_markdown_font_checked(value,REF_CAP);
     if(i==ENGLISH_SYSTEM_FONT)return content_english_system_font_checked(value,REF_CAP);
+    if(i==VIETNAMESE_BOOK_FONT)return content_vietnamese_font_checked(value,REF_CAP);
     if(i>=ENGLISH_BOOK_FONT)return content_english_font_checked(i==ENGLISH_DOC_FONT,value,REF_CAP);
     if(i==BANNER_FONT){
         content_banner_config_t banner;
@@ -75,13 +78,14 @@ static esp_err_t set_ref(int i,const char *p){
     case ENGLISH_BOOK_FONT: return content_english_font_set(false,p);
     case ENGLISH_DOC_FONT: return content_english_font_set(true,p);
     case ENGLISH_SYSTEM_FONT: return content_english_system_font_set(p);
+    case VIETNAMESE_BOOK_FONT: return content_vietnamese_font_set(p);
     default: return content_home_quote_font_set("");
     }
 }
 bool file_references_font_in_use(const char *source){
     for(int i=0;i<REF_COUNT;++i){
         if(i==WALLPAPER||i==MARKDOWN_FONT||i==ENGLISH_DOC_FONT)continue;
-        if(i==ENGLISH_SYSTEM_FONT){
+        if(i==ENGLISH_SYSTEM_FONT||i==VIETNAMESE_BOOK_FONT){
             char value[REF_CAP];
             if(read_ref(i,value)==ESP_OK&&below(value,source))return true;
         }else if(below(get_ref(i),source))return true;
@@ -89,25 +93,33 @@ bool file_references_font_in_use(const char *source){
     return false;
 }
 static int intent_version(const intent_t *r){
+    if(!memcmp(r->magic,"IFREFS5",8))return 5;
     if(!memcmp(r->magic,"IFREFS4",8))return 4;
     if(!memcmp(r->magic,"IFREFS3",8))return 3;
     if(!memcmp(r->magic,"IFREFS2",8))return 2;
     return !memcmp(r->magic,"IFREFS1",8);
 }
-static int intent_refs(int version){return version==4?REF_COUNT:version==3?ENGLISH_SYSTEM_FONT:version==2?ENGLISH_BOOK_FONT:MARKDOWN_FONT;}
+static int intent_refs(int version){
+    static const int limits[]={0,MARKDOWN_FONT,ENGLISH_BOOK_FONT,ENGLISH_SYSTEM_FONT,VIETNAMESE_BOOK_FONT,REF_COUNT};
+    return limits[version];
+}
 static bool intent_resets_fonts(const intent_t *r,int version){
     return version==2||(version>=3&&r->reset_fonts);
 }
 static char *before_at(intent_t *r,int i){
     if(i<MARKDOWN_FONT)return r->before[i];
     if(i<ENGLISH_BOOK_FONT)return r->extra_fonts[i-MARKDOWN_FONT];
-    return i==ENGLISH_SYSTEM_FONT?r->english_system:r->english_fonts[i-ENGLISH_BOOK_FONT];
+    if(i==ENGLISH_SYSTEM_FONT)return r->english_system;
+    if(i==VIETNAMESE_BOOK_FONT)return r->vietnamese_book;
+    return r->english_fonts[i-ENGLISH_BOOK_FONT];
 }
 static size_t crc_offset(int version){
-    return version==4?offsetof(intent_t,crc_v4):version==3?offsetof(intent_t,crc_v3):version==2?offsetof(intent_t,crc_v2):offsetof(intent_t,legacy_crc);
+    static const size_t offsets[]={0,offsetof(intent_t,legacy_crc),offsetof(intent_t,crc_v2),
+        offsetof(intent_t,crc_v3),offsetof(intent_t,crc_v4),offsetof(intent_t,crc_v5)};
+    return offsets[version];
 }
 static uint32_t *stored_crc(intent_t *r,int version){
-    return version==4?&r->crc_v4:version==3?&r->crc_v3:version==2?&r->crc_v2:&r->legacy_crc;
+    return (uint32_t *)((char *)r + crc_offset(version));
 }
 static uint32_t checksum(const intent_t *r,int version){return (uint32_t)crc32(0,(const Bytef*)r,crc_offset(version));}
 static bool retarget(const intent_t *r,int i,const char *before,char after[REF_CAP]){
@@ -213,20 +225,21 @@ static esp_err_t begin(const char *source,const char *target,bool *done,bool res
     struct stat source_stat;
     if(stat(source,&source_stat)){free(r);return ESP_ERR_NOT_FOUND;}
     const char *extension=strrchr(source,'.');
-    bool may_have_english_fonts=S_ISDIR(source_stat.st_mode)||(extension&&!strcasecmp(extension,".ttf"));
+    bool may_have_language_fonts=S_ISDIR(source_stat.st_mode)||(extension&&!strcasecmp(extension,".ttf"));
     if(*target&&exists(target)!=0){free(r);return ESP_ERR_INVALID_STATE;}
     memset(r,0,sizeof(*r));memcpy(r->magic,reset_fonts?"IFREFS2":"IFREFS1",8);strcpy(r->source,source);strcpy(r->target,target);
     bool matches=false;
     for(int i=0;i<REF_COUNT;++i){
         if(i==MARKDOWN_FONT||i==ENGLISH_DOC_FONT||(!reset_fonts&&i==BANNER_FONT))continue;
-        if(i>=ENGLISH_BOOK_FONT&&!may_have_english_fonts)continue;
+        if(i>=ENGLISH_BOOK_FONT&&!may_have_language_fonts)continue;
         char *p=before_at(r,i);
         err=read_ref(i,p);
         if(err!=ESP_OK){free(r);return err;}
         if(!below(p,source)){memset(p,0,REF_CAP);continue;}
         matches=true;
         if(i>=ENGLISH_BOOK_FONT){
-            memcpy(r->magic,i==ENGLISH_SYSTEM_FONT?"IFREFS4":"IFREFS3",8);r->reset_fonts=reset_fonts;
+            const char *magic=i==VIETNAMESE_BOOK_FONT?"IFREFS5":i==ENGLISH_SYSTEM_FONT?"IFREFS4":"IFREFS3";
+            memcpy(r->magic,magic,8);r->reset_fonts=reset_fonts;
         }
         if(*target&&(!reset_fonts||i==WALLPAPER)){
             char path[REF_CAP];

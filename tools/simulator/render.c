@@ -23,7 +23,6 @@
 #include "app_font_context.h"
 #include "ui_standard_font.h"
 #include "standard_font_install.h"
-extern const uint8_t simulator_lock[] asm("_binary_lock_4bpp_bin_start");
 extern const uint8_t simulator_loading[] asm("_binary_loading_4bpp_bin_start");
 #include "settings.h"
 #include "cloud_config.h"
@@ -318,10 +317,10 @@ int main(int argc, char **argv) {
     else if(!strncmp(argv[1],"image-",6))simulator_image(fb,atoi(argv[1]+6),argv[2],argc>=11?argv[10]:"");
     else if(!strcmp(argv[1],"menu")){simulator_system_view=4;app_ctx_t ctx={.fb=fb};simulator_replay(&ctx,simulator_system_gesture,simulator_system_key,argc>=11?argv[10]:"");ui_draw_menu_page(fb,NULL,0);}
     else if(!strcmp(argv[1],"power")){simulator_system_view=1;FILE *base=fopen("build/simulator/power-background.bin","rb");if(base){if(fread(fb,1,sizeof(fb),base)!=sizeof(fb))memset(fb,255,sizeof(fb));fclose(base);}else simulator_dashboard(fb,(uint32_t[30]){0},"");app_ctx_t ctx={.fb=fb};simulator_replay(&ctx,simulator_system_gesture,simulator_system_key,argc>=11?argv[10]:"");if(simulator_system_view==1)ui_power_dialog_draw(fb);else if(simulator_system_view>=2)ui_power_final_draw(fb,simulator_system_view==3);}
-    else if(!strcmp(argv[1],"lock-default"))ui_draw_full_image(fb,simulator_lock);
+    else if(!strcmp(argv[1],"lock-default"))ui_wallpaper_draw_lock_fallback(fb);
     else if(!strcmp(argv[1],"loading"))ui_draw_full_image(fb,simulator_loading);
 
-    else if(!strcmp(argv[1],"lock-wallpaper")){if(!ui_wallpaper_draw_lock(fb))ui_draw_full_image(fb,simulator_lock);}
+    else if(!strcmp(argv[1],"lock-wallpaper")){if(!ui_wallpaper_draw_lock(fb))ui_wallpaper_draw_lock_fallback(fb);}
     else if(!strcmp(argv[1],"shutdown"))ui_power_final_draw(fb,false);
     else if(!strcmp(argv[1],"restart"))ui_power_final_draw(fb,true);
     else { header("设置"); text(36, 230, 28, "本地阅读测试", 0, EPD_DRAW_ALIGN_LEFT); nav(3); }
@@ -382,12 +381,16 @@ int main(int argc, char **argv) {
     extern size_t simulator_reader_offset(void);
     extern size_t simulator_reader_chapter(void);
     extern const char *simulator_reader_section_caption(void);
+    extern size_t simulator_reader_toc_rows(void);
+    extern const char *simulator_reader_progress_status(void);
     extern unsigned simulator_reader_chapter_lead_height(void);
     extern bool simulator_reader_note_open(void);
     extern const char *simulator_reader_note_return_label(void);
     printf(",\"reader_chapter\":%zu,\"reader_note_open\":%s",simulator_reader_chapter(),simulator_reader_note_open()?"true":"false");
     printf(",\"reader_chapter_lead_height\":%u,\"reader_section_caption\":",simulator_reader_chapter_lead_height());
     json_string(simulator_reader_section_caption());
+    printf(",\"toc_rows\":%zu,\"reader_progress_status\":",simulator_reader_toc_rows());
+    json_string(simulator_reader_progress_status());
     printf(",\"reader_note_return_label\":");json_string(simulator_reader_note_return_label());
     extern int simulator_reader_note_card_top(void);
     extern const char *simulator_reader_note_card_text(void);

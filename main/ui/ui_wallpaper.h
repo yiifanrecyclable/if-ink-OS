@@ -20,6 +20,8 @@ bool ui_wallpaper_draw_rounded(uint8_t *framebuffer, const char *path, EpdRect a
 
 /// 每次真实休眠仅调用一次，成功绘制后记住轮播选择。/ Call once per actual sleep and remember rotation only after a successful draw.
 bool ui_wallpaper_draw_lock(uint8_t *framebuffer);
+/// 不依赖 TF、字体或动态分配的白底文字兜底。/ White text fallback with no SD, runtime font, or allocation.
+void ui_wallpaper_draw_lock_fallback(uint8_t *framebuffer);
 /// 验证目录至少有一张可解码图片；不会保存或推进轮播。/ Validate at least one decodable image without persisting or advancing rotation.
 bool ui_wallpaper_check_directory(uint8_t *framebuffer, const char *directory);
 

@@ -3,6 +3,7 @@
  * English: Stream bundled banner and wallpaper PNGs to TF, preserve existing files and install only after verification.
  */
 #include "bundled_assets.h"
+#include "../components/read_pico_media_paths.h"
 #include "assets/bundled_banner.h"
 #include "assets/bundled_wallpaper.h"
 #include <errno.h>
@@ -16,10 +17,6 @@
 #ifndef PICO_HOST_SIMULATOR
 #define lstat stat
 #endif
-
-#define BANNER_DIRECTORY "/sdcard/banner pic"
-#define BANNER_TARGET BANNER_DIRECTORY "/思考大猩猩.png"
-#define BANNER_PART BANNER_DIRECTORY "/.思考大猩猩.png.part"
 
 static esp_err_t install_asset(const char *directory,const char *target,const char *part,const unsigned char *data,size_t length,size_t expected,uint32_t expected_crc) {
     struct stat st;
@@ -61,7 +58,17 @@ static esp_err_t install_asset(const char *directory,const char *target,const ch
 }
 
 esp_err_t bundled_assets_install(void) {
-    esp_err_t banner=install_asset(BANNER_DIRECTORY,BANNER_TARGET,BANNER_PART,bundled_banner_z,sizeof(bundled_banner_z),BUNDLED_BANNER_SIZE,BUNDLED_BANNER_CRC);
-    esp_err_t wallpaper=install_asset("/sdcard/pictures","/sdcard/pictures/默认壁纸.png","/sdcard/pictures/.默认壁纸.png.part",bundled_wallpaper_z,sizeof(bundled_wallpaper_z),BUNDLED_WALLPAPER_SIZE,BUNDLED_WALLPAPER_CRC);
+    struct stat st;
+    if (stat("/sdcard", &st) || !S_ISDIR(st.st_mode)) return ESP_ERR_NOT_FOUND;
+    if (mkdir(PICO_PICTURES_PATH, 0700) && errno != EEXIST) return ESP_FAIL;
+    if (lstat(PICO_PICTURES_PATH, &st) || !S_ISDIR(st.st_mode)) return ESP_ERR_INVALID_STATE;
+    esp_err_t banner=install_asset(PICO_BANNER_PATH,PICO_BANNER_PATH "/" PICO_BANNER_BUNDLED_NAME,
+        PICO_BANNER_PATH "/." PICO_BANNER_BUNDLED_NAME ".part",bundled_banner_z,sizeof(bundled_banner_z),BUNDLED_BANNER_SIZE,BUNDLED_BANNER_CRC);
+    // 老卡保留原默认壁纸，避免在其轮播集合中新增一张重复的内置图。
+    // Keep the legacy default without injecting a duplicate into an existing rotation pool.
+    esp_err_t wallpaper=ESP_OK;
+    if (lstat(PICO_WALLPAPER_LEGACY_DEFAULT, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0)
+        wallpaper=install_asset(PICO_WALLPAPER_PATH,PICO_WALLPAPER_DEFAULT,
+            PICO_WALLPAPER_PATH "/.默认壁纸.png.part",bundled_wallpaper_z,sizeof(bundled_wallpaper_z),BUNDLED_WALLPAPER_SIZE,BUNDLED_WALLPAPER_CRC);
     return banner!=ESP_OK?banner:wallpaper;
 }

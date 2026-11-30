@@ -113,6 +113,23 @@ if(!strcmp(mode,"refs-font-retry")){
  char en[CONTENT_MARKDOWN_FONT_BYTES];assert(content_english_system_font_checked(en,sizeof(en))==ESP_OK);eq(en,renamed);
  eq(content_english_font(false),renamed);eq(content_english_font(true),target);return 0;
 }
+if(!strcmp(mode,"refs-vietnamese-move")){
+ const char *source="/sdcard/fonts/vietnamese.ttf",*target="/sdcard/fonts/vietnamese-renamed.ttf";
+ put(source);assert(content_vietnamese_font_set(source)==ESP_OK);
+ assert(file_references_font_in_use(source));
+ assert(file_references_begin(source,target,&done)==ESP_OK&&!done);
+ assert(!rename(source,target));return 0;
+}
+if(!strcmp(mode,"refs-vietnamese-retry")){
+ const char *target="/sdcard/fonts/vietnamese-renamed.ttf";
+ char vi[CONTENT_MARKDOWN_FONT_BYTES];
+ assert(file_references_finish()==ESP_OK&&file_references_font_in_use(target));
+ assert(content_vietnamese_font_checked(vi,sizeof(vi))==ESP_OK);eq(vi,target);
+ assert(file_references_begin(target,NULL,&done)==ESP_OK&&!done);
+ assert(!unlink(target));assert(file_references_finish()==ESP_OK);
+ assert(content_vietnamese_font_checked(vi,sizeof(vi))==ESP_OK);eq(vi,"");
+ return 0;
+}
 assert(!"unknown mode");return 1;}
 '''
 with tempfile.TemporaryDirectory(prefix='foundation-',dir=R/'build') as tmp:
@@ -132,6 +149,7 @@ with tempfile.TemporaryDirectory(prefix='foundation-',dir=R/'build') as tmp:
  for f in (card/'pictures/pindou').iterdir():f.unlink()
  legacy=b'IFBEADS1'+struct.pack('>I',7)+bytes([0,17,27,0])+bytes([2]+[255]*458)
  (card/'pictures/pindou/.board-a').write_bytes(legacy+struct.pack('>I',zlib.crc32(legacy)));run('beads-legacy')
- for mode in ('refs-fail','refs-retry','refs-delete','refs-font-move','refs-font-retry'):run(mode)
+ for mode in ('refs-fail','refs-retry','refs-delete','refs-font-move','refs-font-retry',
+              'refs-vietnamese-move','refs-vietnamese-retry'):run(mode)
  (card/'.readpico/settings/file-refs.pending').write_bytes(b'broken intent');run('refs-corrupt')
 print('PASS F1/F2/F3: real modules, private card, fresh processes, legacy drafts, export baseline, partial setters, retry and failed fsync.')

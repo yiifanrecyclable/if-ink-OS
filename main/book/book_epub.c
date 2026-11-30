@@ -33,7 +33,7 @@
 #define EPUB_ID_CAP 128
 #define EPUB_TITLE_CAP 160
 #define EPUB_ENTRY_MAX (4u * 1024u * 1024u)
-#define EPUB_CACHE_VERSION 104u // 重新读取原书目录 / Rebuild from the authored TOC
+#define EPUB_CACHE_VERSION 105u // 保存语言标签 / Persist the language hint
 #define EPUB_META_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
 #define EPUB_CSS_FILE_MAX (128u * 1024u)
@@ -56,6 +56,7 @@ typedef struct {
 typedef struct {
     uint16_t chapter;
     bool valid, visible;
+    uint16_t subtoc_first; ///< 0 未验证，UINT16_MAX 无子项 / 0 unchecked, UINT16_MAX no children
     uint32_t source_offset; ///< XHTML 起始标签偏移；没有时为 UINT32_MAX / Source tag offset or UINT32_MAX
     const char* title;
     const char* anchor;
@@ -76,7 +77,12 @@ struct book_epub {
     size_t authored_count;
     size_t navigation_capacity;
     bool body_scanned; ///< 正文编号标题已检查并缓存 / Numbered body headings already indexed
-    bool english_hint;
+    book_subheading_t *subtoc_items;
+    char *subtoc_prefix;
+    size_t subtoc_parent, subtoc_next, subtoc_end, subtoc_count;
+    size_t subtoc_probe_parent, subtoc_probe_next;
+    bool subtoc_open, subtoc_complete;
+    bool english_hint, vietnamese_hint;
     content_language_t language;
     bool language_dirty;
     text_block_t *text_blocks,*text_last;
@@ -85,7 +91,7 @@ typedef struct {
     uint32_t count;
     uint32_t total;
     uint32_t authored_count;
-    uint8_t body_scanned, english_hint, reserved[2];
+    uint8_t body_scanned, english_hint, vietnamese_hint, reserved;
 } epub_cache_payload_t;
 typedef struct {
     char title[256];
@@ -205,7 +211,7 @@ static bool epub_cache_load(const char* source, book_epub_t* book) {
     bool ok = fread(&payload, 1, sizeof(payload), cache) == sizeof(payload) &&
         payload.count > 0 && payload.count <= EPUB_CHAPTER_MAX &&
         payload.authored_count <= EPUB_NAV_MAX && payload.body_scanned <= 1 &&
-        payload.english_hint <= 1;
+        payload.english_hint <= 1 && payload.vietnamese_hint <= 1;
     // 结构体里的标题现在是指针，不能整块落盘：先读元数据，再按同样的顺序把字符串接回池里。
     // The entry's title is a pointer now and cannot be dumped as a block: read the metadata, then
     // rebind each string into the pool in the same order.
@@ -267,6 +273,7 @@ static bool epub_cache_load(const char* source, book_epub_t* book) {
     book->navigation_capacity = payload.authored_count;
     book->body_scanned = payload.body_scanned != 0;
     book->english_hint = payload.english_hint != 0;
+    book->vietnamese_hint = payload.vietnamese_hint != 0;
     return true;
 }
 
@@ -278,7 +285,8 @@ static void epub_cache_save(const char* source, const book_epub_t* book) {
     epub_cache_payload_t payload = {.count = (uint32_t)book->count, .total = book->total,
                                     .authored_count = (uint32_t)book->authored_count,
                                     .body_scanned = book->body_scanned ? 1 : 0,
-                                    .english_hint = book->english_hint};
+                                    .english_hint = book->english_hint,
+                                    .vietnamese_hint = book->vietnamese_hint};
     bool ok = fwrite(&payload, 1, sizeof(payload), cache) == sizeof(payload);
     for (size_t i = 0; ok && i < book->count; ++i) {
         const chapter_t *c=&book->chapters[i];
@@ -601,10 +609,10 @@ static size_t package_child_count(const char *text, size_t len,
     }
     return xml.failed ? 0 : count;
 }
-static bool english_language_tag(span_t value) {
+static bool language_tag_matches(span_t value, const char *language) {
     while (value.n && space(*value.p)) { ++value.p; --value.n; }
     while (value.n && space(value.p[value.n - 1])) --value.n;
-    return value.n >= 2 && !strncasecmp(value.p, "en", 2) &&
+    return value.n >= 2 && !strncasecmp(value.p, language, 2) &&
            (value.n == 2 || value.p[2] == '-');
 }
 static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB_PATH_CAP], char nav[EPUB_PATH_CAP]) {
@@ -628,7 +636,8 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
     memset(book->chapters, 0, chapter_capacity * sizeof(*book->chapters));
     book->chapter_capacity = chapter_capacity;
     size_t count = 0, manifest_depth = 0; bool root = false;
-    bool metadata = false, language_tag = false, declares_english = false, other_language = false;
+    bool metadata = false, language_tag = false;
+    bool declares_english = false, declares_vietnamese = false, other_language = false;
     xml_t xml; xml_reader(&xml, text, len); token_t t;
     while (xml_next(&xml, &t)) {
         if (t.kind == XML_OPEN && t.depth == 1 && local_name(t.name, "package")) root = true;
@@ -636,7 +645,8 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
         if (metadata && t.depth == 3 && t.kind != XML_TEXT && local_name(t.name, "language"))
             language_tag = t.kind == XML_OPEN && !t.empty;
         if (language_tag && t.kind == XML_TEXT && t.depth == 3) {
-            if (english_language_tag(t.text)) declares_english = true;
+            if (language_tag_matches(t.text, "en")) declares_english = true;
+            else if (language_tag_matches(t.text, "vi")) declares_vietnamese = true;
             else other_language = true;
         }
         if (t.kind == XML_OPEN && local_name(t.name, "manifest")) manifest_depth = t.depth;
@@ -655,7 +665,8 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
         slots[slot] = (uint16_t)(++count);
     }
     if (xml.failed || !root || !count) err = ESP_ERR_INVALID_ARG;
-    book->english_hint = declares_english && !other_language;
+    book->english_hint = declares_english && !declares_vietnamese && !other_language;
+    book->vietnamese_hint = declares_vietnamese && !declares_english && !other_language;
     if (err == ESP_OK) {
         for (size_t i = 0; i < count; ++i) {
             const char *name = zip_entry_name(book->zip, items[i].zip_index);
@@ -1017,6 +1028,7 @@ void book_epub_close(book_epub_t *book) {
     if (book->language_dirty && book->source_path[0])
         book_index_cache_write_language(book->source_path, book->language);
     zip_close(book->zip); text_pool_free(book); free(book->visible_index); free(book->navigation);
+    free(book->subtoc_prefix); free(book->subtoc_items);
     free(book->manifest_html); free(book->chapters); free(book);
 }
 size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
@@ -1053,6 +1065,10 @@ static bool english_cover_with_local_label(const book_epub_t *book, size_t chapt
 content_language_t book_epub_language_for_text(const book_epub_t *book, size_t chapter,
                                               const html_text_t *text, bool *localized_cover) {
     *localized_cover = false;
+    if (book->vietnamese_hint) {
+        content_language_t observed = content_language_text(text->utf8, text->len, false);
+        return observed == CONTENT_LANGUAGE_COMPATIBLE ? observed : CONTENT_LANGUAGE_VIETNAMESE;
+    }
     if (book->language == CONTENT_LANGUAGE_COMPATIBLE) return book->language;
     content_language_t observed = content_language_text(text->utf8, text->len, book->english_hint);
     if (observed == CONTENT_LANGUAGE_COMPATIBLE && english_cover_with_local_label(book, chapter, text)) {
@@ -1062,7 +1078,8 @@ content_language_t book_epub_language_for_text(const book_epub_t *book, size_t c
     return observed == CONTENT_LANGUAGE_UNKNOWN ? book->language : observed;
 }
 void book_epub_remember_language(book_epub_t *book, content_language_t language) {
-    if (language == CONTENT_LANGUAGE_UNKNOWN || language == book->language) return;
+    // 越南语直接使用 OPF 标签，无需写入正文判定缓存。/ Tagged Vietnamese needs no inferred-language cache.
+    if (book->vietnamese_hint || language == CONTENT_LANGUAGE_UNKNOWN || language == book->language) return;
     book->language = language;
     book->language_dirty = true;
 }
@@ -1404,6 +1421,153 @@ static nav_entry_t *navigation_entry(book_epub_t *book, size_t position) {
     for (size_t i = 0; i < book->authored_count; ++i)
         if (book->navigation[i].visible && position-- == 0) return &book->navigation[i];
     return NULL;
+}
+
+// 只补正式分部之间独立 XHTML 的开头题头；原目录及内部坐标不变。
+// Supplement leading headings in separate XHTML files between authored section boundaries.
+static size_t subtoc_end(book_epub_t *book, const nav_entry_t *parent) {
+    if (!parent || !book->chapters[parent->chapter].nav_titled) return 0;
+    for (size_t i = (size_t)(parent - book->navigation) + 1; i < book->authored_count; ++i) {
+        const nav_entry_t *next = &book->navigation[i];
+        if (!next->valid) continue;
+        return next->chapter > parent->chapter + 1 &&
+               next->chapter - parent->chapter <= BOOK_SUBTOC_MAX + 1 ? next->chapter : 0;
+    }
+    return 0;
+}
+
+bool book_epub_subtoc_expandable(book_epub_t *book, size_t position) {
+    const nav_entry_t *entry = navigation_entry(book, position);
+    return entry && entry->subtoc_first && entry->subtoc_first != UINT16_MAX;
+}
+
+enum { SUBTOC_PREFIX_BYTES = 8192 };
+
+bool book_epub_subtoc_toggle(book_epub_t *book, size_t position) {
+    if (!book_epub_subtoc_expandable(book, position)) return false;
+    if (book->subtoc_parent == position && book->subtoc_items) {
+        book->subtoc_open = !book->subtoc_open;
+        return true;
+    }
+    const nav_entry_t *entry = navigation_entry(book, position);
+    size_t limit = subtoc_end(book, entry);
+    book_subheading_t *items = psram((limit - entry->subtoc_first) * sizeof(*items));
+    if (!items) return false;
+    free(book->subtoc_items);
+    book->subtoc_items = items;
+    book->subtoc_parent = position;
+    book->subtoc_next = entry->subtoc_first;
+    book->subtoc_end = limit;
+    book->subtoc_count = 0;
+    book->subtoc_open = true;
+    book->subtoc_complete = false;
+    return true;
+}
+
+static bool subtoc_heading(book_epub_t *book, size_t chapter, const char *tag,
+                           const char *anchor, char *title, size_t capacity) {
+    size_t length = 0;
+    int index = book->chapters[chapter].zip_index;
+    if (front_matter_path(zip_entry_name(book->zip, index)) ||
+        zip_extract_prefix(book->zip, index, book->subtoc_prefix, SUBTOC_PREFIX_BYTES, &length) != ESP_OK)
+        return false;
+    xml_t xml;
+    token_t t;
+    xml_reader(&xml, book->subtoc_prefix, length);
+    size_t body = 0, heading = 0;
+    title[0] = 0;
+    while (xml_next(&xml, &t)) {
+        if (!body) {
+            if (t.kind == XML_OPEN && local_name(t.name, "body")) body = t.depth;
+            continue;
+        }
+        if (heading) {
+            if (t.kind == XML_TEXT && !decode(t.text, title, capacity, true, t.cdata)) return false;
+            if (t.kind != XML_CLOSE || t.depth != heading) continue;
+            size_t n = strlen(title);
+            while (n && title[n - 1] == ' ') title[--n] = 0;
+            return n && !front_matter_title(title) && strcmp(title, "目录") &&
+                   strcmp(title, "目次") && strcasecmp(title, "Contents") &&
+                   strcasecmp(title, "Table of Contents");
+        }
+        if (t.kind == XML_OPEN && local_name(t.name, tag) && !t.empty) {
+            if (anchor && *anchor) {
+                char id[EPUB_ID_CAP];
+                if (!attribute(t, "id", id, sizeof(id)) || strcmp(id, anchor)) return false;
+            }
+            heading = t.depth;
+        } else if (t.kind == XML_OPEN && (local_name(t.name, "nav") ||
+            local_name(t.name, "img") || local_name(t.name, "svg"))) return false;
+        else if (t.kind == XML_CLOSE && t.depth == body) return false;
+        else if (t.kind == XML_TEXT) {
+            for (size_t i = 0; i < t.text.n; ++i) if (!space(t.text.p[i])) return false;
+        }
+    }
+    return false;
+}
+
+static bool subtoc_child_heading(book_epub_t *book, size_t chapter, char title[BOOK_SUBTOC_TITLE_BYTES]) {
+    return !book->chapters[chapter].nav_titled &&
+        subtoc_heading(book, chapter, "h2", NULL, title, BOOK_SUBTOC_TITLE_BYTES);
+}
+
+book_subtoc_update_t book_epub_subtoc_probe(book_epub_t *book, size_t position) {
+    nav_entry_t *entry = navigation_entry(book, position);
+    if (!entry || entry->subtoc_first) return BOOK_SUBTOC_IDLE;
+    size_t limit = subtoc_end(book, entry);
+    if (!limit) {
+        entry->subtoc_first = UINT16_MAX;
+        return BOOK_SUBTOC_IDLE;
+    }
+    if (!book->subtoc_prefix) book->subtoc_prefix = psram(SUBTOC_PREFIX_BYTES);
+    if (!book->subtoc_prefix) return BOOK_SUBTOC_IDLE;
+    // 每次至多读一个文件前缀；找到首个子项才显示展开符号。
+    // Read at most one file prefix per step and advertise expansion only after finding a child.
+    if (!book->subtoc_probe_next || book->subtoc_probe_parent != position) {
+        book->subtoc_probe_parent = position;
+        char title[EPUB_TITLE_CAP];
+        if (subtoc_heading(book, entry->chapter, "h1", entry->anchor, title, sizeof(title)) &&
+            !strcmp(title, entry->title)) book->subtoc_probe_next = entry->chapter + 1;
+        else {
+            entry->subtoc_first = UINT16_MAX;
+            book->subtoc_probe_next = 0;
+        }
+    } else {
+        size_t chapter = book->subtoc_probe_next++;
+        char title[BOOK_SUBTOC_TITLE_BYTES];
+        if (subtoc_child_heading(book, chapter, title)) {
+            entry->subtoc_first = (uint16_t)chapter;
+            book->subtoc_probe_next = 0;
+            return BOOK_SUBTOC_REDRAW;
+        }
+        if (book->subtoc_probe_next >= limit) {
+            entry->subtoc_first = UINT16_MAX;
+            book->subtoc_probe_next = 0;
+        }
+    }
+    return BOOK_SUBTOC_WORK;
+}
+
+bool book_epub_subtoc_step(book_epub_t *book) {
+    if (!book || !book->subtoc_open || book->subtoc_complete) return false;
+    size_t chapter = book->subtoc_next++;
+    book_subheading_t *item = &book->subtoc_items[book->subtoc_count];
+    if (subtoc_child_heading(book, chapter, item->title)) {
+        item->chapter = (uint16_t)chapter;
+        ++book->subtoc_count;
+    }
+    if (book->subtoc_next < book->subtoc_end) return false;
+    if (!book->subtoc_count)
+        navigation_entry(book, book->subtoc_parent)->subtoc_first = UINT16_MAX;
+    book->subtoc_complete = true;
+    return true;
+}
+
+book_subtoc_view_t book_epub_subtoc_view(const book_epub_t *book) {
+    if (!book || !book->subtoc_open || (book->subtoc_complete && !book->subtoc_count))
+        return (book_subtoc_view_t){.parent = SIZE_MAX};
+    return (book_subtoc_view_t){book->subtoc_items, book->subtoc_complete ? book->subtoc_count : 0,
+        book->subtoc_parent, !book->subtoc_complete};
 }
 
 esp_err_t book_epub_navigation_title(book_epub_t *book, size_t position, char *buf, size_t cap) {

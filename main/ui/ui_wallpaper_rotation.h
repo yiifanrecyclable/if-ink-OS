@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
+#include "../../components/read_pico_media_paths.h"
 #ifndef WALLPAPER_CARD_ROOT
 #define WALLPAPER_CARD_ROOT "/sdcard"
 #endif
@@ -35,6 +37,13 @@ bool wallpaper_rotation_pick(const char *directory, const char *previous, uint32
 
 /// 卡根目录只能浏览，不能作为轮播目标。/ Browse the card root, but never select it for rotation.
 bool wallpaper_rotation_directory_valid(const char *directory);
+/// 新轮播不可选横幅目录，已保存的路径仍可读取。/ Disallow new banner rotations without invalidating saved paths.
+static inline bool wallpaper_rotation_selectable(const char *directory) {
+    const char banner[] = WALLPAPER_CARD_ROOT "/" PICO_BANNER_REL;
+    const size_t n = sizeof(banner) - 1;
+    return wallpaper_rotation_directory_valid(directory) &&
+        (strncasecmp(directory, banner, n) || (directory[n] && directory[n] != '/'));
+}
 typedef enum {WALLPAPER_ROTATION_OK,WALLPAPER_ROTATION_EMPTY,WALLPAPER_ROTATION_INVALID,WALLPAPER_ROTATION_IO,WALLPAPER_ROTATION_LIMIT,WALLPAPER_ROTATION_MEMORY} wallpaper_rotation_status_t;
 /// 区分无合格图片与扫描异常，失败绝不使用截断结果。/ Distinguish no usable images from scan failures; never use truncated results.
 bool wallpaper_rotation_pick_checked(const char *directory,const char *previous,uint32_t random,

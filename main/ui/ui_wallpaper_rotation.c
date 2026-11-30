@@ -55,8 +55,11 @@ static void walk(pool_t *pool,const char *directory,unsigned depth){
         errno=0;struct dirent *entry=readdir(dir);
         if(!entry){if(errno)pool->status=WALLPAPER_ROTATION_IO;break;}
         if(entry->d_name[0]=='.')continue;
-        if(++pool->nodes>MAX_NODES){pool->status=WALLPAPER_ROTATION_LIMIT;break;}
         char path[288];if(snprintf(path,sizeof(path),"%s%s%s",directory,directory[strlen(directory)-1]=='/'?"":"/",entry->d_name)>=(int)sizeof(path)){pool->status=WALLPAPER_ROTATION_LIMIT;break;}
+        // 从父目录轮播时跳过横幅子树；保留升级前显式保存的目录。
+        // Skip the banner subtree from its parent while preserving previously saved explicit roots.
+        if(!strcasecmp(path,WALLPAPER_CARD_ROOT "/" PICO_BANNER_REL))continue;
+        if(++pool->nodes>MAX_NODES){pool->status=WALLPAPER_ROTATION_LIMIT;break;}
         struct stat st;if(lstat(path,&st)){pool->status=WALLPAPER_ROTATION_IO;break;}
         if(S_ISDIR(st.st_mode))walk(pool,path,depth+1);
         else if(S_ISREG(st.st_mode)&&st.st_size>0&&st.st_size<=2*1024*1024&&image_name(entry->d_name))add(pool,path);

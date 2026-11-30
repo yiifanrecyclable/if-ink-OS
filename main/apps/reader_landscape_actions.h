@@ -63,10 +63,11 @@ static app_redraw_t wide_toc_action(app_ctx_t *ctx, const ui_gesture_event_t *ev
     if(x<24||x>=WIDE_PANE_WIDTH-24||y<WIDE_TOC_TOP||y>=WIDE_TOC_TOP+WIDE_TOC_ROWS*WIDE_LIST_STEP)return APP_REDRAW_NONE;
     size_t index=(size_t)ctx->leaf*WIDE_TOC_ROWS+(y-WIDE_TOC_TOP)/WIDE_LIST_STEP;
     if (index >= book_toc_entry_count()) return APP_REDRAW_NONE;
-    int target = book_toc_entry_target(index);
-    if (target == BOOK_TOC_START &&
-        !ui_rect_hit((EpdRect){24,WIDE_TOC_TOP,WIDE_PANE_WIDTH-48,WIDE_LIST_STEP},ev->x,ev->y))
-        return APP_REDRAW_NONE;
+    int target = book_toc_entry_action(index,x);
+    if (book_kind()==BOOK_KIND_EPUB &&
+        (!ui_rect_hit((EpdRect){24,WIDE_TOC_TOP+(int)(index%WIDE_TOC_ROWS)*WIDE_LIST_STEP,
+                               WIDE_PANE_WIDTH-48,WIDE_LIST_STEP},ev->x,ev->y) ||
+         book_toc_entry_action(index,ev->x)!=target)) return APP_REDRAW_NONE;
     return reader_toc_target(ctx,target,x);
 }
 

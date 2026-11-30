@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RENDER = ROOT / "build/simulator/render"
 
 
-def make_book(path):
+def make_book(path, names=None, overrides=None):
     # Two front pages precede the original NCX. The first is empty.
-    names = [
+    names = names or [
         ("blank", "", ""),
         ("cover", "扉页", ""),
         ("preface", "译者序", "译者序"),
@@ -42,6 +42,8 @@ def make_book(path):
         book.writestr("toc.ncx", f"<ncx><navMap>{nav}</navMap></ncx>")
         for name, heading, _ in names:
             body = f'<h1 id="start">{heading}</h1><p>测试正文。</p>' if heading else ""
+            if overrides and name in overrides:
+                body = overrides[name]
             book.writestr(f"{name}.xhtml", f"<html><body>{body}</body></html>")
 
 
@@ -60,14 +62,25 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") a
     (card / "books").mkdir(parents=True)
     nvs.mkdir(parents=True)
     make_book(card / "books/TOC.epub")
+    make_book(card / "books/Outline.epub", [
+        ("intro", "前言", "前言"), ("introprose", "", ""), ("part", "题外话", "题外话"),
+        ("late", "", ""), ("first", "", ""), ("appendix", "", ""),
+        ("next", "正文", "正文"),
+    ], {
+        "introprose": "<p>前言的续页。</p><h2>普通段落内的小标题</h2>",
+        "first": '<h2 id="first">第一章</h2><p>测试正文。</p>',
+        "late": '<p>正文里的段落。</p><h2>页中小标题</h2>',
+        "appendix": '<h2 id="appendix">附录 小故事</h2><p>测试正文。</p>',
+        "next": "<p>" + "跳转目标之前的文字。" * 400 + '</p><h1 id="start">正文</h1><p>测试正文。</p>',
+    })
     (work / "build/simulator/titles.txt").touch()
 
-    def render(*events, view=2, reverse=False):
+    def render(*events, view=2, reverse=False, name="TOC"):
         env = {**os.environ, "PICO_SIM_CARD_ROOT": str(card)}
         env.pop("PICO_SIM_READER_REVERSE", None)
         if reverse:
             env["PICO_SIM_READER_REVERSE"] = "1"
-        args = [str(RENDER), f"book-{view}", "/sdcard/books/TOC.epub", "-1", "48",
+        args = [str(RENDER), f"book-{view}", f"/sdcard/books/{name}.epub", "-1", "48",
                 "build/simulator/frame.bin", "build/simulator/titles.txt",
                 "0", "0", "builtin", ";".join(events)]
         result = subprocess.run(args, cwd=work, env=env, capture_output=True,
@@ -75,20 +88,20 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") a
         return json.loads(result.stdout)
 
     assert render()["toc_count"] == 12
-    portrait_preface = render(tap(300, 286))
+    portrait_preface = render(tap(300, 259))
     assert portrait_preface["book_view"] == 1 and portrait_preface["reader_chapter"] == 2, portrait_preface
     assert portrait_preface["reader_section_caption"] == "译者序", portrait_preface
     assert portrait_preface["reader_chapter_lead_height"] == 214, portrait_preface
-    portrait_start = render(tap(300, 214))
+    portrait_start = render(tap(300, 189))
     assert portrait_start["book_view"] == 1 and portrait_start["reader_chapter"] == 1, portrait_start
     assert portrait_start["reader_page"] == 0 and not portrait_start["reader_note_open"], portrait_start
     assert portrait_start["reader_section_caption"] == "" and portrait_start["reader_chapter_lead_height"] == 0, portrait_start
     assert render(view=1)["reader_chapter"] == 1
-    second_portrait = render(tap(480, 1060), tap(300, 214))
-    assert second_portrait["book_view"] == 1 and second_portrait["reader_chapter"] == 12, second_portrait
+    second_portrait = render(tap(480, 1060), tap(300, 189))
+    assert second_portrait["book_view"] == 1 and second_portrait["reader_chapter"] == 13, second_portrait
     (nvs / "sys_size").write_bytes(bytes([160]))
-    second_xl = render(tap(480, 1060), tap(300, 214))
-    assert second_xl["book_view"] == 1 and second_xl["reader_chapter"] == 11, second_xl
+    second_xl = render(tap(480, 1060), tap(300, 189))
+    assert second_xl["book_view"] == 1 and second_xl["reader_chapter"] == 12, second_xl
     (nvs / "sys_size").unlink()
 
     for reverse in (False, True):
@@ -104,4 +117,35 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") a
         assert start["reader_page"] == 0 and not start["reader_note_open"], start
         assert render(view=1, reverse=reverse)["reader_chapter"] == 1
 
+    (nvs / "book_screen").unlink()
+    parent = tap(60, 329)
+    collapsed = render(name="Outline")
+    no_children = render(tap(60, 259), name="Outline")
+    assert no_children["book_view"] == 1 and no_children["reader_chapter"] == 0, no_children
+    expanded = render(parent, name="Outline")
+    assert collapsed["toc_rows"] == 4 and expanded["toc_rows"] == 6, (collapsed, expanded)
+    assert collapsed["toc_count"] == expanded["toc_count"] == 3
+    assert render(parent, parent, name="Outline")["toc_rows"] == 4
+    part = render(parent, tap(98, 329), name="Outline")
+    assert part["reader_chapter"] == 2 and part["reader_section_caption"] == "题外话", part
+    first = render(parent, tap(300, 399), name="Outline")
+    assert first["reader_chapter"] == 4 and first["reader_section_caption"] == "第一章", first
+    assert first["reader_progress_status"].endswith(" · 第一章") and not first["reader_note_open"], first
+    appendix = render(parent, tap(300, 469), name="Outline")
+    assert appendix["reader_chapter"] == 5 and appendix["reader_section_caption"] == "附录 小故事", appendix
+    assert render(view=1, name="Outline")["reader_chapter"] == 5
+    sibling = render(parent, tap(300, 539), name="Outline")
+    assert sibling["reader_chapter"] == 6 and sibling["reader_offset"] > 1000, sibling
+
+    for reverse in (False, True):
+        (nvs / "book_screen").write_bytes(b"\x01")
+        origin = 614 if reverse else 0
+        parent = wide_tap(origin + 60, 178, reverse)
+        no_children = render(wide_tap(origin + 60, 114, reverse), reverse=reverse, name="Outline")
+        assert no_children["book_view"] == 1 and no_children["reader_chapter"] == 0, no_children
+        assert render(parent, reverse=reverse, name="Outline")["toc_rows"] == 6
+        first = render(parent, wide_tap(origin + 300, 242, reverse), reverse=reverse, name="Outline")
+        assert first["reader_chapter"] == 4 and first["reader_progress_status"].endswith(" · 第一章"), first
+
 print("EPUB TOC: authored preface, first readable page, portrait and both landscape directions passed")
+print("EPUB TOC: supplemental headings, collapse, authored anchors, resume and progress status passed")

@@ -12,6 +12,7 @@ unit=unit.replace("static void ui_text_set_system_scale(bool b){assert(b);step('
 unit=unit.replace('static bool active=true,s_home_force_full_once;', 'static bool active=true;').replace('static EpdRect s_area;', '')
 unit=unit.replace("static bool app_font_activate_system(void){step('F',11);return true;}", "")
 unit+=r'''
+#include "book/content_language.h"
 #define UI_PAGE_Y(y) ((y)-24)
 #define UI_LOCK_HEIGHT 1216
 #define UI_GRAY_SECTION_LINE 0x58
@@ -27,6 +28,7 @@ static bool reader_landscape(void){return landscape;}
 static char s_book_title[128]="A readable title",s_title[128]="Chapter";
 static const char *s_font_path="/sdcard/fonts/Reader.ttf";
 static bool s_reader_english,use_reader_face=true,header_uses_reader_face;
+static content_language_t s_reader_language;
 static bool ttf_font_has_text(const char *text){return (unsigned char)text[0]<128;}
 static bool app_font_activate_system(void){assert(use_reader_face);use_reader_face=false;return true;}
 static void app_font_restore_reading(const char *path){assert(path==s_font_path&&!use_reader_face);use_reader_face=true;}
@@ -75,6 +77,8 @@ int main(void){
  s_reader_english=true;
  draw_reader_header(ctx.fb);assert(header_uses_reader_face);
  strcpy(s_book_title,"中文书名");
+ draw_reader_header(ctx.fb);assert(!header_uses_reader_face&&use_reader_face&&header_px==32);
+ s_reader_english=false;s_reader_language=CONTENT_LANGUAGE_VIETNAMESE;
  draw_reader_header(ctx.fb);assert(!header_uses_reader_face&&use_reader_face&&header_px==32);
  s_view=SHELF;app_present(&ctx,&book,APP_REDRAW_NONE);assert(s_system_text_scale);
  puts("PASS fixed reader TTF header, full-width rule, close alignment, and periodic refresh typography");

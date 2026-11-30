@@ -13,6 +13,7 @@ typedef struct { ui_gesture_type_t type; int x0,y0; } ui_gesture_event_t;
 struct app_desc;
 typedef struct { int64_t now_ms; bool request_return; const struct app_desc *request_app; } app_ctx_t;
 typedef struct app_desc { const char *title,*detail; bool enter_full,owns_keys; bool (*menu_handle_enabled)(app_ctx_t*);
+ bool (*prevent_idle_sleep)(app_ctx_t*);
  void (*on_enter)(app_ctx_t*),(*on_exit)(app_ctx_t*),(*on_media_lost)(app_ctx_t*),(*on_media_ready)(app_ctx_t*),(*on_before_lock)(app_ctx_t*);
  void (*render)(app_ctx_t*,uint8_t*); app_redraw_t (*on_gesture)(app_ctx_t*,const ui_gesture_event_t*),(*on_key)(app_ctx_t*,int),(*on_key_long)(app_ctx_t*,int),(*on_tick)(app_ctx_t*); } app_desc_t;
 #define UI_LOCK_WIDTH 684

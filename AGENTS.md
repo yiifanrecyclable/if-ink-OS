@@ -65,9 +65,7 @@ One file, one `app_desc_t`. Order matches `app_registry.c`.
 
 | 文件 / File | 演示 / Demo | 依赖 / Depends on |
 | --- | --- | --- |
-| `app_home.c` | 概览：I2C 普查、识别码、电池、构建时间。/ Overview. | `read_pico`, `read_pico_pmu` |
 | `app_refresh.c` | GC16 / DU / 灰阶梯子与耗时。/ Refresh matrix. | `epdiy`, `e0470_epaper_waveform` |
-| `app_reading.c` | 内置正文翻页。/ Reading demo. | `ttf_font` |
 | `app_touch.c` | 两点跟手连续 DU、深睡唤醒。/ Touch + continuous DU. | `cst836u`, `continuous_du` |
 | `app_axis.c` | 读数页 Live/Tap/Orient 与诊断页 Setup/Event/FIFO/Test。/ IMU pages. | `sc7a20h` |
 | `app_power.c` | 电池与 SY7636A 只读。/ Battery + rails. | `read_pico_pmu`, `sy7636a` |
@@ -75,7 +73,6 @@ One file, one `app_desc_t`. Order matches `app_registry.c`.
 | `app_key.c` | 电源键原始事件。/ Power-key events. | `read_pico_pmu` |
 | `app_sleep.c` | 浅睡 / 深睡 / 关机。/ Sleep modes. | `sleep`, `read_pico_pmu`, `sc7a20h` |
 | `app_sd.c` | TF 卡与蜂鸣器。/ Card + buzzer. | `read_pico_sd`, `read_pico_buzzer` |
-| `app_font_pick.c` | 卡上 TTF 列表与字重。/ Font picker. | `ttf_font` |
 | `app_ioe.c` | FCA9555 Port-0。/ Expander pins. | `fca9555` |
 | `app_selftest.c` | 设备功能自检入口。/ Device self-test UI. | `pmu_selftest` |
 | `app_book.c` | TXT / EPUB 书架、目录、字号与逐书进度；晃动翻页实验默认关。/ TXT / EPUB shelf, TOC, size and per-book progress; experimental shake defaults off. | `book_*`, `ttf_font` |
@@ -102,7 +99,7 @@ Defined in [`main/app/app.h`](main/app/app.h). The loop presents via `app_presen
 
 回调纯度：
 
-- `render()`：纯绘制。禁止 I2C 写、蜂鸣、睡眠、改设置。KEY2 整屏强刷会复用它。/ Paint only. No I2C writes, buzzer, sleep, or settings. KEY2 reuses it.
+- `render()`：纯绘制。禁止 I2C 写、蜂鸣、睡眠、改设置。全屏重绘会复用它。/ Paint only. No I2C writes, buzzer, sleep, or settings. Full redraws reuse it.
 - `on_enter()`：上电、唤醒传感器、拉一次数据。/ Power-up and first sample.
 - `prepare_sleep()` 可选：锁屏/关机前保存进度与统计，失败时锁屏仅浅睡、主动关机需确认；提供它时不再额外调用旧 `on_before_lock()`。/ Optional checked pre-lock/power flush; failures retain RAM in light sleep or require explicit discard confirmation for power-off. Replaces, rather than duplicates, the legacy `on_before_lock()` callback.
 - `on_media_lost()` 可选：主循环检测已挂载卡失效时调用，先停止文件/后台消费者，不画屏、不重挂载；返回后主循环回退字体并重绘。/ Optional mounted-media-loss callback: stop file/background consumers without drawing or remounting; the loop then falls back fonts and redraws.
@@ -113,13 +110,12 @@ Defined in [`main/app/app.h`](main/app/app.h). The loop presents via `app_presen
 - `on_power_short()` 可选：页面可消费电源键短按；返回 `APP_REDRAW_NONE` 时主循环继续锁屏。阅读正文的“电源键翻页”开关开启后短按翻下一页，长按由主循环锁屏；其他页面保留原电源键逻辑。/ Optional short-power callback may consume the press; `APP_REDRAW_NONE` keeps the lock path. With reader power-turn enabled, short presses advance in the reader body and long presses lock; other pages keep their usual power behavior.
 - `on_media_ready()` 可选：首次无卡启动后插卡或显式重挂完成时通知当前页面更新目录；不要用它绕过拔卡后的句柄清理。/ Optional callback refreshes page listings after a first insertion or explicit remount; it must not bypass handle cleanup after removal.
 - `on_gesture()` 可选；提供后不再接收 `on_touch()`。主循环负责识别与全局中断取消，页面解释动作。/ Optional gesture callback replaces `on_touch`; the loop recognizes and cancels, the page interprets.
-- `on_key()` 默认只收 `UI_KEY_1`；`owns_keys` 页面在菜单关闭时接收三键。产品系统页按用户决定使用左返回、中首页、右返回；阅读正文保留翻页、中键页面设置及长按回书架。/ Normally KEY1 only; `owns_keys` pages receive all three outside the menu. Product system pages use Back/Home/Back; the reader retains page turns, middle settings and hold-to-shelf.
+- `on_key()` 在菜单关闭时接收实体键。普通页面左／右键翻页，中键松手返回上一层、长按回首页；独立应用（阅读、数字拼豆、终端模式等）优先使用自身键位。/ Pages receive physical keys outside the menu. Standard pages use side keys for paging, middle release for Back, and middle hold for Home. Standalone apps such as Reader, Cyber Beads, and Terminal own their bindings.
 
 标志：
 
 - `holds_pmu`：长时间独占 PMU（自检）。主循环的锁屏按键轮询让路。/ Page owns the PMU; lock-key poll yields.
-- `owns_keys`：接管三键；不影响菜单打开时的全局键和菜单把手。/ Own all three keys outside the menu; global menu keys and the handle remain.
-- `defer_middle_short`：中键短按在抬起时触发，以区分长按。/ Defer middle short action until release to distinguish a hold.
+- `defer_middle_short`：松手时处理短按，长按已触发时不再派发短按。/ Dispatch a middle tap on release, once per press or hold.
 - `menu_handle_enabled`：按页面状态决定右下角菜单把手是否响应。/ Control bottom-right menu-handle hit testing by page state.
 - `enter_full`：进页走 `APP_REDRAW_FULL`，避免差分刷留边。/ Enter with a full refresh.
 

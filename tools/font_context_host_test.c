@@ -24,6 +24,8 @@ esp_err_t app_settings_set_system_font_path(const char *path){(void)path;saved_s
 esp_err_t content_english_font_set(bool document,const char *path){assert(!document);(void)path;saved_slot=1;return ESP_OK;}
 esp_err_t content_english_system_font_set(const char *path){(void)path;saved_slot=3;return ESP_OK;}
 esp_err_t content_english_system_font_checked(char *path,size_t capacity){assert(capacity);path[0]=0;return ESP_OK;}
+esp_err_t content_vietnamese_font_checked(char *path,size_t capacity){assert(capacity);path[0]=0;return ESP_OK;}
+esp_err_t content_vietnamese_font_set(const char *path){(void)path;saved_slot=4;return ESP_OK;}
 const char *content_english_font(bool document){(void)document;return "";}
 unsigned book_store_revision(void){return store_revision;}
 uint32_t record_store_media_epoch(void){return media_epoch;}
@@ -59,8 +61,28 @@ static void check_english_justification(void) {
     assert(last == natural);
 }
 
+static void check_reverse_adjacent_components(void) {
+    // Glyph 1 is the root, followed by its child glyph 0 in the working arena.
+    uint8_t loca[] = {0, 0, 0, 6, 0, 14};
+    const uint8_t outlines[28] = {[12] = 0xff, [13] = 0xff, [23] = 2};
+    uint8_t packed[48] = {0};
+    ttf_context_t fixture = {
+        .state_font_mem = outlines, .state_font_mem_len = sizeof(outlines),
+        .state_file_loca = loca, .state_num_glyphs = 2,
+        .state_font_data = packed, .state_work_glyf_off = 8, .state_packed_root = -1,
+        .state_font_info = {.data = packed, .numGlyphs = 2, .glyf = 8},
+    };
+    ttf_context_t *previous = s_active_context;
+    s_active_context = &fixture;
+    assert(pack_glyph_tree(1));
+    assert(stbtt__GetGlyfOffset(&font_info, 1) == 8 && be16(packed + 8) == 0xffff);
+    assert(stbtt__GetGlyfOffset(&font_info, 0) == 24);
+    s_active_context = previous;
+}
+
 int main(int argc,char **argv){
     assert(argc==2);
+    check_reverse_adjacent_components();
     assert(ttf_font_select_context(false,TTF_FONT_BUILTIN)==ESP_OK);
     check_english_justification();
     sample();memcpy(reference,frame,sizeof(frame));

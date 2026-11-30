@@ -39,6 +39,7 @@ static app_desc_t first, second;
 static bool full_tick, lock_due, font_due;
 static bool resume_pending;
 bool display_resume_clean_pending(void){return resume_pending;}
+void display_navigation_clean_next(void){}
 static uint8_t idle_minutes;
 static int idle_locks,before_locks;
 static bool lock_confirmed;
@@ -359,6 +360,7 @@ void app_settings_trace_storage(const char *stage){(void)stage;}
 void ui_nav_notice_show(const char *text,int64_t now){(void)text;(void)now;}
 bool ui_nav_notice_tick(int64_t now){(void)now;return false;}
 void ui_nav_status(uint8_t *fb){(void)fb;}
+unsigned ui_nav_draw_revision(void){return 0;}
 
 #include "operation_log.h"
 int app_index_of(const app_desc_t *app){return app==&first?0:app==&second?1:-1;}

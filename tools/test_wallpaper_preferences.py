@@ -13,29 +13,51 @@ with tempfile.TemporaryDirectory(prefix='wallpaper-prefs-',dir=R/'build') as tmp
  for file,tone in (('A.png',85),('B.png',170)):Image.new('L',(684,1216),tone).save(card/'pictures'/file)
  (out/'titles.txt').touch();ns=out/'nvs/read_pico';ns.mkdir(parents=True);(ns/'wallpaper').write_bytes(b'/sdcard/pictures/A.png\0')
  originals={f:hashlib.sha256(f.read_bytes()).digest() for f in card.rglob('*.png')}
- def frame(view,events='',fault=False):
-  env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'PICO_TEST_NVS_COMMIT_FAIL':'always'}
+ def frame(view,events='',fault=False,mounted=True):
+  env={**os.environ,'PICO_SIM_CARD_ROOT':str(card if mounted else work/'absent-card'),'PICO_TEST_NVS_COMMIT_FAIL':'always'}
   if fault:env['PICO_TEST_WALLPAPER_WRITE_FAIL']='1'
   p=subprocess.run([str(R/'build/simulator/render'),view,'','0','48','build/simulator/frame.bin','build/simulator/titles.txt','0','0','builtin',events],cwd=work,env=env,capture_output=True,text=True,timeout=30)
   assert p.returncode==0,p.stderr[-1200:]
   return json.loads(p.stdout),(out/'frame.bin').read_bytes()
+ _,fallback=frame('lock-default',mounted=False)
+ assert frame('lock-wallpaper',mounted=False)[1]==fallback
+ assert fallback[:570*342]==b'\xff'*(570*342) and fallback[648*342:]==b'\xff'*((1216-648)*342)
+ assert 0 in fallback[572*342:602*342] and 0 in fallback[618*342:644*342]
+ assert set(fallback)<={0x00,0x0f,0xf0,0xff}
  assert frame('settings-9')[0]['wallpaper_path']=='/sdcard/pictures/A.png' # Legacy NVS remains readable.
- listing=frame('settings-30')[0];g=listing['settings_geometry'];step=g[7];index=listing['wallpaper_items'].index('/sdcard/pictures/B.png');y=268+step*index+step//2;select=f't,180,{y},180,{y}'
- # Preview then confirm the second image, using the actual lowest part of the confirm target.
- events=select+';t,342,970,342,970;t,474,681,474,681'
+ listing=frame('settings-30')[0]
+ def select(path):
+  index=listing['wallpaper_items'].index(path);step=listing['files_row_height'];y=190+step*index+step//2
+  return f't,180,{y},180,{y};t,342,1090,342,1090'
+ # Preview then confirm through the current unified file picker.
+ events=select('/sdcard/pictures/B.png')
  s,_=frame('settings-30',events);assert s['wallpaper_path']=='/sdcard/pictures/B.png' and s['settings_page']==9,s
  assert frame('settings-9')[0]['wallpaper_path']=='/sdcard/pictures/B.png'
  frame('lock-wallpaper');b=(out/'frame.bin').read_bytes();assert sum(b)//len(b)>120
  # The original NVS selection was never touched; TF has priority after a fresh process.
  assert (ns/'wallpaper').read_bytes()==b'/sdcard/pictures/A.png\0'
  # A torn inactive write cannot remove the last complete choice, and failure remains visible in preview.
- index=listing['wallpaper_items'].index('/sdcard/pictures/A.png');y=268+step*index+step//2;first=f't,180,{y},180,{y};t,342,970,342,970;t,474,653,474,653'
- failed,_=frame('settings-30',first,fault=True);assert failed['wallpaper_path']=='/sdcard/pictures/B.png' and failed['settings_page']==10 and failed['settings_notice']=='壁纸保存失败，请重试',failed
+ failed,_=frame('settings-30',select('/sdcard/pictures/A.png'),fault=True)
+ assert failed['wallpaper_path']=='/sdcard/pictures/B.png' and failed['settings_page']==30 and failed['wallpaper_picker'][3:5]==[1,1],failed
+ assert failed['files_notice']=='保存失败，请重试',failed['files_notice']
  assert frame('settings-9')[0]['wallpaper_path']=='/sdcard/pictures/B.png'
  # Default/reset also commits explicitly on TF, overriding a nonempty legacy NVS key.
- assert frame('settings-30','t,180,244,180,244')[0]['wallpaper_path']==''
+ assert frame('settings-30','t,342,1090,342,1090')[0]['wallpaper_path']==''
  assert frame('settings-9')[0]['wallpaper_path']==''
+ assert frame('lock-wallpaper')[1]==fallback
  assert all(hashlib.sha256(f.read_bytes()).digest()==v for f,v in originals.items())
+ # A card with the new folders opens the wallpaper subfolder. Legacy implicit defaults still win.
+ (card/'pictures/wallpaper').mkdir()
+ default=card/'pictures/wallpaper/默认壁纸.png'
+ legacy_default=card/'pictures/默认壁纸.png'
+ Image.new('L',(684,1216),204).save(default)
+ assert '/sdcard/pictures/wallpaper/默认壁纸.png' in frame('settings-30')[0]['wallpaper_items']
+ _,fresh_frame=frame('lock-wallpaper');assert fresh_frame[200*342+100]==0xcc
+ Image.new('L',(684,1216),51).save(legacy_default)
+ _,old_frame=frame('lock-wallpaper');assert old_frame[200*342+100]==0x33
+ for broken in (default,legacy_default):broken.write_bytes(b'corrupt PNG')
+ assert frame('lock-wallpaper')[1]==fallback
+ assert frame('settings-9')[0]['wallpaper_path']==''
  # Probe the fixed-record backend under ASan/UBSan, independently of the large renderer.
  test=work/'unit.c';test.write_text(r'''
 #include <assert.h>

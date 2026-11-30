@@ -23,9 +23,9 @@ int main(void){printf("%d\\n",bundled_assets_install());return 0;}
         return int(r.stdout)
     build();assert run()!=0 and not (work/'card').exists()
     card=work/'card';card.mkdir();prefs=card/'preferences.backup';prefs.write_bytes(b'unchanged Banner preferences')
-    target=card/'banner pic/思考大猩猩.png';partial=card/'banner pic/.思考大猩猩.png.part'
+    target=card/'pictures/banner pic/思考大猩猩.png';partial=target.with_name('.思考大猩猩.png.part')
     assert run()==0 and target.read_bytes()==(ROOT/'assets/banner/default-banner.png').read_bytes()
-    wallpaper=card/'pictures/默认壁纸.png'
+    wallpaper=card/'pictures/wallpaper/默认壁纸.png'
     assert wallpaper.read_bytes()==(ROOT/'assets/wallpaper/default-wallpaper.png').read_bytes()
     wallpaper_before=wallpaper.stat().st_mtime_ns
     before=target.stat().st_mtime_ns;assert run()==0 and target.stat().st_mtime_ns==before
@@ -39,8 +39,14 @@ int main(void){printf("%d\\n",bundled_assets_install());return 0;}
     assert wallpaper.stat().st_mtime_ns==wallpaper_before
     wallpaper.write_bytes(b'user wallpaper');assert run()==0 and wallpaper.read_bytes()==b'user wallpaper'
     wallpaper.unlink();(work/'assets/bundled_wallpaper.h').write_text(wallpaper_header.replace('0x78','0x79',1));build()
-    assert run()!=0 and not wallpaper.exists() and not (card/'pictures/.默认壁纸.png.part').exists()
+    assert run()!=0 and not wallpaper.exists() and not wallpaper.with_name('.默认壁纸.png.part').exists()
     (work/'assets/bundled_wallpaper.h').write_text(wallpaper_header);build();assert run()==0
     assert wallpaper.read_bytes()==(ROOT/'assets/wallpaper/default-wallpaper.png').read_bytes()
+    assert not (card/'banner pic').exists()
+    (card/'banner pic').mkdir();legacy_banner=card/'banner pic/思考大猩猩.png';legacy_banner.write_bytes(b'legacy banner')
+    legacy_wall=card/'pictures/默认壁纸.png';legacy_wall.write_bytes(b'legacy default wallpaper')
+    wallpaper.unlink()
+    assert run()==0 and legacy_banner.read_bytes()==b'legacy banner'
+    assert legacy_wall.read_bytes()==b'legacy default wallpaper' and not wallpaper.exists()
     assert prefs.read_bytes()==b'unchanged Banner preferences'
 print('PASS: exact PNG extraction, no-card deferral, no settings changes, existing-file preservation, interrupted retry and corrupt archive rejection')

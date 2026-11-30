@@ -161,7 +161,11 @@ static void nav_recess_shadow(uint8_t *fb, int left, int width, bool white_left,
     }
 }
 
+static unsigned s_nav_draw_revision;
+unsigned ui_nav_draw_revision(void) { return s_nav_draw_revision; }
+
 void ui_nav_draw(uint8_t *fb, int active) {
+    ++s_nav_draw_revision;
     // 白色主体及选中区在上，灰色按钮在下；图标最后绘制以保持清晰。
     // Raise the white body and selected tab above gray buttons; draw icons last for clarity.
     for(int i=0;i<4;++i) {
@@ -170,7 +174,7 @@ void ui_nav_draw(uint8_t *fb, int active) {
         epd_fill_rect((EpdRect){left,UI_NAV_TOP,width,UI_NAV_HEIGHT},selected?UI_GRAY_WHITE:UI_NAV_INACTIVE_GRAY,fb);
         if(!selected)nav_recess_shadow(fb,left,width,i>0&&i-1==active,i<3&&i+1==active);
         static const ui_icon_t tabs[]={UI_ICON_HOUSE,UI_ICON_LIBRARY_BIG,UI_ICON_LAYOUT_GRID,UI_ICON_SLIDERS_HORIZONTAL};
-        ui_draw_icon(fb,left+width/2,UI_NAV_TOP+UI_NAV_HEIGHT/2,44,tabs[i],selected?UI_GRAY_BLACK:UI_GRAY_WHITE);
+        ui_draw_icon(fb,left+width/2,UI_NAV_TOP+UI_NAV_HEIGHT/2,44,tabs[i],selected?UI_GRAY_BLACK:UI_NAV_INACTIVE_INK);
     }
     for(int i=1;i<4;++i) {
         if(i==active || i-1==active)continue;

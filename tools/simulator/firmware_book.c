@@ -29,6 +29,14 @@ static void simulator_settle_documents(app_ctx_t *ctx){
     if(s_document_scan_pending&&!getenv("PICO_SIM_PAUSE_DOCUMENT_LOADING"))
         simulator_reader_present(ctx,on_tick(ctx));
 }
+static void simulator_settle_toc(app_ctx_t *ctx){
+    int rows=reader_landscape()?WIDE_TOC_ROWS:BOOK_TOC_ROWS;
+    for (int i=0;i<(rows+1)*(BOOK_SUBTOC_MAX+1);++i) {
+        book_subtoc_update_t update=reader_toc_idle(ctx);
+        if (update==BOOK_SUBTOC_IDLE) break;
+        if (update==BOOK_SUBTOC_REDRAW) simulator_reader_present(ctx,APP_REDRAW_PAGE);
+    }
+}
 static app_redraw_t simulator_reader_event(app_ctx_t *ctx,const ui_gesture_event_t *event){
     // 可选宿主检查：AREA不得改动声明区域之外的像素。/ Optional host check: AREA may not modify pixels outside its hint.
     uint8_t *before=getenv("PICO_SIM_VERIFY_AREAS")?malloc(684*1216/2):NULL;
@@ -55,10 +63,17 @@ static void simulator_reader_raw(app_ctx_t *ctx,char type,unsigned x,unsigned y)
 }
 #define SIM_REPLAY_RAW(ctx,type,x,y) simulator_reader_raw(ctx,type,x,y)
 #define SIM_REPLAY_SHORTCUT(ctx,slot) reader_execute_shortcut(ctx,slot)
+#define SIM_REPLAY_TICK(ctx) simulator_settle_toc(ctx)
 #include "replay.h"
 extern int simulator_route,simulator_book_view,simulator_reader_panel,simulator_reader_page,simulator_reader_px;
 extern bool simulator_reader_fullscreen,simulator_toc_jump;
 unsigned simulator_reader_progress(void){return percent(s_page);}
+size_t simulator_reader_toc_rows(void){return book_toc_entry_count();}
+const char *simulator_reader_progress_status(void){
+    static char status[176];
+    reader_progress_status(status,sizeof(status),percent(s_page));
+    return status;
+}
 bool simulator_document_image_ready(void){
     if(book_kind()!=BOOK_KIND_MARKDOWN)return false;
     for(int i=0;i<s_page_image_count;++i)if(s_page_images[i].gray)return true;
@@ -182,6 +197,7 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  if(view==SEARCH){s_search_parent=SHELF;ui_text_input_open(&s_search_input,s_search_draft,sizeof(s_search_draft),true,false,UI_INPUT_ENGLISH);}
  simulator_settle_covers(&ctx);render(&ctx,fb);s_presented_view=s_view;
  simulator_settle_documents(&ctx);
+ simulator_settle_toc(&ctx);
  unsigned draws=s_sim_reader_draws,loads=ttf_sim_font_loads;
  simulator_replay(&ctx,simulator_reader_event,on_key,events);
  s_sim_event_draws=s_sim_reader_draws-draws;s_sim_event_loads=ttf_sim_font_loads-loads;

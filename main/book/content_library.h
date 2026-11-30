@@ -4,6 +4,7 @@
  */
 #pragma once
 #include "esp_err.h"
+#include "../../components/read_pico_media_paths.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -38,7 +39,7 @@ const char *content_home_quote_font(void);
 bool content_home_quote_font_valid(const char *path);
 esp_err_t content_home_quote_font_set(const char *path);
 #define CONTENT_BANNER_IMAGE_BYTES 288
-#define CONTENT_BANNER_DEFAULT_IMAGE "/sdcard/banner pic/默认背景.png"
+#define CONTENT_BANNER_DEFAULT_IMAGE PICO_BANNER_PATH "/" PICO_BANNER_BUNDLED_NAME
 #define CONTENT_BANNER_DATE_AUTO UINT16_MAX
 #define CONTENT_BANNER_DATE_MIN 4
 #define CONTENT_BANNER_DATE_MAX 260
@@ -104,6 +105,8 @@ esp_err_t content_english_system_font_checked(char *path, size_t capacity);
 esp_err_t content_english_system_font_set(const char *path);
 esp_err_t content_english_font_checked(bool document, char *path, size_t capacity);
 esp_err_t content_english_font_set(bool document, const char *path);
+esp_err_t content_vietnamese_font_checked(char *path, size_t capacity);
+esp_err_t content_vietnamese_font_set(const char *path);
 
 /// 编辑和备份使用checked读取，错误时保持输出不变。/ Checked reads for edits/backups preserve output on error.
 esp_err_t content_banner_load_checked(content_banner_config_t *config);

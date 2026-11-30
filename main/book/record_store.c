@@ -70,12 +70,12 @@ bool record_store_content_key(const char *s,const char *k){
     if(!s||!k)return false;
     if(!strcmp(s,"rp_books"))return hexkey(k,'b',10)||!strcmp(k,"seq")||!strcmp(k,"last");
     if(!strcmp(s,"rp_ticket"))return !strcmp(k,"stats")||!strcmp(k,"heatmap");
-    if(!strcmp(s,"rp_marks"))return hexkey(k,'m',10);
+    if(!strcmp(s,"rp_marks"))return hexkey(k,'m',10)||hexkey(k,'v',10);
     if(!strcmp(s,"rp_favs"))return hexkey(k,'f',10);
     if(!strcmp(s,"rp_titles"))return hexkey(k,'t',10);
     if(!strcmp(s,"rp_shelf"))return hexkey(k,'h',10);
     if(!strcmp(s,"if_content"))return hexkey(k,'a',10)||hexkey(k,'p',10)||
-        !strcmp(k,"book_font_en")||!strcmp(k,"md_font_en")||!strcmp(k,"sys_font_en");
+        !strcmp(k,"book_font_en")||!strcmp(k,"md_font_en")||!strcmp(k,"sys_font_en")||!strcmp(k,"book_font_vi");
     if(!strcmp(s,"rp_input"))return hexkey(k,'h',15);
     return false;
 }
@@ -231,7 +231,15 @@ static esp_err_t sd_write(const char *space,const char *key,nvs_type_t type,cons
     for(unsigned pass=0;err==ESP_OK&&pass<(deleted?2u:1u);++pass){
         char p[192];
         filename(space,key,target,p);
-        err=write_path(p,space,key,type,value,bytes,deleted,gen);
+        if(at<0&&!pass&&!strcmp(space,"rp_marks")){
+            // 首份 TF 书签验证后才生效，短写不能遮蔽仍在 NVS 的旧书签。
+            // Verify the first SD bookmark before publishing it so a short write cannot hide legacy NVS.
+            char temp[200];
+            snprintf(temp,sizeof(temp),"%s.tmp",p);
+            err=write_path(temp,space,key,type,value,bytes,deleted,gen);
+            if(err==ESP_OK&&rename(temp,p))err=ESP_FAIL;
+            if(err!=ESP_OK)(void)unlink(temp);
+        }else err=write_path(p,space,key,type,value,bytes,deleted,gen);
         target=1-target;
     }
     slot_free(&v[0]);
@@ -511,7 +519,7 @@ static bool bounded_known(const char *space,const char *key){
     if(!strcmp(space,"rp_input"))return false;
     if(strcmp(space,"if_content"))return false;
     const char *keys[]={
-        "read_target","banner_v1","md_font","book_font_en","md_font_en","sys_font_en","md_sizes","md_layout_v1","en_hyphen","quote_valign","quote_align","quote_px","quote_font","home_quote","books","docs"};
+        "read_target","banner_v1","md_font","book_font_en","md_font_en","sys_font_en","book_font_vi","md_sizes","md_layout_v1","en_hyphen","quote_valign","quote_align","quote_px","quote_font","home_quote","books","docs"};
     for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);++i)if(!strcmp(key,keys[i]))return true;
     return false;
 }

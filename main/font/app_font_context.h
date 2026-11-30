@@ -7,6 +7,7 @@
 #pragma once
 #include <stdbool.h>
 #include "esp_err.h"
+#include "book/content_language.h"
 
 bool app_font_activate_system(void);
 bool app_font_activate_reading(void);
@@ -15,7 +16,9 @@ bool app_font_reading_active(void);
 void app_font_restore_reading(const char *path);
 typedef enum { APP_FONT_READING, APP_FONT_SYSTEM } app_font_role_t;
 esp_err_t app_font_save_choice(app_font_role_t role, bool english, const char *path);
+esp_err_t app_font_save_current_reading_choice(const char *path);
 const char *app_font_reading_choice(void);
-void app_font_set_english_mode(bool english, bool localized_cover);
+void app_font_set_reading_language(content_language_t language, bool localized_cover);
+bool app_font_reading_face_supported(void);
 const char *app_font_system_choice(void);
 bool app_font_retry_active(void);

@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include "epd_highlevel.h"
 #include "epdiy.h"
 
@@ -47,13 +48,12 @@ enum EpdDrawError e0470_page_turn_with_waveform(EpdiyHighlevelState *hl,EpdRect 
 /// 同一扫描相位内同步输出柔和文字和校准插图，成功后才提交参考帧。/ Scan soft text and calibrated art in shared phases; commit the baseline only on success.
 enum EpdDrawError e0470_update_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,const EpdWaveform *soft,const EpdWaveform *strong,enum EpdDrawMode mode);
 
-/// 同轮校准真实变化的底栏，其他区域保留柔和/图片序列；底栏须16像素对齐并结束于area底边。
-/// Calibrate changed navigation pixels with ordinary grayscale in the shared scan; hold equal grays. Navigation is16-pixel aligned and ends at the area bottom.
-enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,EpdRect navigation,const EpdWaveform *soft,const EpdWaveform *strong,const EpdWaveform *nav);
+/// 主体使用原有序列；底栏可在同轮用完整 GC16 清理，也可只驱动变化像素。
+/// Keep the existing body profiles and clean all footer pixels or drive only changes in the same scan.
+enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,EpdRect navigation,const EpdWaveform *soft,const EpdWaveform *strong,const EpdWaveform *nav,bool clean_navigation);
 
-/// 主体完整清理，底栏沿用普通灰阶序列；保留首页强刷且不重复驱动等灰底栏。
-/// Clean the body while retaining the same changed-pixel ordinary footer calibration as ordinary root transitions.
-enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect navigation,const EpdWaveform *nav);
+/// 主体和底栏在同一轮完整清理。/ Clean both the body and footer in the same scan.
+enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect navigation);
 
 #ifdef __cplusplus
 }

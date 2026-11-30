@@ -57,12 +57,6 @@ static const char* TAG = "read_pico";
 #define APP_LOCK_STUCK_IRQ_US (3LL * 1000 * 1000)
 #define APP_LOCK_SLEEP_ERROR_LIMIT 5
 
-extern const uint8_t lock_4bpp_bin_start[] asm("_binary_lock_4bpp_bin_start");
-
-static bool draw_wallpaper(uint8_t *framebuffer) {
-    return ui_wallpaper_draw_lock(framebuffer);
-}
-
 static void lock_arm_ioe_wakeup(void) {
     gpio_config_t io = {
         .pin_bit_mask = 1ULL << READ_PICO_IOE_INT_GPIO,
@@ -396,14 +390,9 @@ void enter_lock_and_sleep(
     app_settings_trace_storage("lock_diag_v1");
     uint8_t* framebuffer = epd_hl_get_framebuffer(hl);
     epd_hl_set_all_white(hl);
-    // 用户修订：锁屏仅显示壁纸，缺少自定义文件时使用内建默认画面。
-    // User revision: wallpaper-only lock; use the bundled image if the custom file is unavailable.
+    // 壁纸无法绘制时用内置文字兜底。/ Draw the built-in text if the wallpaper fails.
     (void)reader_background;
-    bool lock_drawn = draw_wallpaper(framebuffer);
-    if (!lock_drawn) {
-        epd_hl_set_all_white(hl);
-        ui_draw_full_image(framebuffer, lock_4bpp_bin_start);
-    }
+    if (!ui_wallpaper_draw_lock(framebuffer)) ui_wallpaper_draw_lock_fallback(framebuffer);
     // 壁纸不继承阅读快扫档；使用完整图片灰阶并在同一出口维护参考帧。
     // Wallpaper never inherits reader fast scanning; use full image grayscale and track the baseline through the display wrapper.
     enum EpdDrawError lock_result=update_display_image_gray(hl);

@@ -20,14 +20,19 @@ unit = r"""
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dirent.h>
+#define UI_MSG(text) (text)
+#define ui_snprintf snprintf
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
+#define UI_PAGE_Y(y) ((y)-24)
+#define UI_GRAY_ITEM_LINE 0xbb
 #define UI_GRAY_LIGHT 192
 #define UI_GRAY_WHITE 255
 #define EPD_DRAW_ALIGN_LEFT 0
 #define EPD_DRAW_ALIGN_CENTER 1
 #define EPD_DRAW_ALIGN_RIGHT 2
-#define UI_KEY_2 2
+#define UI_KEY_1 0
+#define UI_KEY_2 1
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 typedef struct {int x,y,width,height;} EpdRect;
@@ -35,7 +40,7 @@ typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {uint8_t *fb;void *hl,*request_app;bool request_return;} app_ctx_t;
 typedef enum {UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_TAP} gesture_type;
 typedef struct {gesture_type type;int x0,y0;} ui_gesture_event_t;
-typedef struct {const char *title,*detail;bool enter_full,owns_keys;bool(*menu_handle_enabled)(app_ctx_t*);void(*on_enter)(app_ctx_t*),(*on_exit)(app_ctx_t*),(*on_media_lost)(app_ctx_t*),(*render)(app_ctx_t*,uint8_t*);bool(*present)(app_ctx_t*,app_redraw_t);app_redraw_t(*on_key)(app_ctx_t*,int),(*on_gesture)(app_ctx_t*,const ui_gesture_event_t*);} app_desc_t;
+typedef struct {const char *title,*detail;bool enter_full,owns_keys,defer_middle_short;bool(*menu_handle_enabled)(app_ctx_t*);void(*on_enter)(app_ctx_t*),(*on_exit)(app_ctx_t*),(*on_media_lost)(app_ctx_t*),(*render)(app_ctx_t*,uint8_t*);bool(*present)(app_ctx_t*,app_redraw_t);app_redraw_t(*on_key)(app_ctx_t*,int),(*on_gesture)(app_ctx_t*,const ui_gesture_event_t*);} app_desc_t;
 typedef struct {bool mounted;} read_pico_sd_info_t;
 static int test_alloc_fail,test_malloc_fail,test_dimensions_fail,test_decode_fail,test_decodes,test_presentations;
 static unsigned test_pixels;
@@ -49,18 +54,18 @@ static bool book_image_grayscale(const uint8_t *data,size_t size,bool png,unsign
 static void ui_clear_page(uint8_t *fb){(void)fb;}
 static uint8_t ui_image_dither_gray(uint8_t gray,int x,int y){(void)x;(void)y;return gray;}
 static void epd_draw_pixel(int x,int y,int gray,uint8_t *fb){(void)gray;(void)fb;assert(x>=0&&y>=0&&x<684&&y<1216);++test_pixels;}
+static void epd_fill_rect(EpdRect r,int gray,uint8_t *fb){(void)r;(void)gray;(void)fb;}
 static void ui_nav_status(uint8_t *fb){(void)fb;}
 static void ui_nav_back(uint8_t *fb,int x,int y){(void)fb;(void)x;(void)y;}
 static void ui_nav_draw(uint8_t *fb,int tab){(void)fb;(void)tab;}
 static void ui_text_vc(uint8_t *fb,...){(void)fb;}
 static void ui_text(uint8_t *fb,...){(void)fb;}
 static void ui_hairline(uint8_t *fb,...){(void)fb;}
-static void ui_fill_round_rect(uint8_t *fb,...){(void)fb;}
 static int update_display_image_gray(void *hl){(void)hl;++test_presentations;return 0;}
 static void guard_draw_result(void *hl,int result){(void)hl;assert(!result);}
-static void *app_home_page(void){return NULL;}
 static int ui_nav_hit(int x,int y){(void)x;(void)y;return -1;}
 static void ui_nav_request(app_ctx_t *ctx,int tab){(void)ctx;(void)tab;}
+static void app_files_request_image_return(void){}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height;}
 """ + source + r"""
 static void image_fixture(const char *name){FILE *f=fopen(name,"wb");assert(f);assert(fwrite("IMG!",1,4,f)==4);assert(!fclose(f));}

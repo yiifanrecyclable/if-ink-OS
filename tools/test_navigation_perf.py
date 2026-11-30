@@ -57,8 +57,12 @@ static void operation_log_event(int a,int b,int c,int d,int e,int f){(void)a;(vo
 static int app_settings_take_save_error(void){return 0;}
 static void storage_notice(const char *s){(void)s;assert(!"unexpected save error");}
 static bool display_resume_clean_pending(void){return false;}
+static bool draws_nav=true;
+static unsigned nav_revision, nav_clean_requests;
+static unsigned ui_nav_draw_revision(void){return nav_revision;}
+static void display_navigation_clean_next(void){++nav_clean_requests;}
 static void ui_text_set_system_scale(bool b){assert(b);step('S',0);}
-static void render(app_ctx_t *c,uint8_t *fb){(void)c;(void)fb;SHELF_PERF_SCOPE(p,SP_NAV_RENDER,0,0);step('R',300);}
+static void render(app_ctx_t *c,uint8_t *fb){(void)c;(void)fb;SHELF_PERF_SCOPE(p,SP_NAV_RENDER,0,0);if(draws_nav)++nav_revision;step('R',300);}
 static EpdRect ui_nav_rect(void){return (EpdRect){0,1136,684,80};}
 static EpdRect ui_content_refresh_area(void){return (EpdRect){0,0,684,1136};}
 static int output(void){++updates;step('D',500);return 0;}
@@ -102,6 +106,16 @@ int main(void){
  switch_to(&ctx,&current,&target);assert(!strcmp(order,"XFNSRDG")&&updates==3&&count==21);
  target.id=0;target.present=present;target.enter_full=false;s_home_force_full_once=true;used=0;order[0]=0;current=&first;
  switch_to(&ctx,&current,&target);assert(!strcmp(order,"XFNSRDG")&&updates==4&&count==28&&!s_home_force_full_once);
+ assert(nav_clean_requests==0);
+ active=false;
+ draws_nav=false;app_present(&ctx,&target,APP_REDRAW_PAGE);
+ assert(nav_clean_requests==1); // Same app presented a full scene without a bar.
+ app_present(&ctx,&target,APP_REDRAW_AREA);
+ assert(nav_clean_requests==1);
+ draws_nav=true;app_present(&ctx,&target,APP_REDRAW_PAGE);
+ assert(nav_clean_requests==1);
+ target.present=NULL;draws_nav=false;app_present(&ctx,&target,APP_REDRAW_FULL);
+ assert(nav_clean_requests==2);
  puts("start_us,end_us,duration_us,kind,stage,request,a,b,c,d");
  const char *names[]={"nav_switch","nav_exit","nav_font","nav_enter","nav_present","nav_render","nav_output"};
  for(unsigned i=0;i<count;++i){shelf_perf_span_t p=records[i].span;

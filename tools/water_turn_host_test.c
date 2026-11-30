@@ -33,7 +33,7 @@ static const int8_t* staged_bands;
 static int staged_count;
 static int scans, fail_at, differences, powerons;
 static bool region_test, nav_test, nav_changed;
-static bool nav_clean;
+static bool body_clean, nav_clean;
 static EpdRect expected_art;
 static const EpdWaveform soft_wave={.id=3},art_wave={.id=4};
 static const EpdWaveformPhases soft_phases={.phases=37,.luts=(const uint8_t*)"s"},art_phases={.phases=37,.luts=(const uint8_t*)"a"};
@@ -110,22 +110,22 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
             assert(staged_x0[b]==next&&!(staged_x0[b]&15)&&staged_x1[b]>next&&!(staged_x1[b]&15));
             next=staged_x1[b];
             for(int x=staged_x0[b];x<staged_x1[b];++x){
-                int expected=x>=1136?(nav_changed?2:-1):
+                int expected=x>=1136?(nav_changed||nav_clean?2:-1):
                     x>=expected_art.y&&x<expected_art.y+expected_art.height?1:0;
-                int limit=expected!=2&&nav_clean?48:37;
+                bool complete=expected==2?nav_clean:body_clean;
+                int limit=complete?48:37;
                 int phase=tick;
                 int selected=staged_bands[b];
                 if(expected<0)assert(selected==-1);
                 else {
                     assert(selected==expected);
-                    int value=phase>=limit?0:phase+(expected==2?150:nav_clean?200:expected==0?100:150);
+                    int value=phase>=limit?0:phase+(complete?200:expected==0?100:150);
                     assert(staged_luts[selected][4]==value);
                     if(expected==2){
-                        // 全部16种等灰保持，所有240种变化保留原表，包含按钮、图标和渐变。
-                        // Hold all16 equal pairs; preserve all240 changed pairs for buttons, icons and gradients.
+                        // 普通刷新保持等灰，清理轮保留完整表。/ Hold equal grays on ordinary updates; retain the full table during cleanup.
                         for(int to=0;to<16;++to)for(int from=0;from<16;++from)
                             for(int byte=0;byte<4;++byte)
-                                assert(staged_luts[selected][4*(to*16+from)+byte]==(to==from?0:value));
+                                assert(staged_luts[selected][4*(to*16+from)+byte]==(to==from&&!nav_clean?0:value));
                     }
                 }
             }
@@ -265,34 +265,38 @@ int main(void) {
         expected_art=arts[a];nav_changed=from!=to;
         memset(back,0xff,sizeof(back));memset(front,0x24,sizeof(front));paint_nav(back,from);paint_nav(front,to);
         scans=differences=fail_at=0;
-        assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave)==EPD_DRAW_SUCCESS);
+        assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave,false)==EPD_DRAW_SUCCESS);
         assert(scans==37&&differences==1&&!memcmp(front,back,sizeof(back)));
     }
-    // 首页强刷和普通切页共享底栏校准；主体仍完整48相，未变化底栏不动。
-    // Home cleanup shares footer calibration; clean the body in48 phases and hold an unchanged footer.
-    nav_clean=true;expected_art=(EpdRect){0,0,684,1216};
+    // 恢复底栏：即便两帧完全相同也完整驱动底栏；正文保持原序列。
+    // Reentry forces only the footer into the full waveform, even with identical frames.
+    nav_clean=true;expected_art=arts[0];nav_changed=false;
+    memcpy(back,front,sizeof(back));scans=differences=fail_at=0;
+    assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave,true)==EPD_DRAW_SUCCESS);
+    assert(scans==48&&differences==1&&!memcmp(front,back,sizeof(back)));
+    body_clean=true;expected_art=(EpdRect){0,0,684,1216};
     for(int from=0;from<4;++from)for(int to=0;to<4;++to){
         nav_changed=from!=to;memset(front,0x24,sizeof(front));memset(back,0xff,sizeof(back));
         paint_nav(back,from);paint_nav(front,to);scans=differences=fail_at=0;
-        assert(e0470_update_navigation_clean(&hl,(EpdRect){0,0,684,1216},(EpdRect){0,1136,684,80},&art_wave)==EPD_DRAW_SUCCESS);
+        assert(e0470_update_navigation_clean(&hl,(EpdRect){0,0,684,1216},(EpdRect){0,1136,684,80})==EPD_DRAW_SUCCESS);
         assert(scans==48&&differences==1&&!memcmp(front,back,sizeof(back)));
     }
-    nav_clean=false;
+    body_clean=false;
     expected_art=arts[0];nav_changed=true;
     memset(front,0x24,sizeof(front));memset(back,0xff,sizeof(back));scans=differences=0;fail_at=13;
-    assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave)==EPD_DRAW_OTHER_ERROR);
+    assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave,true)==EPD_DRAW_OTHER_ERROR);
     assert(scans==13&&differences==1);for(size_t i=0;i<sizeof(back);++i)assert(back[i]==0xff);
+    nav_clean=false;
     scans=differences=fail_at=0;water_test_alloc_fail=1;
-    assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave)==EPD_DRAW_NO_PHASES_AVAILABLE);
+    assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave,false)==EPD_DRAW_NO_PHASES_AVAILABLE);
     assert(!scans&&!differences);water_test_alloc_fail=0;
     EpdRect invalid_nav[]={{0,1135,684,81},{0,1136,684,64},{1,1136,683,80},{0,0,0,0}};
     for(size_t i=0;i<sizeof(invalid_nav)/sizeof(invalid_nav[0]);++i){
-        assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,invalid_nav[i],&soft_wave,&art_wave,&art_wave)==EPD_DRAW_INVALID_CROP);
+        assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,invalid_nav[i],&soft_wave,&art_wave,&art_wave,false)==EPD_DRAW_INVALID_CROP);
         assert(!scans&&!differences);
     }
     for(size_t i=0;i<sizeof(back);++i)assert(back[i]==0xff);
     nav_test=false;
-    nav_test=nav_clean=false;
     e0470_page_turn_release();
     memset(back, 0xFF, sizeof(back));
     scans = differences = 0;
@@ -302,5 +306,5 @@ int main(void) {
            EPD_DRAW_NO_PHASES_AVAILABLE);
     assert(scans == 0 && differences == 0);
     for (size_t i = 0; i < sizeof(back); ++i) assert(back[i] == 0xFF);
-    puts("water turn: reader rotations/directions unchanged; 48 synchronous +16 clean navigation cases, equal-gray hold, complete changed-pixel phases, interruption and resource fallback passed");
+    puts("water turn: reader rotations/directions; 48 ordinary, 16 periodic, and single-pass reentry navigation cases; interruption and resource fallback passed");
 }

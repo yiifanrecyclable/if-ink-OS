@@ -18,6 +18,8 @@ The shared English hyphenation setting is on by default in Text. Insert a line-e
 
 阅读线采用可直接点击的无、虚线、点线预览列表；位置减号、当前数值、加号横向分开，点数值不会改变位置。
 
+每本书或文档可保留 96 条书签。旧书签在第一次增删时迁移，并保留旧格式副本供降级读取。降级后修改的是旧副本，重新升级会读取新格式记录。 / A book or document holds 96 bookmarks. The first edit migrates earlier bookmarks and retains the legacy copy for downgrades. An older firmware edits the legacy copy. Upgrading again reads the newer record.
+
 拖动进度、字号和版式滑块时只绘制变化的控件区域，保留现有正文；松手后再执行跳转或重排。目录百分比滑块也使用区域更新，短拖及长按后拖动均可用，取消恢复拖动前数值，确认后才切换目录页。系统和阅读字体保留两套独立缓存，避免来回切换时反复读卡；字形位图总预算仍为1.5MiB，系统字体不额外整表映射。拔卡或进入USB存储时释放两套卡上字体资源。 / Slider previews repaint only dynamic controls and retain prose until release. TOC dragging also uses local updates, supports holds and restores its original value on cancellation; confirmation changes the TOC page. Two bounded font contexts avoid repeated card loads while retaining a combined 1.5MiB glyph budget, without whole-table mapping for the UI context. Card removal and USB storage purge both faces.
 
 在更多 → 快捷手势中，可分别绑定单指四向滑动、长按正文、双指轻点、双指捏合/张开，共8种手势。四个双指方向滑动已移除。手势列表和候选操作各占一页，手势及已设功能同一行左右对齐；旧配置中的双指方向绑定在载入时清空。所有快捷操作默认不启用。每个非空功能只允许一个手势，选择功能时右侧注明已绑定的手势；先解除原绑定才能更换，旧配置重复项只保留第一项。旧版上下点击翻页、圆键长按强刷、电源键翻页设置不改变新的固定操作。可选动作包括上一页、下一页、目录、书签、阅读面板、全屏、增减字号、添加/移除当前位置书签、清残影；这些操作另有点击或实体键入口。

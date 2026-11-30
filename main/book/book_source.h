@@ -12,6 +12,7 @@
 #include "esp_err.h"
 #include "html_text.h"
 #include "content_language.h"
+#include "book_subtoc.h"
 typedef enum {
     BOOK_KIND_TXT, ///< 文本 / Plain text
     BOOK_KIND_EPUB, ///< EPUB 容器 / EPUB container
@@ -30,6 +31,11 @@ size_t book_navigation_chapter(size_t position);
 esp_err_t book_navigation_title(size_t position, char *buf, size_t cap);
 const char *book_navigation_anchor(size_t position);
 size_t book_navigation_source_offset(size_t position);
+bool book_subtoc_expandable(size_t position);
+book_subtoc_update_t book_subtoc_probe(size_t position);
+bool book_subtoc_toggle(size_t position);
+bool book_subtoc_step(void);
+book_subtoc_view_t book_subtoc_view(void);
 /// 复制 UTF-8 标题，空间不足返回错误。/ Copy a UTF-8 title, failing if capacity is insufficient.
 esp_err_t book_chapter_title(size_t i, char *buf, size_t cap);
 esp_err_t book_epub_reading_title(size_t chapter, size_t navigation, char *buf, size_t cap);

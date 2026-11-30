@@ -37,8 +37,8 @@ build/book-tests/reader-input
 build/book-tests/transfer-wifi
 python3 tools/test_wifi_autoconnect.py
 python3 tools/test_network_ui.py
-gcc "${flags[@]}" -Itools/transfer_ui_stubs -Icomponents/read_pico_transfer/include tools/transfer_ui_host_test.c -o build/book-tests/transfer-ui
-build/book-tests/transfer-ui
+bash tools/run_wifi_qr_host_test.sh
+python3 tools/test_usb_cleanup.py
 bash tools/run_app_loop_host_tests.sh
 bash tools/run_display_host_test.sh
 bash tools/run_water_turn_host_test.sh
@@ -58,7 +58,6 @@ c++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,un
 build/book-tests/weread-service
 
 python3 tools/test_pmu_battery.py
-python3 tools/ble_turner_host_test.py
 python3 tools/test_if_ota.py
 
 python3 tools/image_page_host_test.py

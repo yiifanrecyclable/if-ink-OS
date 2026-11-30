@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 
 #include "book_cover.h"
+#include "../assets/lock_fallback_text.h"
 #include "esp_heap_caps.h"
 #include "ui_image_dither.h"
 #include "ui_kit.h"
@@ -170,16 +171,51 @@ wallpaper_rotation_status_t ui_wallpaper_check_subtree(const char *directory){
     wallpaper_rotation_pick_checked(directory,NULL,0,rotation_check,NULL,selected,sizeof(selected),&status);return status;
 }
 bool ui_wallpaper_check_directory(uint8_t *fb,const char *directory){(void)fb;return ui_wallpaper_check_subtree(directory)==WALLPAPER_ROTATION_OK;}
+static bool draw_default_wallpaper(uint8_t *fb,EpdRect area,bool remember){
+    const char *const paths[]={PICO_WALLPAPER_LEGACY_DEFAULT,PICO_WALLPAPER_DEFAULT};
+    for(size_t i=0;i<sizeof(paths)/sizeof(paths[0]);++i)if(ui_wallpaper_draw(fb,paths[i],area)){
+        if(remember)app_settings_note_wallpaper(paths[i]);
+        return true;
+    }
+    return false;
+}
 bool ui_wallpaper_draw_lock(uint8_t *fb){
     EpdRect area={0,0,UI_LOCK_WIDTH,UI_LOCK_HEIGHT};
     if(!app_settings_wallpaper_rotating()){
         const char *path=app_settings_wallpaper_path();
-        if(!path[0])path="/sdcard/pictures/默认壁纸.png";
+        if(!path[0])return draw_default_wallpaper(fb,area,true);
         bool ok=ui_wallpaper_draw(fb,path,area);if(ok)app_settings_note_wallpaper(path);return ok;
     }
     wallpaper_draw_context_t draw={fb,area};char selected[288];
     bool ok=wallpaper_rotation_pick(app_settings_wallpaper_path(),app_settings_wallpaper_last(),esp_random(),rotation_draw,&draw,selected,sizeof(selected));
     if(ok)app_settings_note_wallpaper(selected);
-    else ok=ui_wallpaper_draw(fb,"/sdcard/pictures/默认壁纸.png",area);
+    else ok=draw_default_wallpaper(fb,area,false);
     return ok;
+}
+
+static void draw_lock_text_line(uint8_t *fb, const uint8_t *bits,
+                                int width, int height, int screen_width, int top) {
+    const int left = (screen_width - width) / 2;
+    const int stride = (width + 7) / 8;
+    for (int y = 0; y < height; ++y) {
+        const uint8_t *row = bits + y * stride;
+        for (int x = 0; x < width; ++x)
+            if (row[x / 8] & (0x80u >> (x % 8)))
+                epd_draw_pixel(left + x, top + y, UI_GRAY_BLACK, fb);
+    }
+}
+
+void ui_wallpaper_draw_lock_fallback(uint8_t *fb) {
+    const int width = epd_rotated_display_width();
+    const int height = epd_rotated_display_height();
+    const int text_height = LOCK_FALLBACK_TITLE_HEIGHT + LOCK_FALLBACK_LINE_GAP + LOCK_FALLBACK_CREDIT_HEIGHT;
+    const int top = (height - text_height) / 2;
+    // 直接写当前帧缓冲，缺卡或内存紧张时也能替换失败绘制留下的像素。
+    // Replace any partial wallpaper directly in the existing frame, even without SD or free heap.
+    memset(fb, 0xff, (size_t)width * height / 2);
+    draw_lock_text_line(fb, lock_fallback_title_bits, LOCK_FALLBACK_TITLE_WIDTH,
+                        LOCK_FALLBACK_TITLE_HEIGHT, width, top);
+    draw_lock_text_line(fb, lock_fallback_credit_bits, LOCK_FALLBACK_CREDIT_WIDTH,
+                        LOCK_FALLBACK_CREDIT_HEIGHT, width,
+                        top + LOCK_FALLBACK_TITLE_HEIGHT + LOCK_FALLBACK_LINE_GAP);
 }

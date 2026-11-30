@@ -169,7 +169,7 @@ static void upgrade_open(void) {
 }
 static const char *const TAG = "device_settings";
 #define SETTINGS_ROW_H (ui_list_row_height(false))
-#define SETTINGS_LIST_ROW_H (SETTINGS_ROW_H + 12)
+#define SETTINGS_LIST_ROW_H (SETTINGS_ROW_H + 24)
 #define SETTINGS_ICON_PX 32
 #define SETTINGS_ICON_INK 0x58
 enum {

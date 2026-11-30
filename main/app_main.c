@@ -95,8 +95,6 @@ static void restore_time_from_pmu(void) {
     if (settimeofday(&tv, NULL) == 0) ESP_LOGI(TAG, "system clock restored from PMU");
 }
 
-extern const uint8_t lock_4bpp_bin_start[] asm("_binary_lock_4bpp_bin_start");
-extern const uint8_t lock_4bpp_bin_end[] asm("_binary_lock_4bpp_bin_end");
 extern const uint8_t loading_4bpp_bin_start[] asm("_binary_loading_4bpp_bin_start");
 extern const uint8_t loading_4bpp_bin_end[] asm("_binary_loading_4bpp_bin_end");
 
@@ -116,17 +114,14 @@ static bool resolve_vcom_at_boot(void) {
     return false;
 }
 
-// 开机图和锁屏图是预先转好的 4bpp 全屏位图，尺寸对不上说明资源和面板不匹配。
-// Splash and lock images are pre-baked 4bpp full-frames. A size mismatch
-// means the assets do not match the panel.
-static bool images_match_panel(void) {
-    size_t lock_size = (size_t)(lock_4bpp_bin_end - lock_4bpp_bin_start);
+// 开机全屏位图须匹配面板 4bpp 帧大小。/ The startup image must match the panel's 4bpp frame size.
+static bool splash_matches_panel(void) {
     size_t loading_size = (size_t)(loading_4bpp_bin_end - loading_4bpp_bin_start);
     size_t expected = (size_t)epd_width() * epd_height() / 2;
-    if (lock_size == expected && loading_size == expected) return true;
+    if (loading_size == expected) return true;
     ESP_LOGE(
-        TAG, "Image size mismatch: lock %u loading %u expected %u",
-        (unsigned)lock_size, (unsigned)loading_size, (unsigned)expected
+        TAG, "Startup image size mismatch: got %u expected %u",
+        (unsigned)loading_size, (unsigned)expected
     );
     return false;
 }
@@ -161,7 +156,7 @@ void app_main(void) {
     }
     pmu_selftest_bind(hw.sensor);
 
-    if (!images_match_panel()) return;
+    if (!splash_matches_panel()) return;
 
     EpdiyHighlevelState hl = hw.hl;
     uint8_t* framebuffer = hw.framebuffer;
