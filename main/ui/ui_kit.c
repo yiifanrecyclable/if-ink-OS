@@ -422,6 +422,19 @@ static void draw_arc(
     }
 }
 
+void ui_draw_round_checkbox(uint8_t *fb, int cx, int cy, bool checked, uint8_t ink) {
+    if (checked) {
+        epd_fill_circle(cx, cy, 16, ink, fb);
+        for (int offset = -1; offset <= 1; ++offset) {
+            epd_draw_line(cx-7, cy+offset, cx-2, cy+5+offset, UI_GRAY_WHITE, fb);
+            epd_draw_line(cx-2, cy+5+offset, cx+8, cy-6+offset, UI_GRAY_WHITE, fb);
+        }
+    } else {
+        epd_draw_circle(cx, cy, 16, ink, fb);
+        epd_draw_circle(cx, cy, 15, ink, fb);
+    }
+}
+
 void ui_draw_round_rect(
     uint8_t* framebuffer, EpdRect rect, int radius, uint8_t color
 ) {

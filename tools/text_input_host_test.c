@@ -9,6 +9,8 @@
 static int drawn_buttons, footer_bottom;
 static int field_calls;
 static char drawn_field[1025];
+static bool suggestions[2]={true,true};
+bool app_settings_input_suggestions(bool english){return suggestions[english];}
 void ui_clear_page(uint8_t *fb){(void)fb;}
 void ui_nav_status(uint8_t *fb){(void)fb;}
 void ui_nav_back(uint8_t *fb,int x,int y){(void)fb;(void)x;(void)y;}
@@ -87,10 +89,45 @@ int main(int argc,char **argv){
  assert(ui_text_input_gesture(&in,&ev)==UI_INPUT_CHANGED&&!strcmp(text,"10"));
  tap(&in,CLEAR);
  for(int i=0;i<4;++i){ui_text_input_open(&in,text,sizeof(text),i%2,i==3,i%2?UI_INPUT_CHINESE:UI_INPUT_ENGLISH);drawn_buttons=footer_bottom=0;ui_text_input_draw(NULL,&in,"测试","",NULL,"完成",NULL);assert(drawn_buttons>=56&&footer_bottom==1200);}
- if(argc>1){
-  char words[6][UI_PINYIN_WORD_BYTES];assert(ui_pinyin_candidates("yuedu",words,6,0)==2);assert(!strcmp(words[0],"阅读"));
+ if(argc>1&&!strcmp(argv[1],"phrases")){
+  char words[6][UI_PINYIN_WORD_BYTES];assert(ui_pinyin_candidates("yuedu",words,6,0,true)==2);assert(!strcmp(words[0],"阅读"));
   tap(&in,CLEAR);ui_text_input_open(&in,text,sizeof(text),true,false,UI_INPUT_CHINESE);spell(&in,"yuedu");tap(&in,CANDIDATE);assert(!strcmp(text,"阅读")&&!in.pinyin[0]);
-  assert(ui_pinyin_candidates("ceshi",words,6,5)==6);assert(ui_pinyin_candidates("ceshi",words,6,10)==2);
+  assert(ui_pinyin_candidates("ceshi",words,6,5,true)==6);assert(ui_pinyin_candidates("ceshi",words,6,10,true)==2);
+ }
+ if(argc>1&&!strcmp(argv[1],"bilingual")){
+  assert(ui_input_dictionary_format(UI_INPUT_DICTIONARY_PATH)==INPUT_PACK_BILINGUAL ||
+         ui_input_dictionary_format(UI_INPUT_DICTIONARY_BACKUP)==INPUT_PACK_BILINGUAL);
+  char version[UI_INPUT_DICTIONARY_VERSION_BYTES];
+  assert(ui_input_dictionary_version(UI_INPUT_DICTIONARY_PATH,version) ||
+         ui_input_dictionary_version(UI_INPUT_DICTIONARY_BACKUP,version));
+  assert(!strcmp(version,"1.2.3"));
+  tap(&in,CLEAR);ui_text_input_open(&in,text,sizeof(text),true,false,UI_INPUT_CHINESE);
+  spell(&in,"wenjian");assert(!strcmp(in.candidates[0],"文件"));tap(&in,CANDIDATE);
+  assert(!strcmp(text,"文件"));
+  tap(&in,CLEAR);tap(&in,LANGUAGE);spell(&in,"rea");
+  assert(!strcmp(text,"rea")&&in.candidate_count==2&&!strcmp(in.candidates[0],"reading"));
+  tap(&in,CANDIDATE);assert(!strcmp(text,"reading")&&!in.candidate_count);
+  tap(&in,CLEAR);tap(&in,SHIFT);spell(&in,"rea");tap(&in,CANDIDATE+1);assert(!strcmp(text,"READER"));
+  tap(&in,CLEAR);spell(&in,"rea");tap(&in,SPACE);assert(!strcmp(text,"REA "));
+  tap(&in,CLEAR);spell(&in,"r");tap(&in,SHIFT);spell(&in,"ea");tap(&in,CANDIDATE);
+  assert(!strcmp(text,"Reading"));
+  tap(&in,CLEAR);ui_text_input_open(&in,text,sizeof(text),true,true,UI_INPUT_ENGLISH);
+  spell(&in,"rea");assert(!in.candidate_count&&!strcmp(text,"rea"));
+  tap(&in,CLEAR);ui_text_input_open(&in,text,sizeof(text),false,false,UI_INPUT_ENGLISH);
+  spell(&in,"rea");assert(!in.candidate_count&&!strcmp(text,"rea"));
+  tap(&in,CLEAR);
+  suggestions[false]=false;
+  ui_text_input_open(&in,text,sizeof(text),true,false,UI_INPUT_CHINESE);
+  spell(&in,"wenjian");assert(!in.candidate_count);
+  tap(&in,CLEAR);spell(&in,"hong");assert(in.candidate_count&&!strcmp(in.candidates[0],"红"));
+  tap(&in,CLEAR);tap(&in,LANGUAGE);spell(&in,"rea");assert(in.candidate_count==2);
+  suggestions[true]=false;
+  tap(&in,CLEAR);spell(&in,"rea");assert(!in.candidate_count&&!strcmp(text,"rea"));
+  suggestions[false]=true;
+  tap(&in,CLEAR);tap(&in,LANGUAGE);spell(&in,"wenjian");
+  assert(in.candidate_count&&!strcmp(in.candidates[0],"文件"));
+  suggestions[true]=true;
+  tap(&in,CLEAR);
  }
  strcpy(text,"Agyp,@a.com");ui_text_input_open(&in,text,sizeof(text),false,false,UI_INPUT_ENGLISH);
  field_calls=0;ui_text_input_draw(NULL,&in,"测试","",NULL,NULL,NULL);

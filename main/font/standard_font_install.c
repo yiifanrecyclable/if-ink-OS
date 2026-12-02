@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "standard_font_install.h"
+#include "offline_dictionary.h"
+#include "dictionary_catalog_assets.h"
+#include "input_dictionary_asset.h"
+#include "ui_pinyin.h"
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -8,6 +12,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "cJSON.h"
+#include "esp_timer.h"
 #include "font_path_policy.h"
 #include "read_pico_sd.h"
 #include "read_pico_transfer.h"
@@ -18,37 +24,113 @@
 #else
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "psa/crypto.h"
 #define lstat stat
-#define FONT_URL "https://ifink.revcloud.top/resources/fonts/09f17deea660/" APP_FONT_BUNDLED_NAME
 #endif
 
 #define FONT_PATH APP_FONT_DIRECTORY "/" APP_FONT_BUNDLED_NAME
 #define FONT_PART APP_FONT_DIRECTORY "/.ifink-standard-font.part"
-enum { FONT_BYTES = 10533840, READ_BYTES = 4096 };
+#define INPUT_RELEASES "https://ifink.revcloud.top/resources/ime/"
+enum { READ_BYTES = 4096, CARD_POLL_INTERVAL_US = 100000 };
+
+typedef struct {
+    const char *url, *fixture, *path, *temporary, *source, *version;
+    unsigned bytes;
+    const uint8_t *digest;
+    bool dictionary, input_dictionary;
+} resource_t;
 // Identity of the original, unmodified OFL asset in assets/fonts.
 static const uint8_t s_digest[32] = {
     0x09,0xf1,0x7d,0xee,0xa6,0x60,0xcd,0xd9,0xcc,0x2b,0xa1,0xe8,0xb9,0x0a,0xda,0xd1,
     0x8e,0xab,0xec,0xa7,0x3b,0x62,0xb3,0xc5,0xf7,0x6b,0x7e,0xc3,0xb6,0x1b,0x33,0xe0,
 };
+static const resource_t font_resource = {
+    .url = "https://ifink.revcloud.top/resources/fonts/09f17deea660/" APP_FONT_BUNDLED_NAME,
+    .fixture = "PICO_SIM_STANDARD_FONT_SOURCE", .path = FONT_PATH, .temporary = FONT_PART,
+    .bytes = 10533840, .digest = s_digest,
+};
+static const resource_t input_resource = {
+    .fixture = "PICO_SIM_INPUT_DICTIONARY_SOURCE",
+    .path = UI_INPUT_DICTIONARY_PATH,
+    .temporary = UI_INPUT_DICTIONARY_DIR "/.input.part",
+    .input_dictionary = true,
+};
+static const resource_t dictionary_packages[] = DICTIONARY_CATALOG_RESOURCES;
+_Static_assert(sizeof(dictionary_packages) / sizeof(dictionary_packages[0]) == DICTIONARY_PACKAGE_COUNT,
+               "Dictionary resources must match their package IDs");
 static atomic_bool s_running, s_cancelled;
-static _Atomic unsigned s_bytes;
+static _Atomic(const resource_t *) s_resource;
+static _Atomic unsigned s_bytes, s_total;
 static _Atomic standard_font_state_t s_state;
+static bool s_check_input;
+static struct {
+    char version[UI_INPUT_DICTIONARY_VERSION_BYTES];
+    char url[sizeof(INPUT_RELEASES) + 12 + sizeof("/pinyin.ifdict")];
+    uint8_t digest[32];
+    unsigned bytes;
+} s_input_offer;
 
 static bool card_ready(void) {
     read_pico_sd_info_t info = {0};
     return read_pico_sd_get_info(&info) == ESP_OK && info.present && info.mounted;
 }
 
-standard_font_file_t standard_font_file(void) {
+static standard_font_file_t resource_file(const resource_t *resource) {
     if (!card_ready()) return STANDARD_FONT_NO_CARD;
     struct stat st;
-    if (lstat(FONT_PATH, &st))
+    if (lstat(resource->path, &st))
         return errno == ENOENT ? STANDARD_FONT_MISSING : STANDARD_FONT_CONFLICT;
-    return S_ISREG(st.st_mode) && st.st_size == FONT_BYTES ? STANDARD_FONT_PRESENT : STANDARD_FONT_CONFLICT;
+    return S_ISREG(st.st_mode) && st.st_size == resource->bytes ? STANDARD_FONT_PRESENT : STANDARD_FONT_CONFLICT;
+}
+
+standard_font_file_t standard_font_file(void) { return resource_file(&font_resource); }
+standard_font_file_t input_dictionary_file(void) {
+    if (!card_ready()) return STANDARD_FONT_NO_CARD;
+    struct stat st;
+    if (!lstat(input_resource.path,&st))
+        return S_ISREG(st.st_mode) && ui_input_dictionary_format(input_resource.path) != INPUT_PACK_INVALID ?
+            STANDARD_FONT_PRESENT : STANDARD_FONT_CONFLICT;
+    if (errno != ENOENT) return STANDARD_FONT_CONFLICT;
+    return ui_input_dictionary_format(UI_INPUT_DICTIONARY_BACKUP) != INPUT_PACK_INVALID ?
+        STANDARD_FONT_PRESENT : STANDARD_FONT_MISSING;
+}
+
+static standard_font_file_t dictionary_file(const resource_t *resource) {
+    standard_font_file_t file = resource_file(resource);
+    if (file == STANDARD_FONT_PRESENT && !dictionary_valid(resource->path))
+        return STANDARD_FONT_CONFLICT;
+    return file;
+}
+standard_font_file_t standard_dictionary_file(void) {
+    if (!card_ready()) return STANDARD_FONT_NO_CARD;
+    char name[DICTIONARY_NAME_MAX];
+    return dictionary_catalog("en","",name) || dictionary_catalog("zh","",name) ?
+        STANDARD_FONT_PRESENT : STANDARD_FONT_MISSING;
+}
+
+const char *dictionary_package_name(dictionary_package_t package) {
+    return dictionary_packages[package].path + sizeof(DICTIONARY_DIR);
+}
+
+const char *dictionary_package_title(dictionary_package_t package) {
+    static const char *const titles[DICTIONARY_PACKAGE_COUNT] = {
+        [DICTIONARY_ECDICT] = "ECDICT 英汉词典",
+        [DICTIONARY_CC_CEDICT] = "CC-CEDICT 汉英词典",
+        [DICTIONARY_IF_ZH] = "IF简明中文词典",
+        [DICTIONARY_WORDNET] = "普林斯顿英语词网 3.0",
+    };
+    return titles[package];
+}
+
+const char *dictionary_package_source(dictionary_package_t package) {
+    return dictionary_packages[package].source;
+}
+
+unsigned dictionary_package_size(dictionary_package_t package) { return dictionary_packages[package].bytes; }
+standard_font_file_t dictionary_package_file(dictionary_package_t package) {
+    return dictionary_file(&dictionary_packages[package]);
 }
 
 bool standard_font_wifi_ready(void) {
@@ -57,29 +139,140 @@ bool standard_font_wifi_ready(void) {
     return wifi.network_ready && wifi.mode == READ_PICO_TRANSFER_MODE_STA;
 }
 
-static standard_font_state_t check_card(uint32_t epoch) {
+static standard_font_state_t transfer_state(uint32_t epoch) {
     if (atomic_load(&s_cancelled)) return STANDARD_FONT_CANCELLED;
-    return card_ready() && epoch == record_store_media_epoch() ?
-        STANDARD_FONT_DOWNLOADING : STANDARD_FONT_MEDIA_ERROR;
+    return epoch == record_store_media_epoch() ? STANDARD_FONT_DOWNLOADING : STANDARD_FONT_MEDIA_ERROR;
 }
 
-static standard_font_state_t download(void) {
-    if (standard_font_file() != STANDARD_FONT_MISSING) return STANDARD_FONT_MEDIA_ERROR;
+static standard_font_state_t check_card(uint32_t epoch, int64_t *next_card_poll) {
+    standard_font_state_t state = transfer_state(epoch);
+    if (state != STANDARD_FONT_DOWNLOADING) return state;
+    // 每块仍检查取消和挂载代次。只节流需要 I²C 的物理检测。
+    // Check cancellation and the media epoch on every chunk; limit only I2C detection.
+    if (next_card_poll && esp_timer_get_time() < *next_card_poll) return state;
+    if (!card_ready()) return STANDARD_FONT_MEDIA_ERROR;
+    if (next_card_poll) *next_card_poll = esp_timer_get_time() + CARD_POLL_INTERVAL_US;
+    return transfer_state(epoch);
+}
+
+static bool resource_can_install(const resource_t *resource) {
+    standard_font_file_t file = resource->input_dictionary ? input_dictionary_file() : resource_file(resource);
+    return file == STANDARD_FONT_MISSING || (resource->input_dictionary && file == STANDARD_FONT_PRESENT);
+}
+
+static bool read_input_release(char *body, size_t capacity) {
+    size_t used = 0;
+#ifdef PICO_HOST_SIMULATOR
+    const char *fixture = getenv("PICO_SIM_INPUT_DICTIONARY_MANIFEST");
+    if (!fixture) {
+        const uint8_t digest[] = INPUT_DICTIONARY_SHA256;
+        char sha[65];
+        for (size_t i=0; i<sizeof(digest); ++i) snprintf(sha+2*i,3,"%02x",digest[i]);
+        int n = snprintf(body,capacity,"{\"version\":\"%s\",\"bytes\":%u,\"sha256\":\"%s\"}",
+                         INPUT_DICTIONARY_VERSION,INPUT_DICTIONARY_BYTES,sha);
+        return n > 0 && (size_t)n < capacity;
+    }
+    FILE *file = fopen(fixture,"rb");
+    if (!file) return false;
+    used = fread(body,1,capacity,file);
+    bool complete = !ferror(file) && feof(file);
+    fclose(file);
+#else
+    const esp_http_client_config_t config = {
+        .url = INPUT_RELEASES "latest.json", .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 2000, .disable_auto_redirect = true,
+    };
+    esp_http_client_handle_t http = esp_http_client_init(&config);
+    if (!http) return false;
+    bool complete = false;
+    if (esp_http_client_set_header(http,"Accept-Encoding","identity") == ESP_OK &&
+        esp_http_client_open(http,0) == ESP_OK) {
+        int64_t length = esp_http_client_fetch_headers(http);
+        int64_t deadline = esp_timer_get_time() + INT64_C(2000000);
+        if (esp_http_client_get_status_code(http) == 200 && length > 0 && length < (int64_t)capacity &&
+            !esp_http_client_is_chunked_response(http)) {
+            while (used < (size_t)length && !atomic_load(&s_cancelled) && esp_timer_get_time() < deadline) {
+                int count = esp_http_client_read(http,body+used,(int)((size_t)length-used));
+                if (count <= 0) break;
+                used += (size_t)count;
+            }
+            complete = used == (size_t)length && esp_http_client_is_complete_data_received(http);
+        }
+    }
+    esp_http_client_cleanup(http);
+#endif
+    if (!complete || !used || used >= capacity || memchr(body,0,used)) return false;
+    body[used] = 0;
+    return true;
+}
+
+static standard_font_state_t check_input_release(void) {
+    char body[384];
+    s_input_offer.version[0] = 0;
+    if (!read_input_release(body,sizeof(body))) return STANDARD_FONT_NETWORK_ERROR;
+    cJSON *manifest = cJSON_ParseWithOpts(body,NULL,true);
+    const cJSON *version = cJSON_GetObjectItemCaseSensitive(manifest,"version");
+    const cJSON *bytes = cJSON_GetObjectItemCaseSensitive(manifest,"bytes");
+    const cJSON *sha256 = cJSON_GetObjectItemCaseSensitive(manifest,"sha256");
+    const char *hex = "0123456789abcdef";
+    unsigned parts[3];
+    bool valid = cJSON_IsString(version) && ui_input_dictionary_version_parts(version->valuestring,parts) &&
+        cJSON_IsNumber(bytes) && bytes->valuedouble >= 80 && bytes->valuedouble <= 12808208 &&
+        bytes->valuedouble == (unsigned)bytes->valuedouble &&
+        cJSON_IsString(sha256) && strlen(sha256->valuestring) == 64 &&
+        strspn(sha256->valuestring,hex) == 64;
+    if (valid && !atomic_load(&s_cancelled)) {
+        const char *sha = sha256->valuestring;
+        for (size_t i=0; i<sizeof(s_input_offer.digest); ++i) {
+            unsigned high = (unsigned)(strchr(hex,sha[2*i])-hex);
+            unsigned low = (unsigned)(strchr(hex,sha[2*i+1])-hex);
+            s_input_offer.digest[i] = (uint8_t)(high*16+low);
+        }
+        snprintf(s_input_offer.url,sizeof(s_input_offer.url),INPUT_RELEASES "%.12s/pinyin.ifdict",sha);
+        strcpy(s_input_offer.version,version->valuestring);
+        s_input_offer.bytes = (unsigned)bytes->valuedouble;
+    }
+    cJSON_Delete(manifest);
+    return valid ? STANDARD_FONT_CHECKED : STANDARD_FONT_INVALID;
+}
+
+static bool replace_input_dictionary(const resource_t *resource,uint32_t epoch) {
+    struct stat st;
+    bool previous = !lstat(resource->path,&st);
+    if (!previous && errno != ENOENT) return false;
+    if (previous) {
+        if (!S_ISREG(st.st_mode) || ui_input_dictionary_format(resource->path) == INPUT_PACK_INVALID ||
+            (unlink(UI_INPUT_DICTIONARY_BACKUP) && errno != ENOENT) ||
+            transfer_state(epoch) != STANDARD_FONT_DOWNLOADING ||
+            rename(resource->path,UI_INPUT_DICTIONARY_BACKUP)) return false;
+    }
+    if (transfer_state(epoch) == STANDARD_FONT_DOWNLOADING &&
+        !rename(resource->temporary,resource->path)) {
+        if (epoch == record_store_media_epoch()) (void)unlink(UI_INPUT_DICTIONARY_BACKUP);
+        return true;
+    }
+    if (previous && epoch == record_store_media_epoch())
+        (void)rename(UI_INPUT_DICTIONARY_BACKUP,resource->path);
+    return false;
+}
+
+static standard_font_state_t download(const resource_t *resource) {
     uint32_t epoch = record_store_media_epoch();
+    if (!resource_can_install(resource)) return STANDARD_FONT_MEDIA_ERROR;
     uint8_t *buffer = malloc(READ_BYTES), digest[32];
     if (!buffer) return STANDARD_FONT_WRITE_ERROR;
     standard_font_state_t result = STANDARD_FONT_NETWORK_ERROR;
     FILE *out = NULL;
     bool part_created = false;
 #ifdef PICO_HOST_SIMULATOR
-    const char *fixture = getenv("PICO_SIM_STANDARD_FONT_SOURCE");
+    const char *fixture = getenv(resource->fixture);
     FILE *input = fixture ? fopen(fixture,"rb") : NULL;
     CC_SHA256_CTX hash;
     if (!input) goto done;
     if (!CC_SHA256_Init(&hash)) goto done;
 #else
     esp_http_client_config_t config = {
-        .url = FONT_URL, .crt_bundle_attach = esp_crt_bundle_attach,
+        .url = resource->url, .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 2500, .disable_auto_redirect = true,
     };
     psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
@@ -88,27 +281,39 @@ static standard_font_state_t download(void) {
         esp_http_client_open(http,0) != ESP_OK) goto done;
     int64_t length = esp_http_client_fetch_headers(http);
     if (esp_http_client_get_status_code(http) != 200) goto done;
-    if (length != FONT_BYTES || esp_http_client_is_chunked_response(http)) {
+    if (length != resource->bytes || esp_http_client_is_chunked_response(http)) {
         result = STANDARD_FONT_INVALID;
         goto done;
     }
     if (psa_crypto_init() != PSA_SUCCESS ||
         psa_hash_setup(&hash,PSA_ALG_SHA_256) != PSA_SUCCESS) goto done;
-    const int64_t deadline = esp_timer_get_time() + INT64_C(180000000);
+    const int64_t deadline = esp_timer_get_time() +
+        ((resource->dictionary || resource->input_dictionary) ? INT64_C(600000000) : INT64_C(180000000));
 #endif
-    result = check_card(epoch);
+    result = check_card(epoch,NULL);
     if (result != STANDARD_FONT_DOWNLOADING) goto done;
-    // A prior interrupted attempt may leave this reserved temporary path.
-    if (unlink(FONT_PART) && errno != ENOENT) { result = STANDARD_FONT_WRITE_ERROR; goto done; }
-    out = fopen(FONT_PART,"wb");
+    int64_t next_card_poll = esp_timer_get_time() + CARD_POLL_INTERVAL_US;
+    if (resource->dictionary && mkdir(DICTIONARY_DIR, 0777) && errno != EEXIST) {
+        result = STANDARD_FONT_WRITE_ERROR;
+        goto done;
+    }
+    if (resource->input_dictionary &&
+        ((mkdir(UI_INPUT_SYSTEM_DIR,0777) && errno != EEXIST) ||
+         (mkdir(UI_INPUT_DICTIONARY_DIR,0777) && errno != EEXIST))) {
+        result = STANDARD_FONT_WRITE_ERROR;
+        goto done;
+    }
+    // 上一次中断可能留下保留的临时文件。/ An interrupted attempt may leave the reserved temporary file.
+    if (unlink(resource->temporary) && errno != ENOENT) { result = STANDARD_FONT_WRITE_ERROR; goto done; }
+    out = fopen(resource->temporary,"wb");
     if (!out) { result = STANDARD_FONT_WRITE_ERROR; goto done; }
     part_created = true;
 
     unsigned total = 0;
-    while (total < FONT_BYTES) {
-        result = check_card(epoch);
+    while (total < resource->bytes) {
+        result = check_card(epoch,&next_card_poll);
         if (result != STANDARD_FONT_DOWNLOADING) goto done;
-        size_t want = FONT_BYTES - total;
+        size_t want = resource->bytes - total;
         if (want > READ_BYTES) want = READ_BYTES;
 #ifdef PICO_HOST_SIMULATOR
         int count = (int)fread(buffer,1,want,input);
@@ -120,7 +325,7 @@ static standard_font_state_t download(void) {
         if (count <= 0) { result = STANDARD_FONT_NETWORK_ERROR; goto done; }
         bool hashed = psa_hash_update(&hash,buffer,(size_t)count) == PSA_SUCCESS;
 #endif
-        result = check_card(epoch);
+        result = check_card(epoch,&next_card_poll);
         if (result != STANDARD_FONT_DOWNLOADING) goto done;
         if (!hashed || fwrite(buffer,1,(size_t)count,out) != (size_t)count) {
             result = STANDARD_FONT_WRITE_ERROR;
@@ -140,14 +345,32 @@ static standard_font_state_t download(void) {
         psa_hash_finish(&hash,digest,sizeof(digest),&digest_bytes) == PSA_SUCCESS &&
         digest_bytes == sizeof(digest);
 #endif
-    if (!valid || memcmp(digest,s_digest,sizeof(digest))) { result = STANDARD_FONT_INVALID; goto done; }
+    if (!valid || memcmp(digest,resource->digest,sizeof(digest))) { result = STANDARD_FONT_INVALID; goto done; }
+    result = check_card(epoch,NULL);
+    if (result != STANDARD_FONT_DOWNLOADING) goto done;
     bool synced = !fflush(out) && !fsync(fileno(out));
     if (fclose(out)) synced = false;
     out = NULL;
-    result = check_card(epoch);
+    result = check_card(epoch,NULL);
     if (result != STANDARD_FONT_DOWNLOADING) goto done;
-    if (!synced || standard_font_file() != STANDARD_FONT_MISSING || rename(FONT_PART,FONT_PATH)) {
+    if (resource->input_dictionary) {
+        char version[UI_INPUT_DICTIONARY_VERSION_BYTES];
+        if (!ui_input_dictionary_version(resource->temporary,version) || strcmp(version,resource->version)) {
+            result = STANDARD_FONT_INVALID;
+            goto done;
+        }
+    }
+    if (!synced || (resource->dictionary && !dictionary_valid(resource->temporary)) || !resource_can_install(resource)) {
         result = STANDARD_FONT_WRITE_ERROR;
+        goto done;
+    }
+    result = transfer_state(epoch);
+    if (result != STANDARD_FONT_DOWNLOADING) goto done;
+    bool installed = resource->input_dictionary ? replace_input_dictionary(resource,epoch) :
+        !rename(resource->temporary,resource->path);
+    if (!installed) {
+        result = transfer_state(epoch);
+        if (result == STANDARD_FONT_DOWNLOADING) result = STANDARD_FONT_WRITE_ERROR;
         goto done;
     }
     part_created = false;
@@ -161,13 +384,24 @@ done:
     psa_hash_abort(&hash);
 #endif
     if (out) fclose(out);
-    if (part_created && card_ready() && epoch == record_store_media_epoch()) (void)unlink(FONT_PART);
+    if (part_created && epoch == record_store_media_epoch() && card_ready() &&
+        epoch == record_store_media_epoch()) (void)unlink(resource->temporary);
     free(buffer);
     return result;
 }
 
 static void run_download(void) {
-    standard_font_state_t result = download();
+    const resource_t *resource = atomic_load(&s_resource);
+    standard_font_state_t result;
+    if (s_check_input) result = check_input_release();
+    else if (resource == &input_resource) {
+        resource_t offered = input_resource;
+        offered.url = s_input_offer.url;
+        offered.bytes = s_input_offer.bytes;
+        offered.digest = s_input_offer.digest;
+        offered.version = s_input_offer.version;
+        result = download(&offered);
+    } else result = download(resource);
     if (result != STANDARD_FONT_INSTALLED && atomic_load(&s_cancelled)) result = STANDARD_FONT_CANCELLED;
     atomic_store(&s_state,result);
     atomic_store(&s_running,false);
@@ -181,11 +415,14 @@ static void worker(void *unused) {
 }
 #endif
 
-void standard_font_start(void) {
+static void resource_start(const resource_t *resource, bool check_input) {
     if (atomic_load(&s_running)) return;
+    atomic_store(&s_resource,resource);
     atomic_store(&s_bytes,0);
+    s_check_input = check_input;
+    atomic_store(&s_total,check_input ? 0 : resource == &input_resource ? s_input_offer.bytes : resource->bytes);
     atomic_store(&s_cancelled,false);
-    atomic_store(&s_state,STANDARD_FONT_DOWNLOADING);
+    atomic_store(&s_state,check_input ? STANDARD_FONT_CHECKING : STANDARD_FONT_DOWNLOADING);
     atomic_store(&s_running,true);
 #ifdef PICO_HOST_SIMULATOR
     run_download();
@@ -197,6 +434,14 @@ void standard_font_start(void) {
 #endif
 }
 
+void input_dictionary_check(void) { resource_start(&input_resource,true); }
+const char *input_dictionary_online_version(void) { return s_input_offer.version; }
+void input_dictionary_start(void) {
+    if (!atomic_load(&s_running) && s_input_offer.version[0]) resource_start(&input_resource,false);
+}
+void standard_font_start(void) { resource_start(&font_resource,false); }
+void dictionary_package_start(dictionary_package_t package) { resource_start(&dictionary_packages[package],false); }
+
 void standard_font_cancel(void) { atomic_store(&s_cancelled,true); }
 
 void standard_font_stop(void) {
@@ -206,8 +451,17 @@ void standard_font_stop(void) {
 #endif
 }
 
-standard_font_status_t standard_font_status(void) {
+static standard_font_status_t resource_status(const resource_t *resource) {
     bool busy = atomic_load(&s_running);
+    if (atomic_load(&s_resource) != resource) return (standard_font_status_t){.busy = busy};
+    unsigned total = atomic_load(&s_total);
     return (standard_font_status_t){atomic_load(&s_state),
-        atomic_load(&s_bytes) * 100u / FONT_BYTES,busy};
+        total ? (unsigned)((uint64_t)atomic_load(&s_bytes) * 100u / total) : 0,busy};
 }
+
+standard_font_status_t standard_font_status(void) { return resource_status(&font_resource); }
+standard_font_status_t dictionary_package_status(dictionary_package_t package) {
+    return resource_status(&dictionary_packages[package]);
+}
+
+standard_font_status_t input_dictionary_status(void) { return resource_status(&input_resource); }

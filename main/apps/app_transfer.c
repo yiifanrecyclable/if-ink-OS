@@ -202,6 +202,28 @@ static EpdRect method_control_rect(int id) {
     return (EpdRect){36,UI_PAGE_Y(224 + id * 112), 612, 112};
 }
 
+static void draw_file_type_rows(uint8_t *fb, int top, bool locations) {
+    static const struct {
+        const char *name, *formats, *folder;
+    } types[] = {
+        {UI_MSG("书籍"), "EPUB / TXT", "books"},
+        {UI_MSG("文档"), "MD", "markdown"},
+        {UI_MSG("字体"), "TTF", "fonts"},
+        {UI_MSG("图片"), "PNG / JPG / JPEG", "pictures"},
+    };
+    const int row_height = 48;
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        int y = top + (int)i * row_height;
+        const char *value = locations ? types[i].folder : types[i].formats;
+        int px = ui_text_fit_px(20, types[i].name, 200, row_height - 10);
+        ui_text_fixed_vc(fb, 64, y + row_height / 2, px, types[i].name, EPD_DRAW_ALIGN_LEFT, false);
+        px = ui_text_fit_px(20, value, 312, row_height - 10);
+        ui_text_fixed_vc(fb, 620, y + row_height / 2, px, value, EPD_DRAW_ALIGN_RIGHT, false);
+        if (i + 1 < sizeof(types) / sizeof(types[0]))
+            ui_hairline(fb, y + row_height, 36, 612, UI_GRAY_ITEM_LINE);
+    }
+}
+
 // S05：入口只负责选择传输方式，具体服务信息留给下一页。
 // S05 keeps method selection separate from the service details shown on the next page.
 static void draw_methods(uint8_t *fb) {
@@ -212,7 +234,7 @@ static void draw_methods(uint8_t *fb) {
     static const char *titles[] = {"WiFi", UI_MSG("热点"), UI_MSG("USB 读卡")};
     static const char *details[] = {
         UI_MSG("与手机或电脑连接同一个无线网络"),
-        UI_MSG("由 Pico 创建临时网络，离线也能传书"),
+        UI_MSG("由 Pico 创建临时网络，离线也能传文件"),
         UI_MSG("连接数据线，在电脑上管理 TF 卡文件"),
     };
     static const ui_icon_t icons[] = {UI_ICON_WIFI, UI_ICON_ROUTER, UI_ICON_USB};
@@ -235,8 +257,8 @@ static void draw_methods(uint8_t *fb) {
         ui_hairline(fb,y + 74,last.x,last.width,UI_GRAY_ITEM_LINE);
         ui_text_vc(fb,342,y + 38,20,s_method_message,EPD_DRAW_ALIGN_CENTER,false);
     }
-    ui_text(fb,42,UI_NAV_TOP-112,UI_TEXT_CAPTION,UI_MSG("支持 EPUB、TXT、MD 文档、字体和图片。"),EPD_DRAW_ALIGN_LEFT,false);
-    ui_text(fb,42,UI_NAV_TOP-64,UI_TEXT_CAPTION,UI_MSG("MD 文档保存至 markdown，在内容页阅读。"),EPD_DRAW_ALIGN_LEFT,false);
+    ui_text(fb,42,UI_NAV_TOP-252,UI_TEXT_CAPTION,UI_MSG("支持的文件格式"),EPD_DRAW_ALIGN_LEFT,false);
+    draw_file_type_rows(fb,UI_NAV_TOP-208,false);
     ui_nav_draw(fb, 2);
 }
 
@@ -639,8 +661,8 @@ static void draw_status(uint8_t* fb) {
         else ui_snprintf(line, sizeof(line), UI_MSG("原因：%s"), esp_err_to_name(s_status.last_error));
     }
     else if (s_mode == READ_PICO_TRANSFER_MODE_AP)
-        ui_snprintf(line, sizeof(line), UI_MSG("已连接 %u 台 · 已完成 %u 本"), s_status.sta_count, s_status.done_count);
-    else ui_snprintf(line, sizeof(line), UI_MSG("同网浏览器上传 · 已完成 %u 本"), s_status.done_count);
+        ui_snprintf(line, sizeof(line), UI_MSG("已连接 %u 台 · 已完成 %u 个文件"), s_status.sta_count, s_status.done_count);
+    else ui_snprintf(line, sizeof(line), UI_MSG("同网浏览器上传 · 已完成 %u 个文件"), s_status.done_count);
     ui_text(fb, area.x + 28, area.y + 68, 19, line, EPD_DRAW_ALIGN_LEFT, false);
     ui_snprintf(line, sizeof(line), "%s", s_status.cur_name);
     while (*line && ttf_text_width_px(ui_text_effective_px(19), line) > area.width - 280) {
@@ -663,9 +685,10 @@ static void draw_status(uint8_t* fb) {
     else ui_snprintf(capacity, sizeof(capacity), UI_MSG("%s · 剩余 %.1f MB%s"), s_root.is_flash ? UI_MSG("内置") : UI_MSG("TF 卡"),
                   s_free / 1048576.0, s_root.is_flash ? UI_MSG(" · 单文件 ≤ 1 MB") : "");
     ui_text(fb, area.x + 28, area.y + 190, 18, capacity, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text(fb, area.x + 28, area.y + 228, 18,
-            s_status.last_error != ESP_OK ? UI_MSG("传输未完成，请检查网络后重试") : UI_MSG("同名文件会覆盖；完成后自动更新书架"),
-            EPD_DRAW_ALIGN_LEFT, false);
+    const char *hint = s_status.last_error != ESP_OK ? UI_MSG("传输未完成，请检查网络后重试")
+        : UI_MSG("同名文件会覆盖；完成后自动更新书架");
+    int hint_px = ui_text_fit_px(18, hint, area.width - 56, 32);
+    ui_text_fixed_ink_top(fb, area.x + 28, area.y + 228, hint_px, hint, EPD_DRAW_ALIGN_LEFT);
 }
 
 static EpdRect control_rect(int id) {
@@ -673,6 +696,12 @@ static EpdRect control_rect(int id) {
     if (id == 1) return (EpdRect){352,UI_PAGE_Y(608), 296, 56};
     if (id == 2) return (EpdRect){36,UI_PAGE_Y(976), 612, 76};
     return (EpdRect){0};
+}
+
+static void draw_stop_button(uint8_t *fb, const char *label) {
+    EpdRect rect = control_rect(2);
+    if (s_pressed == 2) ui_draw_pressed_round_rect(fb, rect, UI_BTN_RADIUS);
+    ui_draw_button(fb, rect, label, false);
 }
 
 static void render(app_ctx_t* ctx, uint8_t* fb) {
@@ -700,28 +729,22 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
 
         ui_text(fb, 42,UI_PAGE_Y(450), 20, UI_MSG("文件存放位置"), EPD_DRAW_ALIGN_LEFT, false);
         epd_fill_rect((EpdRect){36,UI_PAGE_Y(422),612,2},UI_GRAY_SECTION_LINE,fb);
-        ui_text(fb, 64,UI_PAGE_Y(510), 27, "books", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 64,UI_PAGE_Y(553), 19, UI_MSG("EPUB、TXT 书籍"), EPD_DRAW_ALIGN_LEFT, false);
-        epd_fill_rect((EpdRect){36,UI_PAGE_Y(580),612,2},UI_GRAY_ITEM_LINE,fb);
-        ui_text(fb, 64,UI_PAGE_Y(597), 27, "fonts", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 64,UI_PAGE_Y(640), 19, UI_MSG("TTF 字体"), EPD_DRAW_ALIGN_LEFT, false);
+        draw_file_type_rows(fb,UI_PAGE_Y(492),true);
 
         ui_text(fb, 42,UI_PAGE_Y(740), 20, UI_MSG("完成传输"), EPD_DRAW_ALIGN_LEFT, false);
         epd_fill_rect((EpdRect){36,UI_PAGE_Y(712),612,2},UI_GRAY_SECTION_LINE,fb);
         ui_text(fb, 64,UI_PAGE_Y(802), 21, UI_MSG("1  在电脑上等待复制完成"), EPD_DRAW_ALIGN_LEFT, false);
         ui_text(fb, 64,UI_PAGE_Y(855), 21, UI_MSG("2  安全弹出 SD_CARD，再结束读卡"), EPD_DRAW_ALIGN_LEFT, false);
-        if (!s_usb_return_pending) {
-            ui_fill_round_rect(fb,control_rect(2),22,s_pressed == 2 ? 0x60 : 0x38);
-            ui_text_vc(fb,342,UI_PAGE_Y(1014),24,active ? UI_MSG("结束 USB 读卡") : UI_MSG("返回"),
-                       EPD_DRAW_ALIGN_CENTER,true);
-        }
+        if (!s_usb_return_pending)
+            draw_stop_button(fb, active ? UI_MSG("结束 USB 读卡") : UI_MSG("返回"));
+        ui_nav_draw(fb, 2);
         return;
     }
     if (s_view == TRANSFER_METHODS) { draw_methods(fb); return; }
     if (s_view == TRANSFER_NETWORKS) { draw_networks(fb); return; }
     if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
     ui_clear_page(fb);
-    transfer_header(fb, s_mode == READ_PICO_TRANSFER_MODE_AP ? UI_MSG("热点传书") : UI_MSG("WiFi 传书"));
+    transfer_header(fb, s_mode == READ_PICO_TRANSFER_MODE_AP ? UI_MSG("热点传输") : UI_MSG("WiFi传输"));
     EpdRect connection = {36,UI_PAGE_Y(168), 612, 132};
     epd_fill_rect((EpdRect){connection.x,connection.y+connection.height,connection.width,2},UI_GRAY_ITEM_LINE,fb);
     char name[64];
@@ -729,12 +752,18 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     if (!name[0]) ui_snprintf(name, sizeof(name), "%s", s_mode == READ_PICO_TRANSFER_MODE_AP ? UI_MSG("Pico 热点") : UI_MSG("已保存的 WiFi"));
     fit_label(name, 26, 420);
     ui_text(fb, 66,UI_PAGE_Y(190), 26, name, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text(fb, 66,UI_PAGE_Y(236), 19,
-            s_mode == READ_PICO_TRANSFER_MODE_AP ? UI_MSG("口令：") READ_PICO_TRANSFER_PASSWORD :
-            s_status.network_ready ? UI_MSG("设备已连接；手机需同网") :
+    char password_label[64];
+    const char *connection_hint;
+    if (s_mode == READ_PICO_TRANSFER_MODE_AP) {
+        ui_snprintf(password_label, sizeof(password_label), UI_MSG("口令：%s"), READ_PICO_TRANSFER_PASSWORD);
+        connection_hint = password_label;
+    } else {
+        connection_hint = s_status.network_ready ? UI_MSG("设备已连接；手机需同网") :
             s_start_pending || s_status.state == READ_PICO_TRANSFER_STARTING ? UI_MSG("正在连接已保存网络…") :
-            s_status.wifi_configured ? UI_MSG("已保存，尚未连接") : UI_MSG("尚未选择 WiFi"),
-            EPD_DRAW_ALIGN_LEFT, false);
+            s_status.wifi_configured ? UI_MSG("已保存，尚未连接") : UI_MSG("尚未选择 WiFi");
+    }
+    int hint_px = ui_text_fit_px(19, connection_hint, 350, 32);
+    ui_text_fixed_ink_top(fb, 66,UI_PAGE_Y(236), hint_px, connection_hint, EPD_DRAW_ALIGN_LEFT);
     ui_text_vc(fb, 605,UI_PAGE_Y(234), 20, s_status.network_ready ? UI_MSG("服务已开启") : UI_MSG("准备中"), EPD_DRAW_ALIGN_RIGHT, false);
     int url_px = UI_PX_CAPTION;
     while (url_px > 14 && ttf_text_width_px(url_px, s_status.url) > 560) --url_px;
@@ -760,11 +789,9 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         ui_text_vc(fb, 342,UI_PAGE_Y(642), 18, UI_MSG("手机或电脑扫码后，即可在浏览器上传内容"), EPD_DRAW_ALIGN_CENTER, false);
     }
     draw_status(fb);
-    EpdRect back = control_rect(2);
-    if (s_pressed == 2) ui_draw_pressed_round_rect(fb, back, UI_BTN_RADIUS);
-    ui_draw_button(fb, back,
-                   s_mode == READ_PICO_TRANSFER_MODE_AP && s_status.state == READ_PICO_TRANSFER_ERROR && !s_status.network_ready
-                       ? UI_MSG("重试热点传书") : UI_MSG("停止传输服务"), false);
+    draw_stop_button(fb,
+                     s_mode == READ_PICO_TRANSFER_MODE_AP && s_status.state == READ_PICO_TRANSFER_ERROR && !s_status.network_ready
+                         ? UI_MSG("重试热点传书") : UI_MSG("停止传输服务"));
     ui_nav_draw(fb, 2);
 }
 
@@ -1051,7 +1078,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 }
 
 static int hit_control(uint16_t x, uint16_t y) {
-    if (usb_storage_active()) return ui_rect_hit(control_rect(2), x, y) ? 2 : -1;
+    if (s_usb_entry || usb_storage_active()) return ui_rect_hit(control_rect(2), x, y) ? 2 : -1;
     if (s_mode == READ_PICO_TRANSFER_MODE_AP && s_view == TRANSFER_HOME)
         for (int i = 0; i < 2; ++i) if (ui_rect_hit(control_rect(i), x, y)) return i;
     return ui_rect_hit(control_rect(2), x, y) ? 2 : -1;

@@ -9,6 +9,7 @@
  * Frozen: Caller owns source text and serializes all font measurement and drawing.
  */
 #include "book_layout.h"
+#include "offline_dictionary.h"
 #include "book_hyphen.h"
 #include "markdown_table.h"
 #include <limits.h>
@@ -904,8 +905,94 @@ static int line_delta(size_t len, int natural, int target, int px, int *adjustab
     return ttf_justify_fits(delta, *adjustable, px, s_word_space_prose) ? delta : 0;
 }
 
-static void draw_markdown_line(uint8_t *fb, int x, int baseline, int px, bool heading,
-                               int natural, int target, int top, int height, EpdRect clip) {
+void book_layout_set_links(const html_link_t *links, size_t count) {
+    s_links = links;
+    s_link_count = count;
+    s_has_image_notes = false;
+    for (size_t i = 0; i < count && !s_has_image_notes; ++i)
+        s_has_image_notes = links[i].image_label[0] != 0;
+}
+
+typedef struct {
+    int x, y, distance;
+    const html_link_t *link;
+    bool ambiguous;
+    bool word;
+    size_t offset;
+    size_t start, end;
+    book_selection_t *selection;
+} link_probe_t;
+
+static void add_selection(EpdRect line, int first, int last, book_selection_t *selection) {
+    if (first < 0) first = 0;
+    if (last > line.width) last = line.width;
+    if (last <= first) return;
+    EpdRect rect = {line.x + first, line.y, last - first, line.height};
+    if (selection->count) {
+        EpdRect *previous = &selection->rows[selection->count - 1];
+        if (previous->y == rect.y && previous->height == rect.height && rect.x >= previous->x &&
+            rect.x - previous->x - previous->width <= 16) {
+            int end = rect.x + rect.width;
+            if (end > previous->x + previous->width) previous->width = end - previous->x;
+            return;
+        }
+    }
+    if (selection->count < BOOK_SELECTION_ROWS) selection->rows[selection->count++] = rect;
+}
+
+static void probe_selection_line(link_probe_t *probe, EpdRect line, int px, int tracking, int target) {
+    size_t source_end = s_line_source + s_line_source_length;
+    if (probe->start >= source_end || probe->end <= s_line_source) return;
+    size_t start = probe->start > s_line_source ? probe->start - s_line_source : 0;
+    size_t end = (probe->end < source_end ? probe->end : source_end) - s_line_source;
+    int first, last;
+    if (ttf_text_range_px(px, s_line, tracking, target, s_word_space_prose,
+                          start, end, &first, &last, NULL)) add_selection(line, first, last, probe->selection);
+}
+
+static void probe_word(link_probe_t *probe, size_t offset, uint32_t cp) {
+    if (!dictionary_lookup_character(cp)) return;
+    size_t link = first_link_ending_after(offset);
+    if (link == s_link_count || s_links[link].start > offset) probe->offset = offset;
+}
+
+static void probe_table_glyph(void *opaque, size_t offset, EpdRect glyph) {
+    link_probe_t *probe = opaque;
+    if (probe->selection && offset >= probe->start && offset < probe->end)
+        add_selection(glyph,0,glyph.width,probe->selection);
+    if (probe->word && probe->offset == SIZE_MAX &&
+        probe->x >= glyph.x && probe->x < glyph.x+glyph.width &&
+        probe->y >= glyph.y && probe->y < glyph.y+glyph.height) {
+        size_t n = codepoint_size(s_text+offset,s_len-offset);
+        if (n) probe_word(probe,offset,codepoint_value(s_text+offset,n));
+    }
+}
+
+static void probe_word_line(link_probe_t *probe, EpdRect line, int px, int tracking, int target) {
+    if (probe->y < line.y || probe->y >= line.y + line.height ||
+        probe->x < line.x || probe->x >= line.x + line.width) return;
+    for (size_t at = 0; at < s_line_source_length;) {
+        size_t n = codepoint_size(s_line + at, s_line_source_length - at);
+        if (!n) return;
+        uint32_t cp = codepoint_value(s_line + at, n);
+        if (dictionary_lookup_character(cp)) {
+            int first, last;
+            if (ttf_text_range_px(px, s_line, tracking, target, s_word_space_prose,
+                                  at, at + n, &first, &last, NULL)) {
+                int x = probe->x - line.x;
+                if (x < first) return;
+                if (x < last) { probe_word(probe, s_line_source+at, cp); return; }
+            }
+        }
+        at += n;
+    }
+}
+
+static void draw_markdown_line(uint8_t *fb, link_probe_t *probe, EpdRect line, int baseline,
+                               int px, bool heading, int natural, int target, EpdRect clip) {
+    if (!fb && !probe) return;
+    if (probe && probe->word && (probe->y < line.y || probe->y >= line.y+line.height ||
+        probe->x < line.x || probe->x >= line.x+line.width)) return;
     size_t len = strlen(s_line);
     int adjustable = 0;
     int delta = line_delta(len, natural, target, px, &adjustable, false);
@@ -913,8 +1000,8 @@ static void draw_markdown_line(uint8_t *fb, int x, int baseline, int px, bool he
     int remainder = adjustable > 0 ? delta%adjustable : 0;
     // 背景先整行画完，再画字形，防止负字距或倾斜的笔画被后一个底色覆盖。
     // Paint all backgrounds before glyphs so negative tracking or slanted ink is never erased by the next cell.
-    for (int pass = 0; pass < 2; ++pass) {
-        int cursor = x, adjusted = 0;
+    for (int pass = 0; pass < (fb ? 2 : 1); ++pass) {
+        int cursor = line.x, adjusted = 0;
         for (size_t at = 0; at < len;) {
             size_t n = codepoint_size(s_line+at,len-at); char glyph[5]; memcpy(glyph,s_line+at,n); glyph[n]=0;
             unsigned flags = glyph_style(s_line_source+(at<s_line_source_length?at:s_line_source_length-1),heading);
@@ -930,31 +1017,27 @@ static void draw_markdown_line(uint8_t *fb, int x, int baseline, int px, bool he
                 }
             }
             uint8_t bg = (flags & TEXT_STYLE_HIGHLIGHT) ? 12 : 15;
-            if (!pass && bg != 15) {
+            if (probe && at < s_line_source_length) {
+                size_t offset = s_line_source + at;
+                if (probe->word && probe->x >= cursor && probe->x < cursor+width) {
+                    probe_word(probe,offset,cp);
+                    return;
+                }
+                if (probe->selection && offset >= probe->start && offset < probe->end)
+                    add_selection(line,cursor-line.x,cursor-line.x+width,probe->selection);
+            }
+            if (fb && !pass && bg != 15) {
                 int right = cursor+width+(gap > 0 ? gap : 0);
                 int left = cursor < clip.x ? clip.x : cursor;
                 if (right > clip.x+clip.width) right = clip.x+clip.width;
-                if (right > left) epd_fill_rect((EpdRect){left,top,right-left,height},bg<<4,fb);
+                if (right > left) epd_fill_rect((EpdRect){left,line.y,right-left,line.height},bg<<4,fb);
             }
-            if (pass) ttf_draw_glyph_styled_px(fb,cursor,baseline,px,glyph,flags,0,bg);
+            if (fb && pass) ttf_draw_glyph_styled_px(fb,cursor,baseline,px,glyph,flags,0,bg);
             cursor += width+gap; at += n;
         }
     }
 }
 
-void book_layout_set_links(const html_link_t *links, size_t count) {
-    s_links = links;
-    s_link_count = count;
-    s_has_image_notes = false;
-    for (size_t i = 0; i < count && !s_has_image_notes; ++i)
-        s_has_image_notes = links[i].image_label[0] != 0;
-}
-
-typedef struct {
-    int x, y, distance;
-    const html_link_t *link;
-    bool ambiguous;
-} link_probe_t;
 
 static bool number_link(const html_link_t *link) {
     const char *start = s_text + link->start;
@@ -971,6 +1054,7 @@ static bool number_link(const html_link_t *link) {
 
 static void present_link_span(uint8_t *fb, link_probe_t *probe, const html_link_t *link,
                               EpdRect line, int px, int first, int last, int ink_y, int baseline) {
+    if (probe && (probe->word || probe->selection)) return;
     int extent = s_vertical ? line.height : line.width;
     if (last > extent) last = extent;
     if (first >= last) return;
@@ -1111,7 +1195,13 @@ static void draw_image_note_line(uint8_t *fb, link_probe_t *probe, EpdRect line,
         } else {
             advance = ttf_text_width_px(px, glyph);
             if (fb) ttf_draw_text_px(fb, line.x + cursor, baseline, px, glyph, EPD_DRAW_ALIGN_LEFT, 0, 15);
+            if (probe && probe->word && at < s_line_source_length && probe->y >= line.y &&
+                probe->y < line.y + line.height && probe->x >= line.x + cursor &&
+                probe->x < line.x + cursor + advance) probe_word(probe, s_line_source+at, cp);
         }
+        if (!s_vertical && probe && probe->selection && at < s_line_source_length &&
+            offset >= probe->start && offset < probe->end)
+            add_selection(line, cursor, cursor + advance, probe->selection);
         if (link && !image_note) {
             if (!at || link->start == offset) { link_first = cursor; link_ink = ink_y; }
             if (fb && !s_vertical) {
@@ -1160,7 +1250,8 @@ static int draw_slice(uint8_t* fb,size_t page,EpdRect body,int px,book_layout_cu
     const uint32_t img_end = s_page_img_start ? s_page_img_start[page + 1] : 0;
     while (off < end) {
         size_t table_next;
-        if (s_markdown && markdown_table_draw(fb, page, off, rect, &table_next, &used)) {
+        if (s_markdown && markdown_table_draw(fb, page, off, rect, &table_next, &used,
+                                               probe ? probe_table_glyph : NULL, probe)) {
             if (table_next <= off) return -1;
             off = table_next;
             cursor->offset=off;cursor->used=used;cursor->image_at=img_at;return off>=end?1:0;
@@ -1248,17 +1339,19 @@ static int draw_slice(uint8_t* fb,size_t page,EpdRect body,int px,book_layout_cu
                 target = line_width > available ? available + hang : available;
                 if (s_word_space_prose && line_width > available && target > line_width) target = line_width;
             }
+            EpdRect line = {x,rect.y+(int)used,rect.x+rect.width-x,line_height};
             if (s_markdown) {
-                draw_markdown_line(fb,x,baseline,line_px,heading,line_width,target,rect.y+(int)used,line_height,rect);
+                draw_markdown_line(fb,probe,line,baseline,line_px,heading,line_width,target,rect);
             } else {
-                EpdRect line = {x,rect.y+(int)used,rect.x+rect.width-x,line_height};
                 int tracking = heading ? 0 : s_tracking_px;
                 if (image_notes) draw_image_note_line(fb, probe, line, line_px, baseline, tracking, line_width, target);
                 else {
                     if (fb && target) ttf_draw_text_px_fitted(fb, x, baseline, line_px, s_line, tracking, target, s_word_space_prose, 0, 15);
                     else if (fb && tracking) ttf_draw_text_px_spaced(fb, x, baseline, line_px, s_line, tracking, 0, 15);
                     else if (fb) ttf_draw_text_px(fb, x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
-                    if (s_link_count) link_line(fb, probe, line, line_px, tracking, target, baseline);
+                    if (probe && probe->word) probe_word_line(probe, line, line_px, tracking, target);
+                    else if (probe && probe->selection) probe_selection_line(probe, line, line_px, tracking, target);
+                    else if (s_link_count) link_line(fb, probe, line, line_px, tracking, target, baseline);
                 }
             }
         }
@@ -1284,6 +1377,25 @@ const html_link_t *book_layout_link_at(size_t page, EpdRect rect, int px, int x,
     while (draw_slice(NULL, page, rect, px, &cursor, &probe) == 0) {}
     *ambiguous = probe.ambiguous;
     return probe.link;
+}
+
+bool book_layout_word_at(size_t page, EpdRect rect, int px, int x, int y, size_t *offset) {
+    if (s_vertical || page >= s_count) return false;
+    link_probe_t probe = {.x=x,.y=y,.word=true,.offset=SIZE_MAX};
+    book_layout_cursor_t cursor = {0};
+    while (draw_slice(NULL, page, rect, px, &cursor, &probe) == 0 && probe.offset == SIZE_MAX) {}
+    if (probe.offset == SIZE_MAX) return false;
+    *offset = probe.offset;
+    return true;
+}
+
+void book_layout_selection(size_t page, EpdRect rect, int px, size_t start, size_t end,
+                           book_selection_t *selection) {
+    selection->count = 0;
+    if (s_vertical || page >= s_count || start >= end) return;
+    link_probe_t probe = {.start = start, .end = end, .selection = selection};
+    book_layout_cursor_t cursor = {0};
+    while (draw_slice(NULL, page, rect, px, &cursor, &probe) == 0 && (s_markdown || cursor.offset < end)) {}
 }
 
 void book_layout_draw_page(uint8_t* fb,size_t page,EpdRect rect,int px) {

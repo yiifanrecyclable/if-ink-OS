@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     close = tap(58,90)
     chooser = render('transfer-0')
     assert chooser['transfer_view']==0 and chooser['transfer_entry']==0 and chooser['route']==-1
+    chooser_frame=(out/'frame.bin').read_bytes()
     assert render('transfer-0',wifi)['transfer_view']==2
     assert render('transfer-0',wifi+';'+close)['transfer_view']==0
     env['PICO_SIM_SAVED_WIFI']='1'
@@ -52,6 +53,10 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     routed=render('transfer-0',usb)
     assert routed['transfer_view']==1 and routed['transfer_mode']==2 and routed['route']==-1
     usb_frame=(out/'frame.bin').read_bytes()
+    assert usb_frame[1136*342:]==chooser_frame[1136*342:]
+    for event in (tap(80,1176),tap(480,684)):
+        staying=render('transfer-0',usb+';'+event)
+        assert staying['transfer_view']==1 and staying['transfer_mode']==2 and staying['route']==-1
     for exit_event in (close,'k,1,0,0,0',tap(342,990)):
         returned=render('transfer-0',usb+';'+exit_event)
         assert returned['transfer_view']==0 and returned['route']==-1

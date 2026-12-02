@@ -67,6 +67,7 @@ void shelf_perf_init(void){
        strcmp(v,"0.2.4-beta4t") && strcmp(v,"0.2.4-beta5t") && strcmp(v,"0.2.4-beta6t") && strcmp(v,"0.2.4-beta7t") && strcmp(v,"0.2.4-beta8t") && strcmp(v,"0.2.4-beta9t")
 #ifdef IFINK_INKBUDDY
        && strcmp(v,"0.2.1-beta-r2t2") && strcmp(v,"0.2.2-beta.3t1") && strcmp(v,"0.2.2-beta.3t2") && strcmp(v,"0.2.3-beta.2t1")
+       && strcmp(v,"0.2.7-beta.3t") && strcmp(v,"0.2.7-beta.5t")
 #endif
     )return;
 #ifdef ESP_PLATFORM

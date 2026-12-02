@@ -102,6 +102,7 @@ static void ensure_media_dirs(void) {
         ESP_LOGW(TAG, "mkdir books: %d", errno);
     }
     (void)mkdir("/sdcard/markdown",0777);
+    (void)mkdir("/sdcard/dictionaries",0777);
     (void)mkdir("/sdcard/markdown/attachments",0777);
     if (mkdir(PICO_PICTURES_PATH, 0777) != 0 && errno != EEXIST) {
         ESP_LOGW(TAG, "mkdir pictures: %d", errno);

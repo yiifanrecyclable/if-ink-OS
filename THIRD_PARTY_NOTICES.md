@@ -32,6 +32,7 @@ remain in the source. This project is not an official MindReset release.
 | [pypinyin](https://github.com/mozillazg/python-pinyin) dictionary data used by offline search and input candidates; pinned 0.55.0 phrase pack in `assets/ime/` | MIT | [pypinyin notice](components/read_pico_search/LICENSE.pypinyin), [phrase pack MIT license](assets/ime/pinyin.LICENSE.txt), [provenance](assets/ime/README.md) |
 | [Unicode Unihan 17.0.0](https://www.unicode.org/reports/tr38/) reading frequency and variant data used for Pinyin input candidate order | Unicode-3.0 | [Unicode License v3](licenses/UNICODE-3.0.txt); [provenance](components/read_pico_search/README.md) |
 | Noto Sans SC Medium common-character embedded subset and unchanged standard TF-card font | SIL OFL-1.1 | [Font license](main/assets/OFL-Noto.txt); [source, hashes and package](assets/fonts/README.md) |
+| Noto Sans pronunciation glyphs in the embedded font | SIL OFL-1.1 | [Font license](main/assets/OFL-Noto.txt); [source](https://github.com/notofonts/latin-greek-cyrillic) |
 | [CrossMux](https://github.com/0x1abin/crossmux) WeRead protocol, streaming download and EPUB writer, ported from commit `d6a1727bb27a858ba2ee9a44529ba8e458defbad` | MIT | [CrossMux notice](components/pico_weread/vendor/LICENSE-CrossMux.txt) |
 | FreeInk SDK StreamingJsonParser, commit `96de1be6ce08eb732909e6e8149af8f892b9a2c5` | MIT | [FreeInk SDK notice](components/pico_weread/vendor/LICENSE-FreeInk-SDK.txt) |
 | [ESP Web Tools](https://github.com/esphome/esp-web-tools) browser flasher | Apache-2.0 | [Bundled web tool license](flash/vendor/LICENSE) |
@@ -46,10 +47,10 @@ the standard Noto Sans SC Medium TTF as a separate TF-card resource with its
 original OFL notice; it is not embedded in the application binary. Users may
 continue to supply their own fonts. See assets/fonts/README.md for provenance.
 各组件继续适用各自的许可，不能把整个固件简称为其中某一个组件的许可。
-The firmware embeds only the Noto Sans SC subset. The separate TF resource
+The firmware embeds the Noto Sans SC subset with pronunciation glyphs from Noto Sans. The separate TF resource
 package includes the unchanged standard Noto Sans SC Medium font with its OFL
 license; user-provided fonts are not distributed.
-固件只内嵌Noto Sans SC子集；独立TF资源包含原样标准字库及OFL许可，不分发用户自备字体。
+固件内嵌含 Noto Sans 发音字形的 Noto Sans SC 子集；独立 TF 资源包含原样标准字库及 OFL 许可，不分发用户自备字体。
 
 JPEGDEC 使用 BitBank Apache-2.0，具体适配与修正见 `components/jpegdec/FORK.md`。
 

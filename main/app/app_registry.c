@@ -15,6 +15,7 @@ extern const app_desc_t app_cloud;
 extern const app_desc_t app_dashboard;
 extern const app_desc_t app_files;
 extern const app_desc_t app_pindou;
+extern const app_desc_t app_dictionary;
 extern const app_desc_t app_device_settings;
 
 // 正式产品页面清单；工厂测试与历史示例不进入用户导航。
@@ -27,6 +28,7 @@ static const app_desc_t* const s_apps[] = {
     &app_image,
     &app_cloud,
     &app_pindou,
+    &app_dictionary,
 };
 
 #define APP_COUNT ((int)(sizeof(s_apps) / sizeof(s_apps[0])))

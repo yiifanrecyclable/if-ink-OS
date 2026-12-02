@@ -78,3 +78,7 @@ add("settings-29","轮播文件夹","设置子页","settings-29")
 add("settings-30","固定壁纸","设置子页","settings-30")
 
 add('cyber-beads','数字拼豆 · Cyber Beads','应用','cyber-beads')
+
+add("dictionary-app","词典","应用","dictionary-app")
+add("settings-34","离线词典","设置子页","settings-34")
+add("settings-35","输入法","设置子页","settings-35")

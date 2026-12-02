@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix='file-thumbnails-',dir=R/'build') as tmp
     assert items['pictures']['image_folder'] and items['banner pic']['image_folder']
     assert not items['pictures-old']['image_folder'] and not root['files_grid_available']
     # Each protected root rejects all four real management actions.
-    for name in ('books','fonts','markdown','pictures','banner pic'):
+    for name in ('books','fonts','markdown','pictures'):
         index=next(i for i,f in enumerate(root['files_items']) if Path(f['path']).name==name)
         y=190+index*root['files_row_height']+root['files_row_height']//2
         opened=f'l,180,{y},180,{y}'
@@ -115,8 +115,29 @@ with tempfile.TemporaryDirectory(prefix='file-thumbnails-',dir=R/'build') as tmp
         (card/'pictures'/name).mkdir()
     listed=frame('/sdcard/pictures')
     notes={item['path']:item['note'] for item in listed['files_items']}
-    assert notes['/sdcard/pictures/banner pic'] and notes['/sdcard/pictures/wallpaper']
+    assert notes['/sdcard/pictures/banner pic']=='\x1e横幅目录\x1f' and notes['/sdcard/pictures/wallpaper']
     state=frame('/sdcard/pictures/banner pic',toggle)
     assert state['files_grid_geometry'][:2]==[2,4]
+    for directory, paths in (('/sdcard', ['/sdcard/banner pic']),
+                             ('/sdcard/pictures', ['/sdcard/pictures/banner pic','/sdcard/pictures/wallpaper'])):
+        listed=frame(directory)
+        for path in paths:
+            index=next(i for i,item in enumerate(listed['files_items']) if item['path']==path)
+            y=190+index*listed['files_row_height']+listed['files_row_height']//2
+            events=f'l,180,{y},180,{y}'
+            g=frame(directory,events)['files_card_geometry']
+            x=g[7]+3*g[9]+g[9]//2;y=g[8]+g[10]//2
+            events+=f';t,{x},{y},{x},{y}'
+            state=frame(directory,events)
+            if path=='/sdcard/banner pic':
+                assert state['files_card_geometry'][15] and (card/'banner pic/nested/child.png').is_file()
+                cancelled=frame(directory,events+f';t,170,{y},170,{y}')
+                assert not cancelled['files_card_geometry'][15] and (card/'banner pic').is_dir()
+                deleted=frame(directory,events+f';t,500,{y},500,{y}')
+                assert deleted['files_notice']=='文件夹已删除' and not (card/'banner pic').exists()
+                frame(directory)
+                assert not (card/'banner pic').exists()
+            else:
+                assert state['files_message']=='系统目录不可修改' and not state['files_card_geometry'][15], path
 
-print('PASS: native image-folder notes and inherited modes; grid hits/open/long-press/paging; persistent thumbnail reuse and invalidation; bad-image fallback; all four UI sizes; source images and reading data untouched.')
+print('PASS: native image-folder notes and inherited modes; grid hits/open/long-press/paging; persistent thumbnail reuse and invalidation; bad-image fallback; all four UI sizes; confirmed legacy deletion and protected current folders.')

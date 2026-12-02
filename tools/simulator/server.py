@@ -246,12 +246,13 @@ class Preview:
             self.state['firmware_path'] = info['book_path']
         route = info.get('route', -1)
         if route >= 0:
-            target = ('baseline-home', 'book-0', 'files-home', 'settings-0', 'image-list', 'transfer-methods','cloud-sync','cyber-beads')[route]
+            target = ('baseline-home', 'book-0', 'files-home', 'settings-0', 'image-list', 'transfer-methods','cloud-sync','cyber-beads','dictionary-app')[route]
             if native=='cloud-0' and self.cloud.snapshot()['busy']:
                 self.cloud.request_cancel();self.cloud_pending_view=target;self.state.update(events=[],root_view=None);return self.render()
             if route==3 and info.get('cloud_settings_requested'):
                 target='settings-20';self.state['open_cloud_config']=True
             if route==3 and info.get('home_quote_requested'):target='home-quote'
+            if route==3 and info.get('dictionary_setup',[0,0])[1]:target='settings-34'
             if route==6 and not self.cloud.snapshot()['busy']:self.cloud.start()
             if route == 1 and info.get('book_path'):
                 target = 'reader'
@@ -407,7 +408,7 @@ class Preview:
                 self.state.update(events=[event],root_view=None)
             elif self.cloud.snapshot()['busy']:
                 raise CloudError('同步进行中，请先取消同步。')
-            elif native.startswith(('settings-', 'book-', 'files-', 'transfer-', 'image-')) or native in ('baseline-home','power','menu','cyber-beads'):
+            elif native.startswith(('settings-', 'book-', 'files-', 'transfer-', 'image-')) or native in ('baseline-home','power','menu','cyber-beads','dictionary-app'):
                 if not self.state['root_view']:
                     self.state.update(root_view=screen, root_page=self.state['page'], root_px=self.state['px'],
                                       root_path=self.state['firmware_path'], root_dir=self.state['files_dir'],
@@ -457,7 +458,7 @@ class Preview:
             if type(x) is not int or type(y) is not int or not (0 <= x < 684 and 0 <= y < 1216):
                 raise ValueError("坐标无效")
             screen = self.state["screen"]
-            if y >= 1136 and not screen.startswith('reader') and screen != "reading" and screen not in ('power','shutdown','restart','cyber-beads'):
+            if y >= 1136 and not screen.startswith('reader') and screen != "reading" and screen not in ('power','shutdown','restart','cyber-beads','dictionary-app'):
                 self.state["screen"] = ('baseline-home','book-0','files-home','settings-0')[min(x // 171, 3)]
             elif screen in VIEWS and screen not in ('home','cloud','shelf'):
                 self.baseline_tap(screen,x,y)
@@ -496,7 +497,7 @@ class Preview:
 
     def baseline_tap(self,screen,x,y):
         native = VIEWS.get(screen, {}).get('native', '')
-        if native.startswith(('settings-', 'book-', 'files-', 'transfer-', 'image-')) or native in ('baseline-home', 'power', 'menu', 'cyber-beads'):
+        if native.startswith(('settings-', 'book-', 'files-', 'transfer-', 'image-')) or native in ('baseline-home', 'power', 'menu', 'cyber-beads','dictionary-app'):
             # Legacy tap callers use the same production hit testing as pointer gestures.
             self.action({'action':'gesture','type':'t','x':x,'y':y,'xx':x,'yy':y})
             return

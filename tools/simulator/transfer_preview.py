@@ -10,12 +10,12 @@ from urllib.parse import urlsplit,parse_qs,unquote
 from pindou_preview import PindouStore,FRAME_BYTES
 ROOT=Path(__file__).resolve().parents[2]
 LOCK=threading.RLock()
-FIXED_DIRS=('books','markdown','fonts','pictures','pictures/banner pic','pictures/wallpaper','banner pic')
+FIXED_DIRS=('books','markdown','fonts','pictures','pictures/banner pic','pictures/wallpaper')
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--port',type=int,default=8768);parser.add_argument('--session',type=Path,default=ROOT/'build/os016-preview/session');args=parser.parse_args()
     session=args.session.resolve();card=session/'card';build=session/'build/simulator';build.mkdir(parents=True,exist_ok=True)
     if not card.is_dir() or not str(session).startswith(str(ROOT/'build')+'/'):raise SystemExit('An existing isolated build session is required')
-    for name in FIXED_DIRS[:-1]:(card/name).mkdir(parents=True,exist_ok=True)
+    for name in FIXED_DIRS:(card/name).mkdir(parents=True,exist_ok=True)
     pindou=PindouStore(card)
     def path_for(relative,root=False):
         parts=relative.split('/')

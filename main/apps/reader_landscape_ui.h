@@ -358,11 +358,12 @@ static void draw_wide_detail(app_ctx_t *ctx,uint8_t *fb,const char *face) {
         }
     }else if(s_reader_panel==READER_PANEL_SHORTCUTS||s_reader_panel==READER_PANEL_BINDING){
         int rows=wide_detail_rows(),first=s_control_page*rows,count=reader_control_count();
+        bool binding=s_reader_panel==READER_PANEL_BINDING;
         for(int i=first;i<first+rows&&i<count;++i){
-            bool binding=s_reader_panel==READER_PANEL_BINDING;
+            unsigned slot=binding?0:reader_shortcut_list_slot(i);
             int owner=binding?reader_binding_owner(i):-1;
-            const char *label=binding?reader_action_name(i):reader_shortcut_name(i);
-            const char *status=!binding?reader_action_name(reader_input_action(i)):
+            const char *label=binding?reader_action_name(i):reader_shortcut_name(slot);
+            const char *status=!binding?reader_shortcut_value(slot):
                 owner>=0?reader_shortcut_name(owner):reader_input_action(s_shortcut_slot)==i?UI_MSG("已选择"):"";
             wide_label(fb,wide_at(wide_detail_row(i-first),x),label,status);
         }

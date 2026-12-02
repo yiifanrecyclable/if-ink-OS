@@ -222,7 +222,7 @@ static const char *root_note(const char *path){
     if(!strcasecmp(path,"/sdcard/fonts"))return UI_MSG("字体目录");
     if(!strcasecmp(path,"/sdcard/markdown"))return UI_MSG("文档目录");
     if(!strcasecmp(path,PICO_PICTURES_PATH))return UI_MSG("图片目录");
-    if(!strcasecmp(path,PICO_BANNER_PATH))return UI_MSG("Banner目录");
+    if(!strcasecmp(path,PICO_BANNER_PATH))return UI_MSG("横幅目录");
     if(!strcasecmp(path,PICO_WALLPAPER_PATH))return UI_MSG("壁纸目录");
     if(!strcasecmp(path,PICO_BANNER_LEGACY_PATH))return UI_MSG("旧版横幅");
     return NULL;
@@ -237,6 +237,7 @@ typedef enum { APP_TILE_STORAGE, APP_TILE_TRANSFER, APP_TILE_CLOUD, APP_TILE_BEA
 #ifdef IFINK_INKBUDDY
                APP_TILE_TERMINAL,
 #endif
+               APP_TILE_DICTIONARY,
 } app_tile_t;
 
 static const struct {
@@ -250,6 +251,7 @@ static const struct {
 #ifdef IFINK_INKBUDDY
     {APP_TILE_TERMINAL, "终端模式"},
 #endif
+    {APP_TILE_DICTIONARY, UI_MSG("词典")},
 };
 
 enum {
@@ -275,12 +277,13 @@ static EpdRect apps_cell(int slot) {
 static void apps_draw_icon(uint8_t *fb, app_tile_t app, int x, int y) {
     const EpdRect file_icon = {x - FILE_APP_ICON_SIZE / 2, y - FILE_APP_ICON_SIZE / 2,
                                FILE_APP_ICON_SIZE, FILE_APP_ICON_SIZE};
+    // 墨迹重心偏左，应用小图标向右作光学补偿。/ Shift left-heavy icon artwork right to optically center it.
     switch (app) {
     case APP_TILE_STORAGE:
-        ui_bitmap_draw(fb, file_icon, storage_app_icon);
+        ui_bitmap_draw(fb, (EpdRect){file_icon.x + 2, file_icon.y, file_icon.width, file_icon.height}, storage_app_icon);
         break;
     case APP_TILE_TRANSFER:
-        ui_bitmap_draw(fb, file_icon, transfer_app_icon);
+        ui_bitmap_draw(fb, (EpdRect){file_icon.x + 5, file_icon.y, file_icon.width, file_icon.height}, transfer_app_icon);
         break;
     case APP_TILE_CLOUD:
         ui_bitmap_draw(fb, (EpdRect){x - NUTSTORE_APP_ICON_WIDTH / 2, y - NUTSTORE_APP_ICON_HEIGHT / 2,
@@ -288,6 +291,9 @@ static void apps_draw_icon(uint8_t *fb, app_tile_t app, int x, int y) {
         break;
     case APP_TILE_BEADS:
         ui_bitmap_draw(fb, file_icon, beads_app_icon);
+        break;
+    case APP_TILE_DICTIONARY:
+        ui_bitmap_draw(fb, (EpdRect){file_icon.x + 5, file_icon.y, file_icon.width, file_icon.height}, dictionary_app_icon);
         break;
 #ifdef IFINK_INKBUDDY
     case APP_TILE_TERMINAL:
@@ -373,7 +379,7 @@ static esp_err_t migrate_book_state(const char *old_path, const char *new_path, 
 // 文档事务由专用服务维护；普通文件操作不能拆散正文、图片和索引。/ Generic file operations must not split document bodies, assets and indexes.
 // 标准根目录不可改名/移动/删除；其内部文件仍按各自规则管理。/ Protect fixed roots, retaining normal management of their contents.
 static bool fixed_media_root(const char *path) {
-    return path && root_note(path)!=NULL;
+    return path && strcasecmp(path,PICO_BANNER_LEGACY_PATH)!=0 && root_note(path)!=NULL;
 }
 static bool if_managed_path(const char *path) {
     if (strncasecmp(path, "/sdcard/", 8)) return false;
@@ -748,19 +754,6 @@ static void draw_batch_footer(uint8_t *fb,int pages){
     int px=ui_text_fit_px(UI_TEXT_BODY,UI_MSG("批量操作"),r.width-20,r.height-14);
     ui_text_fixed_vc_gray(fb,r.x+r.width/2,y,px,label,EPD_DRAW_ALIGN_CENTER,s_batch_count?UI_INK_BLACK:9,UI_INK_WHITE);
 }
-static void draw_file_checkbox(uint8_t *fb,int y,bool checked){
-    if(checked){
-        epd_fill_circle(625,y,16,UI_GRAY_BLACK,fb);
-        for(int d=-1;d<=1;++d){
-            epd_draw_line(618,y+d,623,y+5+d,UI_GRAY_WHITE,fb);
-            epd_draw_line(623,y+5+d,633,y-6+d,UI_GRAY_WHITE,fb);
-        }
-    }else{
-        epd_draw_circle(625,y,16,UI_GRAY_BLACK,fb);
-        epd_draw_circle(625,y,15,UI_GRAY_BLACK,fb);
-    }
-}
-
 static void fit_name(char *name, int px, int width) {
     px = ui_text_effective_px(px);
     while (*name && ui_text_fixed_width_px(px, name) > width) {
@@ -808,8 +801,7 @@ static void editor_start(void) {
 
 
 
-// 打开卡片时探测一次，不在render中读卡；屏幕宽高比允许5%误差。
-// Probe once when opening, never during render; accept a 5% screen-aspect tolerance.
+// 打开卡片时探测壁纸资格，绘制时复用结果。/ Check wallpaper eligibility on opening and reuse it when rendering.
 static void probe_wallpaper_action(void){
     s_wallpaper_eligible=false;
     if(s_selected.is_dir||!supported(1,s_selected.name)||s_selected.size<=0||s_selected.size>2*1024*1024)return;
@@ -1003,7 +995,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             char detail[32]; file_detail(detail, sizeof(detail), &s_files[index]);
             ui_text_fixed_vc(fb, 101, y+12+ui_text_line_height(UI_TEXT_BODY)+ui_text_line_height(UI_TEXT_CAPTION)/2, ui_text_effective_px(UI_TEXT_CAPTION), detail, EPD_DRAW_ALIGN_LEFT, false);
             if(tag)ui_text_fixed_vc(fb,588,y+file_row_height()/2,ui_text_effective_px(UI_TEXT_CAPTION),tag,EPD_DRAW_ALIGN_RIGHT,false);
-            if(batch_eligible(&s_files[index],kind))draw_file_checkbox(fb,y+file_row_height()/2,batch_index(s_files[index].path)>=0);
+            if (batch_eligible(&s_files[index],kind))
+                ui_draw_round_checkbox(fb,625,y+file_row_height()/2,
+                                       batch_index(s_files[index].path)>=0,UI_GRAY_BLACK);
             else if(picker_current(&s_files[index]))epd_fill_circle(612,y+file_row_height()/2,6,UI_GRAY_BLACK,fb);
             else ui_text_vc(fb, 640, y+file_row_height()/2, UI_TEXT_BODY, "›", EPD_DRAW_ALIGN_RIGHT, false);
             epd_fill_rect((EpdRect){36,y+file_row_height()-2,612,2},UI_GRAY_ITEM_LINE,fb);
@@ -1311,7 +1305,11 @@ static EpdRect picker_up_rect(void){
     return close;
 }
 static EpdRect picker_button_rect(void){return(EpdRect){142,UI_NAV_TOP-78,400,64};}
-static EpdRect picker_preview_rect(void){return(EpdRect){166,UI_PAGE_Y(194),352,626};}
+static EpdRect picker_preview_rect(void) {
+    const int width = 360;
+    return (EpdRect){(UI_LOCK_WIDTH - width) / 2, UI_PAGE_Y(194), width,
+                     width * UI_LOCK_HEIGHT / UI_LOCK_WIDTH};
+}
 static EpdRect file_pager_rect(int direction){EpdRect r=ui_nav_pager_rect(direction);if(s_picker)r.y-=90;return r;}
 static bool picker_current(const file_item_t *item){
     if(!s_picker||s_picker_rotation!=app_settings_wallpaper_rotating())return false;
@@ -1431,7 +1429,7 @@ static app_redraw_t apps_turn(int direction) {
 }
 
 static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
-    extern const app_desc_t app_transfer, app_cloud, app_pindou;
+    extern const app_desc_t app_transfer, app_cloud, app_pindou, app_dictionary;
     switch (app) {
     case APP_TILE_STORAGE:
         s_folder = 3;
@@ -1447,6 +1445,9 @@ static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
         break;
     case APP_TILE_BEADS:
         ctx->request_app = &app_pindou;
+        break;
+    case APP_TILE_DICTIONARY:
+        ctx->request_app = &app_dictionary;
         break;
 #ifdef IFINK_INKBUDDY
     case APP_TILE_TERMINAL:

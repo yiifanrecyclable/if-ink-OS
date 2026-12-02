@@ -4,9 +4,9 @@ from pathlib import Path
 import subprocess, tempfile, struct
 ROOT = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(dir=ROOT/'build', prefix='input-unit-') as tmp:
-    work=Path(tmp); dictionary=work/'phrases.ifdict'; binary=work/'test'
+    work=Path(tmp); dictionary=work/'pinyin.ifdict'; backup=work/'.pinyin.before'; binary=work/'test'
     command=['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-omit-frame-pointer',
-        f'-DUI_PINYIN_DICTIONARY_PATH="{dictionary}"', '-I'+str(ROOT/'tools/simulator/include'),
+        f'-DUI_INPUT_DICTIONARY_PATH="{dictionary}"', f'-DUI_INPUT_DICTIONARY_BACKUP="{backup}"', '-I'+str(ROOT/'tools/simulator/include'),
         '-I'+str(ROOT/'main'),'-I'+str(ROOT/'main/app'),'-I'+str(ROOT/'main/ui'),'-I'+str(ROOT/'main/font'),
         '-I'+str(ROOT/'components/read_pico_search/include'),str(ROOT/'main/ui/ui_i18n.c'),str(ROOT/'tools/text_input_host_test.c'),
         str(ROOT/'components/read_pico_search/read_pico_search.c'),'-o',str(binary)]
@@ -20,6 +20,13 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build', prefix='input-unit-') as tmp:
     subprocess.run([str(binary),'phrases'],check=True)
     dictionary.write_bytes(dictionary.read_bytes()[:-1])
     subprocess.run([str(binary)],check=True)
+    rows=[('@rea','reading'),('@rea','reader'),('wenjian','文件')]
+    notice = b'Version: 1.2.3\nCopyright fixture\n'
+    dictionary.write_bytes(b'IFPY002\0'+struct.pack('<II',len(rows),len(notice))+b''.join(
+        key.encode().ljust(33,b'\0')+word.encode().ljust(31,b'\0') for key,word in rows)+notice)
+    subprocess.run([str(binary),'bilingual'],check=True)
+    dictionary.rename(backup)
+    subprocess.run([str(binary),'bilingual'],check=True)
     print('No live TF files or credentials were accessed.')
 
 # 直接抽取生产锁屏/退出回调，与真实键盘组合；不接触设备存储。
@@ -37,8 +44,10 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='input-lock-') as tmp:
     work=Path(tmp);test=work/'lock.c';binary=work/'lock'
     test.write_text('#define main keyboard_tests\n#include "'+str(ROOT/'tools/text_input_host_test.c')+'"\n#undef main\n'+
         '#include "ui_standard_font.h"\n'
-        'void ui_standard_font_leave(standard_font_owner_t owner){assert(owner==STANDARD_FONT_SETTINGS);}\n'
-        'void ui_standard_font_interrupt(standard_font_owner_t owner){assert(owner==STANDARD_FONT_SETTINGS);}\n'
+        'static void ui_dictionary_catalog_leave(void) {}\n'
+        'static void ui_dictionary_catalog_interrupt(void) {}\n' 
+        'void ui_standard_font_leave(standard_font_owner_t owner){assert(owner==STANDARD_FONT_SETTINGS||owner==STANDARD_INPUT_SETTINGS);}\n'
+        'void ui_standard_font_interrupt(standard_font_owner_t owner){assert(owner==STANDARD_FONT_SETTINGS||owner==STANDARD_INPUT_SETTINGS);}\n'
         'static ui_text_input_t s_text_input; static char s_editor[257]; static bool s_quote_dragging; static int s_banner_height_drag;\n'
         'enum { SETTINGS_TEXT_EDIT=19 }; static int s_page=SETTINGS_TEXT_EDIT;\n'
         'static void quote_preview_clear(void) {}\nstatic void online_close(void) {}\nstatic void app_files_wallpaper_close(void) {}\n'

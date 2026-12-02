@@ -69,7 +69,8 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
       state.gets.push(url);
       const path = new URL('http://pico' + url).searchParams.get('path') || '';
       const items = path ? [{name: '封面.jpg', directory: false, size: 1200000}]
-        : [{name: 'books', directory: true, size: 0}, {name: 'readme.txt', directory: false, size: 12}];
+        : [{name: 'books', directory: true, size: 0}, {name: 'readme.txt', directory: false, size: 12},
+           {name: 'banner pic', directory: true, size: 0}];
       return {status: 200, json: async () => ({path, total: items.length, pages: 1, items})};
     }
     if (url === '/files' && options.method === 'POST') {
@@ -115,7 +116,10 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   assert.equal(t.state.appearancePosts.at(-1).body.date_y,140);
   assert.match(html,/背景图缩放/);assert.match(html,/日期上下位置/);assert.match(html,/文字上下位置/);
   assert.match(t.nodes.get('storage').textContent, /TF 卡已就绪/);
-  assert.equal(t.nodes.get('entries').children.length, 2);
+  assert.equal(t.nodes.get('entries').children.length, 3);
+  const legacy = t.nodes.get('entries').children[2];
+  assert.equal(legacy.children[0].children[1].textContent,'旧版横幅图片文件夹');
+  assert.equal(legacy.children[1].children.find(b=>b.textContent==='删除').disabled,false);
   for (const [button, path] of [['goBanner','pictures/banner pic'],['goWallpaper','pictures/wallpaper']]) {
     t.nodes.get(button).onclick();await flush();
     assert.equal(new URL('http://pico'+t.state.gets.at(-1)).searchParams.get('path'),path);
@@ -221,7 +225,7 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   await generic.send.onclick();
   assert.match(t.state.sent[1].url, /^\/file-upload\?path=.+&overwrite=1$/);
   t = await setup({mode: 'sta'});
-  assert.equal(t.nodes.get('entries').children.length, 2);
+  assert.equal(t.nodes.get('entries').children.length, 3);
   t.nodes.get('entries').children[1].children[1].children.find(b=>b.textContent==='复制').onclick();
   t.nodes.get('editorName').value = 'readme 副本.txt';
   await t.nodes.get('editorConfirm').onclick();

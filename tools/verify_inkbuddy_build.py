@@ -36,7 +36,7 @@ mapped = bool(re.search(r"(?:app_inkbuddy|inkbuddy_wire)\.c\.(?:o|obj)\b",
 markers = any(mark in image for mark in (b"inkbuddy", b"\x49\x4e\x4b\x31\0",
                                         "终端模式".encode(), b"/frame?v=1&dev="))
 feature = bool(compiled or flags or symbols_present or mapped or markers)
-local_version = bool(re.search(r"(?:-r[1-9]\d*t[1-9]\d*|-beta(?:\.[1-9]\d*t[1-9]\d*|[1-9]\d*t))$", version))
+local_version = bool(re.search(r"(?:-r[1-9]\d*t[1-9]\d*|-beta(?:\.[1-9]\d*t(?:[1-9]\d*)?|[1-9]\d*t))$", version))
 if args.expect == "public":
     assert not feature, "inkbuddy reached a public artifact"
     assert not local_version, "A local test version cannot be published"

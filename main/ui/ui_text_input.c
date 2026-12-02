@@ -5,6 +5,7 @@
 #include "ui_text_input.h"
 #include "ui_nav.h"
 #include "read_pico_search.h"
+#include "settings.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -21,10 +22,40 @@ static size_t previous_character(const char *s, size_t at) {
     do { --at; } while (at && ((unsigned char)s[at] & 0xc0) == 0x80);
     return at;
 }
+static char lower_ascii(char c) {
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+static bool english_letter(char c) {
+    c = lower_ascii(c);
+    return c >= 'a' && c <= 'z';
+}
+
+static size_t english_prefix(const ui_text_input_t *in, char prefix[UI_PINYIN_WORD_BYTES]) {
+    if (in->mode != UI_INPUT_ENGLISH || in->secret || !in->chinese_allowed) return 0;
+    const char *text = in->text;
+    size_t end = in->cursor, start = end;
+    if (english_letter(text[end]) || text[end] == '\'' || text[end] == '-') return 0;
+    while (start && english_letter(text[start-1])) --start;
+    size_t length = end-start;
+    if (length < 3 || length >= UI_PINYIN_WORD_BYTES ||
+        (start && (text[start-1]=='\'' || text[start-1]=='-'))) return 0;
+    for (size_t i=0; i<length; ++i) prefix[i] = lower_ascii(text[start+i]);
+    prefix[length] = 0;
+    return length;
+}
+
 static void refresh_candidates(ui_text_input_t *in) {
-    // 多取一字判断下一页，避免无限翻到空页。/ Fetch one extra candidate to bound paging.
-    in->candidate_count = in->pinyin[0] ? ui_pinyin_candidates(in->pinyin,
-        in->candidates, 6, in->candidate_page * 5) : 0;
+    // Fetch one extra candidate to bound paging.
+    in->candidate_count = 0;
+    if (in->mode == UI_INPUT_CHINESE && in->pinyin[0]) {
+        in->candidate_count = ui_pinyin_candidates(in->pinyin,in->candidates,6,in->candidate_page*5,
+                                                    app_settings_input_suggestions(false));
+    } else if (in->mode == UI_INPUT_ENGLISH && app_settings_input_suggestions(true)) {
+        char prefix[UI_PINYIN_WORD_BYTES];
+        if (english_prefix(in,prefix))
+            in->candidate_count = ui_english_candidates(prefix,in->candidates,6,in->candidate_page*5);
+    }
 }
 static size_t safe_cursor(const ui_text_input_t *in) {
     size_t used = strlen(in->text), at = in->cursor < used ? in->cursor : used;
@@ -79,8 +110,27 @@ invalid:
 }
 static bool commit_candidate(ui_text_input_t *in, size_t index) {
     if (index >= in->candidate_count || index >= 5) return false;
-    if (!ui_text_input_insert(in, in->candidates[index])) return false;
-    in->pinyin[0] = 0; in->candidate_page = 0; refresh_candidates(in); return true;
+    const char *word = in->candidates[index];
+    if (in->mode == UI_INPUT_ENGLISH) {
+        char prefix[UI_PINYIN_WORD_BYTES], suffix[UI_PINYIN_WORD_BYTES];
+        size_t length = english_prefix(in,prefix);
+        if (!length || strncmp(word,prefix,length) || !word[length]) return false;
+        const char *typed = in->text + in->cursor - length;
+        bool all_caps = true;
+        for (size_t i=0; i<length; ++i) all_caps &= typed[i] >= 'A' && typed[i] <= 'Z';
+        size_t i = 0;
+        for (;word[length+i];++i) {
+            char c = word[length+i];
+            suffix[i] = all_caps ? c - ('a' - 'A') : c;
+        }
+        suffix[i] = 0;
+        if (!ui_text_input_insert(in,suffix)) return false;
+    } else {
+        if (!ui_text_input_insert(in,word)) return false;
+        in->pinyin[0] = 0;
+    }
+    in->candidate_page = in->candidate_count = 0;
+    return true;
 }
 static const char *symbol(unsigned page, int index) {
     static const char *const rows[] = {
@@ -157,6 +207,14 @@ static void button(uint8_t *fb,const ui_text_input_t *in,int id,const char *labe
     ui_fill_round_rect(fb, r, 10, dark ? UI_GRAY_BLACK : UI_GRAY_WHITE);
     ui_draw_round_rect(fb, r, 10, 0x70);
     int px=ui_text_fit_px(UI_TEXT_BODY,label,r.width-8,r.height-12);
+    char abbreviated[UI_PINYIN_WORD_BYTES+3];
+    if (in->mode == UI_INPUT_ENGLISH && id >= CANDIDATE && id < CANDIDATE+5 &&
+        ui_text_fixed_width_px(px,label) > r.width-8) {
+        size_t end = strlen(label);
+        do { --end; snprintf(abbreviated,sizeof(abbreviated),"%.*s…",(int)end,label); }
+        while (end && ui_text_fixed_width_px(px,abbreviated) > r.width-8);
+        label = abbreviated;
+    }
     ui_text_fixed_vc(fb, r.x+r.width/2, r.y+r.height/2, px, label,
                       EPD_DRAW_ALIGN_CENTER, dark);
 }
@@ -228,7 +286,7 @@ void ui_text_input_draw(uint8_t *fb, const ui_text_input_t *in, const char *titl
     ui_text_fixed(fb,KEYBOARD_MARGIN,644,ui_text_effective_px(UI_TEXT_BODY),label,EPD_DRAW_ALIGN_LEFT,false);
     button(fb,in,PREVIOUS,"‹",false); button(fb,in,NEXT,"›",false);
     for (int i=0;i<5;++i) button(fb,in,CANDIDATE+i,
-        (size_t)i<in->candidate_count?in->candidates[i]:"",i==0&&in->candidate_count);
+        (size_t)i<in->candidate_count?in->candidates[i]:"",in->mode==UI_INPUT_CHINESE&&i==0&&in->candidate_count);
     for (int i=0;i<40;++i) {char key[8];key_label(in,i,key);button(fb,in,i,key,false);}
     button(fb,in,LANGUAGE,in->chinese_allowed?(in->letters_mode==UI_INPUT_CHINESE?UI_MSG("中 / EN"):UI_MSG("EN / 中")):"EN",false);
     button(fb,in,SYMBOLS,in->mode==UI_INPUT_SYMBOLS?"ABC":"123",false);
@@ -308,6 +366,10 @@ ui_input_result_t ui_text_input_gesture(ui_text_input_t *in, const ui_gesture_ev
             else ui_snprintf(in->notice,sizeof(in->notice),UI_MSG("拼音已达到长度上限"));
         } else if(in->pinyin[0])ui_snprintf(in->notice,sizeof(in->notice),UI_MSG("请先选择候选字，或输入原文"));
         else ui_text_input_insert(in,key);
+    }
+    if (id != PREVIOUS && id != NEXT && (id < CANDIDATE || id >= CANDIDATE+5) && !in->pinyin[0]) {
+        in->candidate_page=0;
+        refresh_candidates(in);
     }
     return UI_INPUT_CHANGED;
 }

@@ -28,6 +28,12 @@ void app_settings_init(void);
 void app_settings_begin_standard_font_setup(void);
 bool app_settings_standard_font_prompt_pending(void);
 void app_settings_dismiss_standard_font_prompt(void);
+bool app_settings_dictionary_prompt_pending(void);
+void app_settings_dismiss_dictionary_prompt(void);
+const char *app_settings_dictionary_default(bool chinese);
+esp_err_t app_settings_set_dictionary_default(bool chinese, const char *name);
+bool app_settings_input_suggestions(bool english);
+esp_err_t app_settings_set_input_suggestions(bool english, bool enabled);
 /// 只读设置证据：回读结果/字号/路径摘要/NVS统计，写本地诊断CSV，不记录明文路径或凭据。
 /// Read-only evidence: readback codes, size, path hashes and NVS stats; local CSV without plaintext paths/credentials.
 void app_settings_trace_storage(const char *stage);

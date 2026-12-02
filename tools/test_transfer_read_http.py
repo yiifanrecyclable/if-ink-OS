@@ -54,9 +54,10 @@ unit+='''
 static bool wallpaper(const char *p){(void)p;++wallpapers;return true;}
 static uint64_t free_space(void *c){(void)c;return 1000000;}
 int main(void){
- const char *fixed[]={"books","markdown","fonts","pictures","banner pic","pictures/banner pic","PICTURES/WALLPAPER","BOOKS"};
+ const char *fixed[]={"books","markdown","fonts","pictures","pictures/banner pic","PICTURES/WALLPAPER","BOOKS"};
  for(unsigned i=0;i<sizeof(fixed)/sizeof(fixed[0]);++i)assert(if_fixed_relative(fixed[i]));
  assert(!if_fixed_relative("books/sub"));assert(!if_fixed_relative("notes"));
+ assert(!if_fixed_relative("banner pic")&&!if_fixed_relative("BANNER PIC"));
  assert(!if_fixed_relative("pictures/banner pic/asset.png")&&!if_fixed_relative("pictures/wallpaper/asset.png"));
 
  char temp[]="/tmp/transfer-http-XXXXXX";assert(mkdtemp(temp));snprintf(root,sizeof(root),"%s",temp);

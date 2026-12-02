@@ -6,9 +6,10 @@ Unified wallpaper picking, subtree rotation, hit zones, decoding and restore on 
 from pathlib import Path
 import os,json,shutil,subprocess,tempfile,struct,zlib
 R=Path(__file__).resolve().parents[1]
-def png(w,h):
+def png(w,h,pixels=None):
  def chunk(t,b):return struct.pack('>I',len(b))+t+b+struct.pack('>I',zlib.crc32(t+b))
- return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,0,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes([170])*w)*h))+chunk(b'IEND',b'')
+ if pixels is None:pixels=[bytes([170])*w]*h
+ return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(b'\0'+row for row in pixels)))+chunk(b'IEND',b'')
 with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
  base=Path(tmp);card=base/'card';card.mkdir()
  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-Imain/ui',f'-DWALLPAPER_CARD_ROOT="{card}"','tools/wallpaper_rotation_host_test.c','main/ui/ui_wallpaper_rotation.c','-o',str(base/'policy')],cwd=R,check=True)
@@ -79,4 +80,33 @@ with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
  assert s['settings_page']==30 and s['wallpaper_path']==before
  shutil.rmtree(card/'pictures/Albums')
  assert frame('lock-wallpaper')['wallpaper_path']==before
+ # 宽、窄边界图各有两条裁切标记；预览和锁屏都必须裁掉标记。/ Both limit images carry edge markers that must disappear from preview and lock.
+ wide_row=bytes([0])*39+bytes([85])*141+bytes([170])*141+bytes([255])*39
+ narrow_rows=[bytes([0])*240]*22+[bytes([85])*240]*218+[bytes([170])*240]*218+[bytes([255])*240]*22
+ (card/'pictures/wallpaper').mkdir()
+ wall=card/'pictures/wallpaper'
+ test_images=(
+  ('wide',png(360,480,[wide_row]*480),361,[(168,490),(516,490)],[(8,608),(676,608)]),
+  ('narrow',png(240,480,narrow_rows),239,[(342,176),(342,804)],[(342,8),(342,1208)]),
+ )
+ def tones(points):
+  pixels=(base/'build/simulator/frame.bin').read_bytes()
+  return [(pixels[y*342+x//2]>>(4*(x%2)))&15 for x,y in points]
+ for name,data,outside_width,preview_points,lock_points in test_images:
+  image=wall/f'{name}.png';image.write_bytes(data)
+  outside=wall/'outside.png';outside.write_bytes(png(outside_width,480))
+  s=frame('settings-30')
+  invalid=item(s,'/sdcard/pictures/wallpaper/outside.png')
+  assert frame('settings-30',invalid)['wallpaper_picker'][3:5]==[1,0]
+  choose=item(s,f'/sdcard/pictures/wallpaper/{name}.png')
+  s=frame('settings-30',choose)
+  assert s['wallpaper_picker'][3:5]==[1,1]
+  assert tones(preview_points)==[5,10]
+  assert frame('settings-30',choose+';'+tap(342,1090))['wallpaper_path'].endswith(f'/{name}.png')
+  assert frame('lock-wallpaper')['wallpaper_last'].endswith(f'/{name}.png')
+  assert tones(lock_points)==[5,10]
+  assert frame('settings-29',tap(342,1090))['wallpaper_rotating']
+  assert frame('lock-wallpaper')['wallpaper_last'].endswith(f'/{name}.png')
+  assert image.read_bytes()==data
+  image.unlink();outside.unlink()
 print('PASS unified fixed/rotation browser, precise header hit zones, thumbnails, preview/save, root rejection, child images, no repeats, backup and safe fallback')

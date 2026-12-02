@@ -178,7 +178,7 @@ static bool sd_relative_valid(const char *relative, bool allow_root) {
 // 固定目录本身不可变，子文件仍按原规则管理。/ Fixed roots are immutable; child files retain their existing policies.
 static bool if_fixed_relative(const char *relative){
     static const char *const roots[]={"books","markdown","fonts",PICO_PICTURES_REL,
-        PICO_BANNER_REL,PICO_WALLPAPER_REL,PICO_BANNER_LEGACY_REL};
+        PICO_BANNER_REL,PICO_WALLPAPER_REL};
     for(size_t i=0;i<sizeof(roots)/sizeof(roots[0]);++i)if(!strcasecmp(relative,roots[i]))return true;
     return false;
 }

@@ -68,6 +68,28 @@ static void simulator_reader_raw(app_ctx_t *ctx,char type,unsigned x,unsigned y)
 extern int simulator_route,simulator_book_view,simulator_reader_panel,simulator_reader_page,simulator_reader_px;
 extern bool simulator_reader_fullscreen,simulator_toc_jump;
 unsigned simulator_reader_progress(void){return percent(s_page);}
+bool simulator_dictionary_open(void) { return s_dictionary.open; }
+int simulator_dictionary_geometry(unsigned item) {
+    if (!s_dictionary.open) return 0;
+    EpdRect card = s_dictionary.card, start = reader_dictionary_adjust_rect(card,0,-1),
+            end = reader_dictionary_adjust_rect(card,1,1);
+    EpdRect selected = reader_dictionary_bounds(&s_dictionary.selection);
+    const int values[] = {card.x,card.y,card.width,card.height,start.x+start.width/2,start.y+start.height/2,
+                          end.x+end.width/2,end.y+end.height/2,selected.x,selected.y,selected.width,selected.height,(int)s_dictionary.page,
+                          (int)s_dictionary.pages};
+    return item < sizeof(values)/sizeof(values[0]) ? values[item] : 0;
+}
+int simulator_dictionary_result(void) { return s_dictionary.result; }
+const char *simulator_dictionary_name(void) { return s_dictionary.name; }
+const char *simulator_dictionary_label(void) {
+    static char label[DICTIONARY_NAME_MAX];
+    reader_dictionary_label(s_dictionary.name,label);
+    return label;
+}
+const char *simulator_dictionary_target(void) { return s_dictionary.switch_to; }
+const char *simulator_dictionary_word(void) { return s_dictionary.word; }
+const char *simulator_dictionary_definition(void) { return s_dictionary.definition; }
+const char *simulator_dictionary_pronunciation(void) { return s_dictionary.pronunciation; }
 size_t simulator_reader_toc_rows(void){return book_toc_entry_count();}
 const char *simulator_reader_progress_status(void){
     static char status[176];
@@ -119,6 +141,7 @@ bool simulator_shelf_indexed(void){return s_shelf_paged;}
 const char *simulator_book_path(void){return s_requested_open[0]?s_requested_open:s_path;}
 unsigned simulator_reader_bookmark_count(void){return bookmark_count();}
 unsigned simulator_reader_binding(unsigned slot){return reader_input_action(slot);}
+bool simulator_reader_hold_lookup(void){return reader_input_hold_dictionary();}
 int simulator_reader_margin(void){return body_rect().x;}
 size_t simulator_reader_offset(void){return reader_page_offset(s_page);}
 size_t simulator_reader_chapter(void){return s_chapter;}

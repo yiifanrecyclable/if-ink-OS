@@ -72,4 +72,9 @@ with tempfile.TemporaryDirectory(prefix='files-wallpaper-',dir=R/'build') as tmp
     (ns/'language').write_bytes(b'\1')
     state=frame(parent,opened+';'+apply);assert state['wallpaper_path']==chosen and state['files_message']=='Sleep wallpaper applied'
     assert all(hashlib.sha256(f.read_bytes()).hexdigest()==h for f,h in original.items())
+    ratio_dir=card/'pictures/ratio';ratio_dir.mkdir()
+    for width in (239,240,360,361):
+        (ratio_dir/f'{width}.png').write_bytes(png(width,480,102))
+        parent,opened=select(f'/sdcard/pictures/ratio/{width}.png')
+        assert bool(frame(parent,opened)['files_card_geometry'][2])==(width in (240,360))
 print('PASS: image file sheet applies persisted wallpaper in list/grid/subfolders, displays it on lock, replaces rotation, handles dismissal/ratio eligibility/NVS failure and English; source files unchanged.')

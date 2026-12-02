@@ -25,6 +25,6 @@ void ui_wallpaper_draw_lock_fallback(uint8_t *framebuffer);
 /// 验证目录至少有一张可解码图片；不会保存或推进轮播。/ Validate at least one decodable image without persisting or advancing rotation.
 bool ui_wallpaper_check_directory(uint8_t *framebuffer, const char *directory);
 
-/// JPG/PNG真实解码及684:1216±5%比例验证，不修改画面。/ Validate decoding and 684:1216 aspect within 5%, without painting.
+/// 验证 JPG/PNG 解码与壁纸宽高比，不修改画面。/ Validate JPG/PNG decoding and wallpaper aspect without painting.
 bool ui_wallpaper_eligible(const char *path);
 wallpaper_rotation_status_t ui_wallpaper_check_subtree(const char *directory);

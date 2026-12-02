@@ -24,8 +24,15 @@ typedef struct {
     uint8_t version, actions[READER_STORED_SHORTCUT_COUNT], hide_help;
 } reader_input_preferences_t;
 const char *reader_shortcut_name(unsigned slot);
+const char *reader_shortcut_value(unsigned slot);
 const char *reader_action_name(unsigned action);
 reader_action_t reader_input_action(unsigned slot);
+/// 界面把查词放到最后，存储和手势编号保持固定。/ The list puts lookup last while persisted and gesture IDs stay fixed.
+static inline reader_shortcut_t reader_shortcut_list_slot(unsigned row) {
+    return row < READER_HOLD ? row : row == READER_SHORTCUT_COUNT - 1 ? READER_HOLD : row + 1;
+}
+bool reader_input_hold_dictionary(void);
+esp_err_t reader_input_set_hold_dictionary(bool enabled);
 /// 旧预留槽保存基础区域，维持备份结构长度；v1默认三列。/ Version 2 uses a retired slot without changing backup length; v1 defaults to columns.
 reader_tap_layout_t reader_input_tap_layout(void);
 esp_err_t reader_input_set_tap_layout(reader_tap_layout_t layout);

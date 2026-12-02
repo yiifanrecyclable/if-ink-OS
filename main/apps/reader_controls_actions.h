@@ -118,7 +118,15 @@ static app_redraw_t reader_panel_item(app_ctx_t *ctx,int i,uint16_t x,uint16_t y
         return APP_REDRAW_NONE;
     }else if(s_reader_panel==READER_PANEL_SHORTCUTS){
         if(i>=READER_SHORTCUT_COUNT)return APP_REDRAW_NONE;
-        s_shortcut_slot=i;return reader_show_panel(READER_PANEL_BINDING);
+        reader_shortcut_t slot = reader_shortcut_list_slot(i);
+        if (slot == READER_HOLD) {
+            if (reader_input_set_hold_dictionary(!reader_input_hold_dictionary()) != ESP_OK) {
+                copy_text(s_reader_notice,sizeof(s_reader_notice),UI_MSG("快捷操作保存失败，请重试"));
+                s_reader_notice_until=esp_timer_get_time()/1000+2500;
+            }
+            return APP_REDRAW_PAGE;
+        }
+        s_shortcut_slot=slot;return reader_show_panel(READER_PANEL_BINDING);
     }else if(s_reader_panel==READER_PANEL_BINDING){
         if(i>=READER_ACTION_COUNT)return APP_REDRAW_NONE;
         int owner=reader_binding_owner(i);
@@ -278,6 +286,7 @@ static app_redraw_t reader_style_gesture(app_ctx_t *ctx,const ui_gesture_event_t
 static app_redraw_t reader_controls_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev){
     if(ctx->touch&&ctx->touch->count>1){s_pressed_control=-1;if(s_progress_drag){s_progress_drag=false;return APP_REDRAW_PAGE;}if(s_reader_slider>=0){s_reader_slider=-1;return APP_REDRAW_PAGE;}return APP_REDRAW_NONE;}
     if(s_note_card)return reader_note_card_gesture(ev);
+    if(s_dictionary.open)return reader_dictionary_gesture(ctx,ev);
     if(!s_toolbar&&(s_reader_multi.active||(s_reader_multi.blocked&&ctx->touch)))return APP_REDRAW_NONE;
     if(s_toolbar){
         if(s_reader_panel==READER_PANEL_TOOLS && reader_progress_event(ev))
@@ -320,7 +329,9 @@ static app_redraw_t reader_controls_gesture(app_ctx_t *ctx,const ui_gesture_even
                 return zone == 1 ? reader_show_panel(READER_PANEL_TOOLS) : turn_page(ctx, zone == 0 ? -1 : 1);
         return APP_REDRAW_NONE;
     }
-    int slot=type==UI_GESTURE_LONG_PRESS?READER_HOLD:type==UI_GESTURE_SWIPE_L?READER_SWIPE_LEFT:type==UI_GESTURE_SWIPE_R?READER_SWIPE_RIGHT:type==UI_GESTURE_SWIPE_U?READER_SWIPE_UP:type==UI_GESTURE_SWIPE_D?READER_SWIPE_DOWN:-1;
+    if (type == UI_GESTURE_LONG_PRESS)
+        return reader_input_hold_dictionary() ? reader_dictionary_open(x, y) : APP_REDRAW_NONE;
+    int slot=type==UI_GESTURE_SWIPE_L?READER_SWIPE_LEFT:type==UI_GESTURE_SWIPE_R?READER_SWIPE_RIGHT:type==UI_GESTURE_SWIPE_U?READER_SWIPE_UP:type==UI_GESTURE_SWIPE_D?READER_SWIPE_DOWN:-1;
     if(slot>=0&&ui_rect_hit(area,x,y))return reader_execute_shortcut(ctx,slot);
     return APP_REDRAW_NONE;
 }

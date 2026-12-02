@@ -34,7 +34,7 @@ static bool version_parts(const char *s, version_t *v) {
         if(i<2&&*s++!='.')return false;
     }
     if(!*s)return true;
-    // Public beta.N and legacy names remain readable. New local builds use betaNt.
+    // 兼容公开 beta.N、本地 beta.Nt 及历史命名。/ Accept public beta.N, local beta.Nt and legacy names.
     if(!strncmp(s,"-beta",5)){
         s+=5;v->test=v->beta=true;
         if(!*s)return true;
@@ -42,7 +42,7 @@ static bool version_parts(const char *s, version_t *v) {
             ++s;if(!version_number(&s,&v->number)||!v->number)return false;
             if(*s=='t'){
                 ++s;
-                if(!version_number(&s,&v->trial)||!v->trial)return false;
+                if(*s&&(!version_number(&s,&v->trial)||!v->trial))return false;
                 v->local_trial=true;
             }
             return !*s;

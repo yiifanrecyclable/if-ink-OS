@@ -74,6 +74,17 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px);
 void book_layout_set_links(const html_link_t *links, size_t count);
 /// 返回借用的目标；同距离的重叠命中标为歧义。/ Return a borrowed target and flag equidistant overlaps.
 const html_link_t *book_layout_link_at(size_t page, EpdRect rect, int px, int x, int y, bool *ambiguous);
+/// 查找横排正文中命中的中英文字原文偏移。/ Find the source offset of a tapped Chinese or English glyph in horizontal text.
+bool book_layout_word_at(size_t page, EpdRect rect, int px, int x, int y, size_t *offset);
+
+#define BOOK_SELECTION_ROWS 24
+typedef struct {
+    EpdRect rows[BOOK_SELECTION_ROWS];
+    unsigned count;
+} book_selection_t;
+/// 返回原文字节范围在当前横排页内的实际位置。/ Return the visible horizontal rectangles for a source range.
+void book_layout_selection(size_t page, EpdRect rect, int px, size_t start, size_t end,
+                           book_selection_t *selection);
 /// 查找字节偏移所属页，越界偏移夹到末页。/ Find page containing a byte offset; excessive offsets clamp to the last page.
 size_t book_layout_page_for_offset(size_t off);
 /// 返回页首原文字节偏移；越界页返回文本长度。/ Return source byte offset at page start; invalid pages return text length.

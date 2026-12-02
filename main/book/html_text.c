@@ -19,6 +19,7 @@
 #define HTML_IMAGE_MAX 256u
 #define HTML_IMAGE_PATH_MAX 511u
 #define CSS_RULE_MAX 64u
+#define CSS_ANCESTOR_MAX 24u
 #define NOTE_IMAGE_MAX_SIDE 48u
 
 enum {
@@ -33,9 +34,16 @@ typedef struct {
 } css_style_t;
 
 typedef struct {
-    char selector[32];
+    char selector[32], ancestor[32];
     css_style_t style;
+    bool direct;
 } css_rule_t;
+
+typedef struct {
+    const char *classes;
+    size_t class_len;
+    char tag[16];
+} css_element_t;
 
 typedef struct {
     char tag[16];
@@ -65,6 +73,9 @@ typedef struct {
     css_style_t current_style, block_style;
     css_rule_t rules[CSS_RULE_MAX];
     size_t rule_count;
+    css_element_t ancestors[CSS_ANCESTOR_MAX];
+    size_t ancestor_count;
+    bool track_ancestors;
 } writer_t;
 
 static unsigned char lower(unsigned char c) {
@@ -152,19 +163,82 @@ static void css_declarations(const char* at, const char* end, css_style_t* style
     }
 }
 
-static void css_add_rule(writer_t* w, const char* selector, size_t len, const css_style_t* style) {
-    while (len && ascii_space((unsigned char)*selector)) { ++selector; --len; }
-    while (len && ascii_space((unsigned char)selector[len - 1])) --len;
-    const char* last = selector;
-    for (size_t i = 0; i < len; ++i) if (ascii_space((unsigned char)selector[i]) || selector[i] == '>') last = selector + i + 1;
-    len -= (size_t)(last - selector); selector = last;
-    const char* pseudo = memchr(selector, ':', len);
-    if (pseudo) len = (size_t)(pseudo - selector);
-    if (!len || len >= sizeof(w->rules[0].selector) || w->rule_count == CSS_RULE_MAX || !style->mask) return;
-    css_rule_t* rule = &w->rules[w->rule_count++];
-    for (size_t i = 0; i < len; ++i) rule->selector[i] = (char)lower((unsigned char)selector[i]);
-    rule->selector[len] = 0;
-    rule->style = *style;
+// 只接收标签、单类名或标签加单类名。/ Accept only a tag, one class, or a tag with one class.
+static bool css_simple_selector(const char *at, const char *end, char out[32]) {
+    size_t len = (size_t)(end - at);
+    if (!len || len >= 32) return false;
+    bool class_seen = false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)at[i];
+        if (c == '.') {
+            if (class_seen || i + 1 == len) return false;
+            class_seen = true;
+        } else if (!name_char(c) || c == ':') return false;
+        out[i] = (char)lower(c);
+    }
+    out[len] = 0;
+    return true;
+}
+
+static void css_add_rule(writer_t *w, const char *at, const char *end, const css_style_t *style) {
+    while (at < end && ascii_space((unsigned char)*at)) ++at;
+    while (end > at && ascii_space((unsigned char)end[-1])) --end;
+    if (w->rule_count == CSS_RULE_MAX || !style->mask) return;
+    const char *split = at;
+    while (split < end && !ascii_space((unsigned char)*split) && *split != '>') ++split;
+    css_rule_t rule = {.style = *style};
+    if (split != end) {
+        if (!css_simple_selector(at, split, rule.ancestor)) return;
+        at = split;
+        while (at < end && ascii_space((unsigned char)*at)) ++at;
+        if (at < end && *at == '>') {
+            rule.direct = true;
+            ++at;
+            while (at < end && ascii_space((unsigned char)*at)) ++at;
+        }
+    }
+    if (!css_simple_selector(at, end, rule.selector)) return;
+    w->track_ancestors |= rule.ancestor[0] != 0;
+    w->rules[w->rule_count++] = rule;
+}
+
+// 函数和属性中的逗号不分隔选择器。/ Commas inside functions or attributes do not split selectors.
+static const char *css_selector_end(const char *at, const char *end) {
+    size_t nested = 0;
+    char quote = 0;
+    for (; at < end; ++at) {
+        char c = *at;
+        if (c == '\\' && end - at > 1) { ++at; continue; }
+        if (quote) { if (c == quote) quote = 0; }
+        else if (c == '\'' || c == '"') quote = c;
+        else if (c == '/' && end - at >= 2 && at[1] == '*') {
+            const char *close = bounded_case_find(at + 2, end, "*/");
+            if (!close) return end;
+            at = close + 1;
+        }
+        else if (c == '(' || c == '[') ++nested;
+        else if ((c == ')' || c == ']') && nested) --nested;
+        else if (c == ',' && !nested) break;
+    }
+    return at;
+}
+
+static const char *css_rule_end(const char *open, const char *end) {
+    size_t depth = 1;
+    char quote = 0;
+    for (const char *at = open + 1; at < end; ++at) {
+        char c = *at;
+        if (c == '\\' && end - at > 1) { ++at; continue; }
+        if (quote) { if (c == quote) quote = 0; }
+        else if (c == '\'' || c == '"') quote = c;
+        else if (c == '/' && end - at >= 2 && at[1] == '*') {
+            const char *close = bounded_case_find(at + 2, end, "*/");
+            if (!close) return end;
+            at = close + 1;
+        } else if (c == '{') ++depth;
+        else if (c == '}' && --depth == 0) return at;
+    }
+    return end;
 }
 
 static void css_parse_rules(writer_t* w, const char* at, const char* end) {
@@ -183,16 +257,16 @@ static void css_parse_rules(writer_t* w, const char* at, const char* end) {
         const char* open = at;
         while (open < end && *open != '{') ++open;
         if (open == end) break;
-        const char* shut = memchr(open + 1, '}', (size_t)(end - open - 1));
-        if (!shut) break;
+        const char* shut = css_rule_end(open, end);
+        if (shut == end) break;
+        if (*at == '@') { at = shut + 1; continue; }
         css_style_t style = {0};
         css_declarations(open + 1, shut, &style);
         const char* selector = at;
         while (selector < open) {
-            const char* comma = memchr(selector, ',', (size_t)(open - selector));
-            const char* selector_end = comma ? comma : open;
-            css_add_rule(w, selector, (size_t)(selector_end - selector), &style);
-            selector = comma ? comma + 1 : open;
+            const char* next = css_selector_end(selector, open);
+            css_add_rule(w, selector, next, &style);
+            selector = next == open ? open : next + 1;
         }
         at = shut + 1;
     }
@@ -252,6 +326,53 @@ static bool tag_anchor(const char *at, const char *end, const char **value, size
            attr_value(at, end, "name", value, len);
 }
 
+static bool css_element_matches(const char *selector, const char *tag, const char *classes, size_t class_len) {
+    const char *dot = strchr(selector, '.');
+    if (!dot) return !strcmp(selector, tag);
+    size_t tag_len = (size_t)(dot - selector);
+    return (!tag_len || (strlen(tag) == tag_len && !memcmp(selector, tag, tag_len))) &&
+        classes && class_has(classes, class_len, dot + 1);
+}
+
+static bool css_scope_matches(const writer_t *w, const css_rule_t *rule) {
+    if (!rule->ancestor[0]) return true;
+    if (!w->track_ancestors) return false;
+    for (size_t i = w->ancestor_count; i > 0; --i) {
+        const css_element_t *parent = &w->ancestors[i - 1];
+        if (css_element_matches(rule->ancestor, parent->tag, parent->classes, parent->class_len)) return true;
+        if (rule->direct) break;
+    }
+    return false;
+}
+
+static void css_track_element(writer_t *w, const char *tag, const char *attrs, const char *attrs_end,
+                              bool closing, bool self_closing) {
+    if (!w->track_ancestors || (!closing && self_closing)) return;
+    if (!*tag) { w->track_ancestors = false; return; }
+    if (closing) {
+        for (size_t i = w->ancestor_count; i > 0; --i) {
+            if (strcmp(tag, w->ancestors[i - 1].tag)) continue;
+            w->ancestor_count = i - 1;
+            break;
+        }
+        return;
+    }
+    static const char *const void_tags[] = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+    };
+    for (size_t i = 0; i < sizeof(void_tags) / sizeof(void_tags[0]); ++i)
+        if (!strcmp(tag, void_tags[i])) return;
+    if (w->ancestor_count == CSS_ANCESTOR_MAX) {
+        // 祖先栈耗尽后安全忽略范围规则。/ Ignore scoped rules once ancestry can no longer be tracked reliably.
+        w->track_ancestors = false;
+        return;
+    }
+    css_element_t *element = &w->ancestors[w->ancestor_count++];
+    *element = (css_element_t){0};
+    memcpy(element->tag, tag, strlen(tag) + 1);
+    (void)attr_value(attrs, attrs_end, "class", &element->classes, &element->class_len);
+}
+
 static css_style_t style_for(writer_t* w, const char* tag, const char* attrs, const char* attrs_end) {
     css_style_t out = {0};
     const char *classes = NULL, *inline_css = NULL;
@@ -259,15 +380,10 @@ static css_style_t style_for(writer_t* w, const char* tag, const char* attrs, co
     (void)attr_value(attrs, attrs_end, "class", &classes, &class_len);
     (void)attr_value(attrs, attrs_end, "style", &inline_css, &inline_len);
     for (size_t i = 0; i < w->rule_count; ++i) {
-        const char* selector = w->rules[i].selector;
-        const char* dot = strchr(selector, '.');
-        bool matches = !strcmp(selector, "body") || (!dot && !strcmp(selector, tag));
-        if (dot) {
-            size_t tag_len = (size_t)(dot - selector);
-            matches = (!tag_len || (strlen(tag) == tag_len && !strncasecmp(selector, tag, tag_len))) &&
-                      classes && class_has(classes, class_len, dot + 1);
-        } else if (selector[0] == '.' && classes) matches = class_has(classes, class_len, selector + 1);
-        if (matches) css_apply(&out, &w->rules[i].style);
+        const css_rule_t *rule = &w->rules[i];
+        bool matches = (!rule->ancestor[0] && !strcmp(rule->selector, "body")) ||
+            css_element_matches(rule->selector, tag, classes, class_len);
+        if (matches && css_scope_matches(w, rule)) css_apply(&out, &rule->style);
     }
     if (inline_css) {
         css_style_t inline_style = {0};
@@ -956,6 +1072,7 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                         }
                     }
                     if (err != ESP_OK) goto fail;
+                    if (object) css_track_element(w, name, html + at, html + end, false, self_closing);
                     continue;
                 }
                 if (!closing && !self_closing && (name_equal(name, "head") || name_equal(name, "style") || name_equal(name, "script"))) {
@@ -985,6 +1102,8 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                 }
                 if (!skip[0] && anchor_offset && anchor && *anchor)
                     record_note_region(w, name, html + at, html + end, closing, self_closing, matched, next_text);
+                if (!skip[0] && !declaration)
+                    css_track_element(w, name, html + at, html + end, closing, self_closing);
                 continue;
             }
         }

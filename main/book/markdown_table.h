@@ -5,6 +5,7 @@
 #pragma once
 #include "book_layout.h"
 typedef bool (*markdown_table_page_fn)(void *ctx, size_t offset);
+typedef void (*markdown_table_glyph_fn)(void *ctx, size_t offset, EpdRect bounds);
 /// 借用当前章节；普通图书不调用。/ Borrow the current chapter; never used for ordinary books.
 void markdown_table_configure(const char *text, const markdown_cell_t *cells,
     const text_style_t *styles, size_t style_count, EpdRect rect, int px, unsigned line_percent, int tracking, bool hyphenate);
@@ -14,4 +15,5 @@ void markdown_table_free(void);
 bool markdown_table_build(const blk_t *rows, size_t count, size_t after, size_t page,
     int64_t *used, markdown_table_page_fn next_page, void *ctx);
 /// 绘制该偏移对应的表格片段并跳到片段末尾；false 表示没有匹配。/ Draw the matching table fragment and advance; false means no match.
-bool markdown_table_draw(uint8_t *fb, size_t page, size_t offset, EpdRect rect, size_t *next, int64_t *used);
+bool markdown_table_draw(uint8_t *fb, size_t page, size_t offset, EpdRect rect, size_t *next, int64_t *used,
+                         markdown_table_glyph_fn glyph, void *glyph_ctx);

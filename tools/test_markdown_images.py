@@ -27,6 +27,9 @@ with tempfile.TemporaryDirectory(prefix='md-images-', dir=ROOT/'build') as direc
             cwd=work, env=env, capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr[-1000:]
         return json.loads(result.stdout), (store/'frame.bin').read_bytes()
+    # Compare the document and controls independently of the live status clock.
+    def same_reading_frame(first, second):
+        return first[56*342:] == second[56*342:]
     tap = lambda x,y: f't,{x},{y},{x},{y}'
     plain, original = frame('纯文本', page=1)
     assert plain['reader_offset'] > 0 and not plain['document_image_ready'] and not plain['document_zoom']
@@ -48,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='md-images-', dir=ROOT/'build') as direc
         assert not clicked['document_zoom'] and clicked['reader_panel']==1 and clicked['reader_page']==state['reader_page']
         returned, returned_frame = frame(name, 'k,1,0,0,0', panel=1)
         assert not returned['document_zoom'] and returned['document_image_ready']
-        assert returned_frame == preview
+        assert same_reading_frame(returned_frame, preview)
         assert frame(name)[0]['document_image_ready']
         if state['pages']>1:assert frame(name, 'k,2,0,0,0')[0]['reader_page'] == 1
         else:assert name=='普通图' and state['pages']==1
@@ -63,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='md-images-', dir=ROOT/'build') as direc
         press=tap(x+w//2,y+h//2);state,_=frame('混排',press)
         assert not state['document_zoom'] and state['reader_panel']==1
         state,returned=frame('混排','k,1,0,0,0',panel=1)
-        assert not state['document_zoom'] and returned==mixed_frame
+        assert not state['document_zoom'] and same_reading_frame(returned, mixed_frame)
     # 宽图区域仍遵循左中右点击与实体键翻页。/ Wide images retain fixed tap zones and physical page turns.
     (card/'markdown/attachments/宽图.png').write_bytes(png(684,200))
     (card/'markdown/操作测试.md').write_text('![宽图](attachments/宽图.png)\n\n'+('后续正文。\n\n'*150))
@@ -74,10 +77,10 @@ with tempfile.TemporaryDirectory(prefix='md-images-', dir=ROOT/'build') as direc
     assert back['reader_page']==0
     middle,_=frame('操作测试',tap(x+w//2,y+h//2));assert middle['reader_panel']==1
     assert frame('混排',tap(342,1000))[0]['reader_panel']==1
-    assert frame('混排')[1]==mixed_frame
+    assert same_reading_frame(frame('混排')[1], mixed_frame)
     # 图文操作后仍可读取相同的纯文字页及其书签/进度状态。
     # Text remains identical after image operations, with unchanged bookmark/position semantics.
     after, unchanged = frame('纯文本', page=1)
     assert after['reader_offset'] == plain['reader_offset'] and not after['document_image_ready']
-    assert unchanged == original
+    assert same_reading_frame(unchanged, original)
 print('PASS: text-only turns/panel/bookmarks are unchanged; ordinary/tall image previews, fixed tap zones, physical turns, panel return and repeated cache opens work under FAT semantics.')

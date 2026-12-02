@@ -40,6 +40,7 @@
 #include "app_font_context.h"
 #include "standard_font_install.h"
 #include "ui_standard_font.h"
+#include "ui_dictionary_catalog.h"
 #include "ui_gesture.h"
 #include "ui_kit.h"
 #include "ui_text_input.h"
@@ -82,7 +83,11 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
                SETTINGS_WALLPAPER, SETTINGS_WALLPAPER_PREVIEW,
                SETTINGS_CONFIG, SETTINGS_UPGRADE, SETTINGS_BOOT,
                SETTINGS_POWER_SLEEP, SETTINGS_RETIRED_15, SETTINGS_RETIRED_16,
-               SETTINGS_RETIRED_17, SETTINGS_RETIRED_18, SETTINGS_TEXT_EDIT, SETTINGS_CLOUD, SETTINGS_HOME_QUOTE, SETTINGS_QUOTE_FONT, SETTINGS_BATTERY = 24, SETTINGS_STATUS_DATE_FORMAT, SETTINGS_IDLE_SLEEP, SETTINGS_FIRMWARE_INFO, SETTINGS_ONLINE_UPDATE, SETTINGS_WALLPAPER_FOLDER, SETTINGS_WALLPAPER_FIXED, SETTINGS_BANNER_IMAGE, SETTINGS_BANNER_BROWSER } settings_page_t;
+               SETTINGS_RETIRED_17, SETTINGS_RETIRED_18, SETTINGS_TEXT_EDIT, SETTINGS_CLOUD,
+               SETTINGS_HOME_QUOTE, SETTINGS_QUOTE_FONT, SETTINGS_BATTERY = 24,
+               SETTINGS_STATUS_DATE_FORMAT, SETTINGS_IDLE_SLEEP, SETTINGS_FIRMWARE_INFO,
+               SETTINGS_ONLINE_UPDATE, SETTINGS_WALLPAPER_FOLDER, SETTINGS_WALLPAPER_FIXED,
+               SETTINGS_BANNER_IMAGE, SETTINGS_BANNER_BROWSER, SETTINGS_DICTIONARY = 34, SETTINGS_INPUT } settings_page_t;
 static settings_page_t s_page;
 static int s_font_page, s_cloud_scroll;
 static bool s_standard_font_entry;
@@ -491,7 +496,7 @@ static void back_header(uint8_t *fb, const char *title) {
 typedef enum {
     SETTING_TEXT, SETTING_LANGUAGE, SETTING_SIGNATURE, SETTING_WALLPAPER,
     SETTING_BANNER, SETTING_WIFI, SETTING_CLOUD, SETTING_TIME, SETTING_HOME_REFRESH,
-    SETTING_SLEEP, SETTING_BATTERY, SETTING_FIRMWARE, SETTING_BACKUP, SETTING_BOOT,
+    SETTING_SLEEP, SETTING_BATTERY, SETTING_FIRMWARE, SETTING_BACKUP, SETTING_BOOT, SETTING_DICTIONARY, SETTING_INPUT,
 } setting_id_t;
 
 typedef struct {
@@ -512,6 +517,8 @@ static const setting_item_t personal_settings[] = {
 
 static const setting_item_t device_settings[] = {
     {SETTING_TIME, UI_ICON_CLOCK, UI_MSG("日期与时间"), UI_MSG("设置  ›")},
+    {SETTING_INPUT, UI_ICON_KEYBOARD, UI_MSG("输入法"), UI_MSG("设置  ›")},
+    {SETTING_DICTIONARY, UI_ICON_BOOK_A, UI_MSG("离线词典"), UI_MSG("设置  ›")},
     {SETTING_HOME_REFRESH, UI_ICON_REFRESH_CW, UI_MSG("首页强刷"), NULL},
     {SETTING_SLEEP, UI_ICON_POWER, UI_MSG("关机与休眠"), NULL},
     {SETTING_BATTERY, UI_ICON_BATTERY_MEDIUM, UI_MSG("电池管理"), UI_MSG("查看  ›")},
@@ -967,6 +974,8 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
     if (s_page == SETTINGS_MAIN) { settings_main_draw(fb); return; }
+    if (s_page == SETTINGS_DICTIONARY) { ui_dictionary_catalog_draw(fb); return; }
+    if (s_page == SETTINGS_INPUT) { ui_standard_font_draw(fb); return; }
     if(s_page==SETTINGS_BATTERY){draw_battery(fb);return;}
     if(s_page==SETTINGS_FIRMWARE_INFO){firmware_info_draw(fb);return;}
     if(s_page==SETTINGS_ONLINE_UPDATE){online_draw(fb);return;}
@@ -1243,9 +1252,31 @@ static void on_enter(app_ctx_t *ctx) {
     s_banner_from_home=s_home_quote_requested;
     if(s_home_quote_requested){s_home_quote_requested=false;if(s_banner_draft_ready){s_page=SETTINGS_HOME_QUOTE;quote_preview_prepare(s_quote_px,false);}}
     if (ui_standard_font_visible(STANDARD_FONT_SETTINGS)) system_font_picker_open();
+    if (ui_dictionary_catalog_visible()) {
+        s_page = SETTINGS_DICTIONARY;
+        s_main_group = SETTINGS_DEVICE;
+    }
+    if (ui_standard_font_visible(STANDARD_INPUT_SETTINGS)) {
+        s_page = SETTINGS_INPUT;
+        s_main_group = SETTINGS_DEVICE;
+    }
 }
 
 static app_redraw_t on_tick(app_ctx_t *ctx) {
+    if (s_page == SETTINGS_INPUT) {
+        if (ui_nav_notice_tick(ctx->now_ms)) {
+            s_status_notice_only = true;
+            return APP_REDRAW_AREA;
+        }
+        return ui_standard_font_tick(ctx);
+    }
+    if (s_page == SETTINGS_DICTIONARY) {
+        if (ui_nav_notice_tick(ctx->now_ms)) {
+            s_status_notice_only = true;
+            return APP_REDRAW_AREA;
+        }
+        return ui_dictionary_catalog_tick(ctx);
+    }
     if (ui_standard_font_visible(STANDARD_FONT_SETTINGS)) {
         app_redraw_t redraw = ui_standard_font_tick(ctx);
         if (redraw == APP_REDRAW_PAGE) {
@@ -1445,6 +1476,14 @@ static bool settings_tapped(EpdRect rect, const ui_gesture_event_t *ev) {
 
 static app_redraw_t settings_item_open(app_ctx_t *ctx, setting_id_t id) {
     switch (id) {
+    case SETTING_INPUT:
+        s_page = SETTINGS_INPUT;
+        ui_standard_font_open(STANDARD_INPUT_SETTINGS);
+        break;
+    case SETTING_DICTIONARY:
+        s_page = SETTINGS_DICTIONARY;
+        ui_dictionary_catalog_open();
+        break;
     case SETTING_TEXT:
         system_font_picker_open();
         break;
@@ -1537,7 +1576,34 @@ static app_redraw_t settings_main_tap(app_ctx_t *ctx, const ui_gesture_event_t *
 }
 
 static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    if (ui_standard_font_visible(STANDARD_FONT_SETTINGS)) return ui_standard_font_gesture(ctx,ev);
+    if (s_page == SETTINGS_INPUT) {
+        if (ev->type == UI_GESTURE_TAP && !input_dictionary_status().busy &&
+            !ui_input_dictionary_wifi_pending()) {
+            int tab = ui_nav_hit(ev->x0,ev->y0);
+            if (tab >= 0 && tab != 3 && tab == ui_nav_hit(ev->x,ev->y)) {
+                ui_nav_request(ctx,tab);
+                return APP_REDRAW_NONE;
+            }
+        }
+        app_redraw_t redraw = ui_standard_font_gesture(ctx,ev);
+        if (!ui_standard_font_visible(STANDARD_INPUT_SETTINGS)) s_page = SETTINGS_MAIN;
+        return redraw;
+    }
+    if (s_page == SETTINGS_DICTIONARY) {
+        if (ev->type == UI_GESTURE_TAP && !standard_font_status().busy &&
+            !ui_dictionary_catalog_wifi_pending()) {
+            int tab = ui_nav_hit(ev->x0,ev->y0);
+            if (tab >= 0 && tab != 3 && tab == ui_nav_hit(ev->x,ev->y)) {
+                ui_nav_request(ctx,tab);
+                return APP_REDRAW_NONE;
+            }
+        }
+        app_redraw_t redraw = ui_dictionary_catalog_gesture(ctx,ev);
+        if (!ui_dictionary_catalog_visible()) s_page = SETTINGS_MAIN;
+        return redraw;
+    }
+    if (ui_standard_font_visible(STANDARD_FONT_SETTINGS))
+        return ui_standard_font_gesture(ctx,ev);
     if(wallpaper_picker_page())return wallpaper_picker_result(app_files_wallpaper_gesture(ctx,ev));
     if(s_page==SETTINGS_ONLINE_UPDATE){
         if(ev->type!=UI_GESTURE_TAP)return APP_REDRAW_NONE;
@@ -1820,7 +1886,20 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     return APP_REDRAW_NONE;
 }
 static app_redraw_t on_key(app_ctx_t *ctx, int key) {
-    if (ui_standard_font_visible(STANDARD_FONT_SETTINGS)) return key==UI_KEY_2?ui_standard_font_back():APP_REDRAW_NONE;
+    if (s_page == SETTINGS_INPUT) {
+        if (key != UI_KEY_2) return APP_REDRAW_NONE;
+        app_redraw_t redraw = ui_standard_font_back();
+        if (!ui_standard_font_visible(STANDARD_INPUT_SETTINGS)) s_page = SETTINGS_MAIN;
+        return redraw;
+    }
+    if (s_page == SETTINGS_DICTIONARY) {
+        if (key != UI_KEY_2) return ui_dictionary_catalog_turn(key == UI_KEY_1 ? -1 : 1);
+        app_redraw_t redraw = ui_dictionary_catalog_back();
+        if (!ui_dictionary_catalog_visible()) s_page = SETTINGS_MAIN;
+        return redraw;
+    }
+    if (ui_standard_font_visible(STANDARD_FONT_SETTINGS))
+        return key==UI_KEY_2?ui_standard_font_back():APP_REDRAW_NONE;
     if (settings_exit_blocked()) return APP_REDRAW_NONE;
     if (wallpaper_picker_page()) return wallpaper_picker_result(app_files_wallpaper_key(ctx,key));
     if (key != UI_KEY_2) {
@@ -1856,17 +1935,27 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
 }
 
 static app_redraw_t on_key_long(app_ctx_t *ctx, int key) {
+    if (key == UI_KEY_2 && s_page == SETTINGS_INPUT &&
+        (input_dictionary_status().busy || ui_input_dictionary_wifi_pending()))
+        return on_key(ctx,key);
+    if (key == UI_KEY_2 && s_page == SETTINGS_DICTIONARY &&
+        (standard_font_status().busy || ui_dictionary_catalog_wifi_pending()))
+        return on_key(ctx,key);
     if (key == UI_KEY_2 && ui_standard_font_visible(STANDARD_FONT_SETTINGS)) return ui_standard_font_back();
     if (key == UI_KEY_2 && !settings_exit_blocked()) ui_nav_request(ctx,0);
     return APP_REDRAW_NONE;
 }
 static void settings_exit(app_ctx_t *ctx) {
     ui_standard_font_leave(STANDARD_FONT_SETTINGS);
+    ui_standard_font_leave(STANDARD_INPUT_SETTINGS);
+    ui_dictionary_catalog_leave();
     ttf_name_preview_pause();
     (void)ctx;app_files_wallpaper_close();banner_picker_clear();online_close();quote_preview_clear();s_quote_dragging=false;s_banner_height_drag=0;ui_text_input_clear(&s_text_input);memset(s_editor,0,sizeof(s_editor));
 }
 static void on_before_lock(app_ctx_t *ctx) {
     ui_standard_font_interrupt(STANDARD_FONT_SETTINGS);
+    ui_standard_font_interrupt(STANDARD_INPUT_SETTINGS);
+    ui_dictionary_catalog_interrupt();
     (void)ctx; online_close();s_quote_dragging=false;s_banner_height_drag=0;
     // 锁屏保留普通草稿；密码清除内容、光标及显示状态，唤醒后可重新输入。
     // Keep ordinary drafts across lock; wipe secret text, cursor and reveal state together.
@@ -1895,6 +1984,17 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
         EpdRect area = s_font_names_dirty;
         s_font_names_dirty = (EpdRect){0};
         guard_draw_result(ctx->hl,update_display_natural_area(ctx->hl,area));
+        return true;
+    }
+    if (redraw == APP_REDRAW_AREA && s_page == SETTINGS_INPUT) {
+        EpdRect area = ui_input_dictionary_draw_update(ctx->fb);
+        guard_draw_result(ctx->hl,update_display_natural_area(ctx->hl,area));
+        return true;
+    }
+    if (redraw == APP_REDRAW_AREA && s_page == SETTINGS_DICTIONARY) {
+        EpdRect area = ui_dictionary_catalog_draw_update(ctx->fb);
+        if (area.width > 0)
+            guard_draw_result(ctx->hl,update_display_natural_area(ctx->hl,area));
         return true;
     }
     if(redraw==APP_REDRAW_AREA&&s_page==SETTINGS_ONLINE_UPDATE){
@@ -1948,6 +2048,9 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
 
 static void settings_media_lost(app_ctx_t *ctx){
     ui_standard_font_media_changed(STANDARD_FONT_SETTINGS,false);
+    ui_standard_font_media_changed(STANDARD_INPUT_SETTINGS,false);
+    ui_dictionary_catalog_interrupt();
+    ui_dictionary_catalog_media_changed();
     if (s_page==SETTINGS_SYSTEM_FONT) { s_standard_font_entry=true; s_font_page=0; }
     if(wallpaper_picker_page())app_files_wallpaper_media_changed(ctx,false);
     if(banner_picker_page()){banner_picker_clear();s_banner_image_total=0;}
@@ -1955,6 +2058,8 @@ static void settings_media_lost(app_ctx_t *ctx){
 }
 static void settings_media_ready(app_ctx_t *ctx){
     ui_standard_font_media_changed(STANDARD_FONT_SETTINGS,true);
+    ui_standard_font_media_changed(STANDARD_INPUT_SETTINGS,true);
+    ui_dictionary_catalog_media_changed();
     if (s_page==SETTINGS_SYSTEM_FONT) system_font_picker_open();
     if(wallpaper_picker_page())app_files_wallpaper_media_changed(ctx,true);
     if(banner_picker_page())banner_picker_open();

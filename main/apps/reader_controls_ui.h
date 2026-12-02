@@ -571,10 +571,12 @@ static void draw_reader_panel(uint8_t *fb){
                                                   UI_MSG("已选择"),EPD_DRAW_ALIGN_RIGHT,false);
             }
         }else if(s_reader_panel==READER_PANEL_SHORTCUTS||s_reader_panel==READER_PANEL_BINDING){
+            bool binding=s_reader_panel==READER_PANEL_BINDING;
             int count=reader_control_count();for(int row=0;row<rows&&first+row<count;++row){int i=first+row;EpdRect r=reader_control_row(row);
-                const char *name=s_reader_panel==READER_PANEL_SHORTCUTS?reader_shortcut_name(i):reader_action_name(i);
-                int owner=s_reader_panel==READER_PANEL_BINDING?reader_binding_owner(i):-1;
-                const char *value=s_reader_panel==READER_PANEL_SHORTCUTS?reader_action_name(reader_input_action(i)):owner>=0?reader_shortcut_name(owner):reader_input_action(s_shortcut_slot)==i?UI_MSG("已选择"):"";
+                unsigned slot=binding?0:reader_shortcut_list_slot(i);
+                const char *name=binding?reader_action_name(i):reader_shortcut_name(slot);
+                int owner=binding?reader_binding_owner(i):-1;
+                const char *value=!binding?reader_shortcut_value(slot):owner>=0?reader_shortcut_name(owner):reader_input_action(s_shortcut_slot)==i?UI_MSG("已选择"):"";
                 ui_hairline(fb,r.y+r.height-1,r.x,r.width,UI_GRAY_ITEM_LINE);
                 int detail_width=*value?ui_text_fixed_width_px(reader_px(UI_TEXT_CAPTION),value):0;
                 char label[128];copy_text(label,sizeof(label),name);fit_fixed_text(label,reader_px(UI_TEXT_BODY),r.width-24-(detail_width?detail_width+20:0));

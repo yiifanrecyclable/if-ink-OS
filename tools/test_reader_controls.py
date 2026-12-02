@@ -43,6 +43,11 @@ with tempfile.TemporaryDirectory(prefix='reader-controls-',dir=ROOT/'build') as 
     state=frame(events)
     assert state['reader_shortcuts'][1]==3 and state['book_view']==2,state
     assert frame()['reader_shortcuts'][1]==3
+    hold_row=tap(200,220+7*rh+rh//2)
+    state=frame(hold_row,panel=12)
+    assert state['reader_panel']==12 and not state['reader_hold_lookup']
+    assert not frame(panel=12)['reader_hold_lookup']
+    assert frame(hold_row,panel=12)['reader_hold_lookup']
     # 最小边距真正到8px；滑块重排保持字节位置所在页。/ Minimum margin really reaches 8px; reflow retains the anchored text.
     state=frame(tap(100,220+rowh-40),panel=3)
     assert state['reader_margin']==8,state['reader_margin']

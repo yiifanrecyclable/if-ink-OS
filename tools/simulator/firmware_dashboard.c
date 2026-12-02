@@ -6,7 +6,7 @@
 #include "../../main/apps/app_dashboard.c"
 extern void simulator_standard_font_wifi_roundtrip(app_ctx_t *ctx);
 static void replay_font_setup(app_ctx_t *ctx) {
- if (!ui_standard_font_visible(STANDARD_FONT_HOME)) return;
+ if (!ui_standard_font_visible(STANDARD_FONT_HOME) && !ui_standard_font_visible(STANDARD_DICTIONARY_HOME)) return;
  simulator_standard_font_wifi_roundtrip(ctx);
  if (!ctx->request_app) on_tick(ctx);
 }

@@ -207,8 +207,15 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
         def detail_tap(x, y):
             return wide_tap(detail_x + x, y, reverse)
 
-        shortcuts = render(detail_tap(250, 120), detail_tap(543, 649), panel=9, reverse=reverse)[0]
+        open_shortcuts = (detail_tap(250, 120), detail_tap(543, 649))
+        shortcuts = render(*open_shortcuts, panel=9, reverse=reverse)[0]
         assert shortcuts["reader_panel"] == 12 and shortcuts["reader_detail_page"] == 1
+        hold_row = detail_tap(250, 200)
+        disabled, _ = render(*open_shortcuts, hold_row, panel=9, reverse=reverse)
+        assert disabled["reader_panel"] == 12 and disabled["reader_detail_page"] == 1
+        assert not disabled["reader_hold_lookup"]
+        enabled, _ = render(*open_shortcuts, hold_row, panel=9, reverse=reverse)
+        assert enabled["reader_panel"] == 12 and enabled["reader_hold_lookup"]
         basics, frame = render(detail_tap(250, 52), panel=9, reverse=reverse)
         assert basics["reader_panel"] == 15
         # The guide and the miniature share the actual key-side strip bounds.

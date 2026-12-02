@@ -36,12 +36,19 @@ with tempfile.TemporaryDirectory(prefix='web-http-',dir=ROOT/'build') as tmp:
   assert struct.unpack_from('>IIBB',saved,16)==(684,1216,4,0)
   assert request('/pindou/save',b'bad','POST')[0]==400
   code,body,_=request('/appearance');assert code==200;settings=json.loads(body)
+  legacy_delete=json.dumps({'action':'delete','path':'banner pic'}).encode()
+  used_legacy={**settings['banner'],'revision':settings['revision'],'background':True,'image':'/sdcard/banner pic/old.png'}
+  code,body,_=request('/appearance?op=banner',json.dumps(used_legacy).encode(),'POST');assert code==200
+  settings=json.loads(body)
+  assert request('/files',legacy_delete,'POST')[0]==409 and old_banner.is_file()
   image=png(684,300);code,_,_=request('/banner-upload?name=test.png',image,'PUT');assert code==200
   assert request('/file?path=banner%20pic/old.png')[1]==old_banner.read_bytes()
   assert not (card/'banner pic/test.png').exists() and (card/'pictures/banner pic/test.png').read_bytes()==image
   draft={**settings['banner'],'revision':settings['revision'],'background':True,'image':'/sdcard/pictures/banner pic/test.png','font':'','text':'HTTP native preview','size':48,'text_y':100,'date_y':16}
   code,pixels,_=request('/appearance?op=preview',json.dumps(draft).encode(),'POST');assert code==200 and len(pixels)==102600
   code,body,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==200 and json.loads(body)['banner']['text']==draft['text']
+  assert request('/files',legacy_delete,'POST')[0]==200 and not old_banner.parent.exists()
+  assert (card/'pictures/banner pic/test.png').is_file()
   code,_,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==409
   code,copy,headers=request('/file?path=pictures/banner%20pic/test.png');assert code==200 and copy==image and headers['Content-Disposition']=='attachment' and headers['X-Content-Type-Options']=='nosniff'
   code,_,_=request('/file?path=books/%E8%B5%84%E6%96%99.html');assert code==200
@@ -55,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='web-http-',dir=ROOT/'build') as tmp:
   assert (card/'pictures/wallpaper/lock.png').read_bytes()==image and not (card/'pictures/lock.png').exists()
   assert request('/image-upload?name=other.png',image,'PUT')[0]==200 and (card/'pictures/other.png').exists()
   code,body,_=request('/appearance?op=wallpaper',json.dumps({'revision':current['revision'],'path':'/sdcard/pictures/wallpaper/lock.png'}).encode(),'POST');assert code==200 and json.loads(body)['wallpaper']=='/sdcard/pictures/wallpaper/lock.png'
-  for directory in ('books','markdown','fonts','pictures','banner pic','pictures/banner pic','pictures/wallpaper'):
+  for directory in ('books','markdown','fonts','pictures','pictures/banner pic','pictures/wallpaper'):
    for action in ('rename','copy','delete'):
     request_body={'action':action,'path':directory,'target':'other'}
     assert request('/files',json.dumps(request_body).encode(),'POST')[0]==403

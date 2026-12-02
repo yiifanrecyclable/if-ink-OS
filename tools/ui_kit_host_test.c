@@ -34,6 +34,13 @@ void epd_fill_rect(EpdRect r, uint8_t color, uint8_t *fb) {
     for (int y = r.y; y < r.y + r.height; ++y)
         for (int x = r.x; x < r.x + r.width; ++x) epd_draw_pixel(x, y, color, fb);
 }
+void epd_fill_circle(int x, int y, int radius, uint8_t color, uint8_t *fb) {
+    for (int dy=-radius; dy<=radius; ++dy) {
+        int dx=radius;
+        while (dx*dx+dy*dy>radius*radius) --dx;
+        epd_fill_rect((EpdRect){x-dx,y+dy,2*dx+1,1},color,fb);
+    }
+}
 void epd_fill_circle_helper(int x, int y, int radius, int corners, int delta, uint8_t color, uint8_t *fb) {
     (void)x; (void)y; (void)radius; (void)corners; (void)delta; (void)color; (void)fb;
 }

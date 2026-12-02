@@ -289,24 +289,30 @@ bool markdown_table_build(const blk_t *rows,size_t count,size_t after,size_t pag
     *used+=s_px/2;s_spans[s_span_count-1].y_end=(int)*used;
     return true;
 }
-static void draw_op(uint8_t *fb,const cell_op_t *op,EpdRect rect) {
+static void draw_op(uint8_t *fb,const cell_op_t *op,EpdRect rect,
+                    markdown_table_glyph_fn report,void *ctx) {
     EpdRect cell={rect.x+op->x,rect.y+op->y,op->width,op->height};
-    if(op->background!=15)epd_fill_rect(cell,op->background<<4,fb);
+    if(fb && op->background!=15)epd_fill_rect(cell,op->background<<4,fb);
     size_t at=op->source,end=at+op->len;int x=cell.x+s_pad;
     int available=cell.width-2*s_pad;
     if(op->align==1)x+=(available-op->natural)/2;
     else if(op->align==2)x+=available-op->natural;
     int baseline=cell.y+(cell.height-s_px)/2+ttf_ascender_px(s_px);
     // 所有背景先绘制，斜体笔画不会被邻字高亮覆盖。/ Paint backgrounds first so adjacent highlights preserve italic ink.
-    for(int pass=0;pass<2;++pass){int cursor=x;
+    for(int pass=0;pass<(fb?2:1);++pass){int cursor=x;
         for(at=op->source;at<end;){size_t n=cp_size(at);char glyph[5];memcpy(glyph,s_text+at,n);glyph[n]=0;
             unsigned flags=op->flags|style_at(at);int width=ttf_text_width_styled_px(s_px,glyph,flags);
             uint8_t bg=flags&TEXT_STYLE_HIGHLIGHT?11:op->background;
-            if(!pass && bg!=op->background)epd_fill_rect((EpdRect){cursor,cell.y,width,cell.height},bg<<4,fb);
+            if(report && !pass){
+                int left=cursor>cell.x?cursor:cell.x;
+                int right=cursor+width<cell.x+cell.width?cursor+width:cell.x+cell.width;
+                if(right>left)report(ctx,at,(EpdRect){left,cell.y,right-left,cell.height});
+            }
+            if(fb && !pass && bg!=op->background)epd_fill_rect((EpdRect){cursor,cell.y,width,cell.height},bg<<4,fb);
             if(pass)ttf_draw_glyph_styled_px(fb,cursor,baseline,s_px,glyph,flags,0,bg);
             cursor+=width+(at+n<end||op->hyphen?s_tracking:0);at+=n;
         }
-        if(op->hyphen){
+        if(fb && op->hyphen){
             unsigned flags=op->flags|style_at(end-1);
             uint8_t bg=flags&TEXT_STYLE_HIGHLIGHT?11:op->background;
             if(!pass&&bg!=op->background)
@@ -314,6 +320,7 @@ static void draw_op(uint8_t *fb,const cell_op_t *op,EpdRect rect) {
             if(pass)ttf_draw_glyph_styled_px(fb,cursor,baseline,s_px,"-",flags,0,bg);
         }
     }
+    if(!fb)return;
     if(op->marker){char marker[24];if(op->marker==1)snprintf(marker,sizeof(marker),"列 %u",op->column);
         else snprintf(marker,sizeof(marker),"…");
         ttf_draw_text_px(fb,op->marker==1?x:cell.x+cell.width-s_pad-s_px,baseline,s_px,marker,EPD_DRAW_ALIGN_LEFT,0,op->background);}
@@ -322,12 +329,14 @@ static void draw_op(uint8_t *fb,const cell_op_t *op,EpdRect rect) {
     if(op->borders&4)epd_fill_rect((EpdRect){cell.x,cell.y,1,cell.height},0x80,fb);
     if(op->borders&8)epd_fill_rect((EpdRect){cell.x+cell.width-1,cell.y,1,cell.height},0x80,fb);
 }
-bool markdown_table_draw(uint8_t *fb,size_t page,size_t offset,EpdRect rect,size_t *next,int64_t *used) {
+bool markdown_table_draw(uint8_t *fb,size_t page,size_t offset,EpdRect rect,size_t *next,int64_t *used,
+                         markdown_table_glyph_fn glyph,void *glyph_ctx) {
     size_t lo=0,hi=s_span_count;
     while(lo<hi){size_t mid=lo+(hi-lo)/2;if(s_spans[mid].page<page)lo=mid+1;else hi=mid;}
     for(size_t i=lo;i<s_span_count&&s_spans[i].page==page;++i){const span_t *span=&s_spans[i];
         if(offset<span->start||offset>=span->limit)continue;
-        for(size_t j=span->first;j<span->first+span->count;++j)draw_op(fb,&s_ops[j],rect);
+        if(fb || glyph)
+            for(size_t j=span->first;j<span->first+span->count;++j)draw_op(fb,&s_ops[j],rect,glyph,glyph_ctx);
         *next=span->next;*used=span->y_end;return true;
     }
     return false;

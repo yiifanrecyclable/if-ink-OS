@@ -7,17 +7,21 @@
 `usb.svg` is a plug-shaped monochrome redraw of the user's reference, using the same 24-unit canvas and 2-unit strokes. It replaces the USB branching symbol for the “USB连接” entry. The reference's striped background is omitted.
 `usb.svg` 按用户提供的 USB 插头范例重绘，采用同样的24单位画布和2单位描边，用于“USB连接”，省略范例背景斜纹。
 
-The Apps grid uses the nut-and-cloud emblem from the official Nutstore logo, cropped before the wordmark and converted to 16-level grayscale. Regenerate it with `python3 tools/prepare_nutstore_app_icon.py build/brand-reference/nutstore-logo.png`. / 应用九宫格截取坚果云官方 Logo 的坚果与云朵部分并转为 16 阶灰度。生成命令见上。
+The Apps grid uses the approved nut-and-cloud line icon in `nutstore-app-final.png`; its contour strokes were thinned for the 96px display size. The Nutstore brand mark remains the property of its rights holder. Regenerate it with `python3 tools/prepare_nutstore_app_icon.py tools/icons/if/nutstore-app-final.png`. / 应用九宫格使用 `nutstore-app-final.png` 中定稿的坚果与云朵线稿，并为96像素显示尺寸适当减细了轮廓线；坚果云品牌图形仍归其权利人所有。
 
-The Apps grid also uses the artwork below. Each PNG is cropped to its alpha bounds, resized proportionally, and composited on white in 16-level grayscale. / 应用页还使用下列图标，从透明边界裁切后等比缩小，转换为白底 16 阶灰度。
+The Apps grid uses the approved artwork below. All five app icons share the same bold, rounded black line style; the beads icon has nine subtly gray-filled beads in a 3-by-3 grid with white center holes. Each PNG is cropped to visible artwork, resized proportionally, and composited on white in 16-level grayscale. / 应用页使用以下定稿图标。五枚图标统一采用粗实、圆润的黑色线条风格；数字拼豆为3×3排列，九颗拼豆分别填入较浅的灰度并保留白色中心孔。PNG 按可见图案裁切、等比缩放，并合成为白底 16 阶灰度。
 
 | Entry / 入口 | Source / 素材来源 |
 | --- | --- |
-| Storage Management / 存储卡管理 | [Freeicons.io folder PNG](https://pics.freeicons.io/uploads/icons/png/5305092381537355854-512.png) |
-| File Transfer / 文件传输 | [Grayscale retouch](transfer-app-gray.png) of the [Freeicons.io device transfer PNG](https://pics.freeicons.io/uploads/icons/png/5815230531639643555-512.png) |
-| Digital Beads / 数字拼豆 | [Overlapping grayscale beads](beads-app-gray.png) / 原创灰度拼豆图标 |
+| Storage Management / 存储卡管理 | [storage-app-final.png](storage-app-final.png) |
+| File Transfer / 文件传输 | [transfer-app-final.png](transfer-app-final.png) |
+| Dictionary / 字典 | [dictionary-app-final.png](dictionary-app-final.png) |
+| Nutstore / 坚果云同步 | [nutstore-app-final.png](nutstore-app-final.png) |
+| Digital Beads / 数字拼豆 | [beads-app-final.png](beads-app-final.png) |
 
-Regenerate with `python3 tools/prepare_file_app_icons.py storage.png`. The generator checks the input hashes and centers the transfer artwork at 86 px in its 96 px tile. The Freeicons.io PNGs carry no embedded creator metadata. Rights remain with the source creators. / 生成器核对输入文件的摘要，将文件传输图标按 86 像素居中绘制于 96 像素画布。Freeicons.io 直链 PNG 未附作者元数据，原图权利归原作者所有。
+Regenerate storage, transfer, dictionary and beads with `python3 tools/prepare_file_app_icons.py tools/icons/if/storage-app-final.png tools/icons/if/transfer-app-final.png tools/icons/if/dictionary-app-final.png`; regenerate Nutstore with the command above. Both generators check approved input hashes. The app page applies a small optical right shift to the transfer and dictionary tiles. `transfer-app-gray.png` and `beads-app-gray.png` are legacy references and are no longer used in the app grid. / 使用上述命令重新生成存储卡、文件传输、字典和数字拼豆图标；坚果云使用上方命令单独生成。生成器会核对定稿输入摘要。应用页对文件传输和字典图标做了少量向右光学补偿。`transfer-app-gray.png` 和 `beads-app-gray.png` 是旧版参考，不再用于应用页。
+
+The legacy `transfer-app-gray.png` was adapted from the [Freeicons.io device transfer PNG](https://pics.freeicons.io/uploads/icons/png/5815230531639643555-512.png); it remains here only as an unused reference. / 旧版 `transfer-app-gray.png` 源自 Freeicons.io 设备传输图，仅作为未使用的历史参考保留。
 
 `tools/gen_ui_icons.py` generates the same 4bpp masks as for Lucide. It supports filled eye dots only for the custom service icons. WiFi remains unchanged Lucide ISC artwork. Source raster references are kept in ignored `build/brand-reference/` for local design review only.
 

@@ -82,6 +82,7 @@ with tempfile.TemporaryDirectory(prefix="reader-language-", dir=ROOT / "build") 
     make_epub(card / "books/Mixed cover.epub", english + chinese, english, local_cover=True)
     vietnamese = "Bầu trời xanh, những đám mây trắng trôi qua ngọn đồi."
     make_epub(card / "books/Vietnamese.epub", vietnamese, vietnamese, language="vi-VN")
+    make_epub(card / "books/Vietnamese alias.epub", vietnamese, vietnamese, language="vie")
 
     def render(path, events="", panel=0, screen="book-1"):
         files = screen == "files-0"
@@ -155,6 +156,10 @@ with tempfile.TemporaryDirectory(prefix="reader-language-", dir=ROOT / "build") 
     assert render(vi_book, panel=5)["reader_font_count"] == 3
     assert pick(vi_book, 0)["font_path"].endswith("/C-Vietnamese.ttf")
     assert render(vi_book)["font_path"].endswith("/C-Vietnamese.ttf")
+    for _ in range(2):  # The alias must also work after reopening the cached index.
+        vi = render("books/Vietnamese alias.epub")
+        assert not vi["reader_english"] and not vi["reader_vertical"], vi
+        assert vi["font_path"].endswith("/C-Vietnamese.ttf"), vi
     assert render("books/Mixed.txt", panel=5)["reader_font_count"] == 2
     assert render("books/Mixed.txt")["font_path"].endswith("/N-Chinese.ttf")
     assert render("books/English.epub")["font_path"].endswith("/B-Latin.ttf")

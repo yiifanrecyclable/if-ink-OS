@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CHARSET = ROOT / "main/font/charset.txt"
 OUT = ROOT / "main/assets/builtin.ttf"
+IPA_SOURCE = ROOT / "assets/fonts/dictionary-ipa.ttf"
 SCAN_DIRS = [
     ROOT / "main/ui",
     ROOT / "main/app",
@@ -22,6 +23,7 @@ SCAN_DIRS = [
     ROOT / "main/sleep.c",
     ROOT / "main/settings.c",
     ROOT / "main/ota_online.c",
+    ROOT / "main/font/standard_font_install.c",
     ROOT / "main/book/content_library.c",
     ROOT / "main/book/content_library.h",
     ROOT / "main/book/reader_input.c",
@@ -162,10 +164,39 @@ def subset_medium(src: Path, text: str, dest: Path) -> int:
     subsetter = Subsetter(options=options)
     subsetter.populate(text=text)
     subsetter.subset(vf)
+    add_pronunciation_glyphs(vf)
     dest.parent.mkdir(parents=True, exist_ok=True)
     vf.save(dest)
     vf.close()
     return dest.stat().st_size
+
+
+def add_pronunciation_glyphs(font):
+    from fontTools.pens.recordingPen import DecomposingRecordingPen
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import TTFont
+
+    with TTFont(IPA_SOURCE) as source:
+        if source["head"].unitsPerEm != font["head"].unitsPerEm:
+            raise ValueError("IPA and UI glyphs must use the same units per em")
+        present = font.getBestCmap()
+        glyphs = source.getGlyphSet()
+        order = list(font.getGlyphOrder())
+        for cp, name in source.getBestCmap().items():
+            if cp in present:
+                continue
+            local_name = f"ipa{cp:04x}"
+            recording = DecomposingRecordingPen(glyphs)
+            glyphs[name].draw(recording)
+            pen = TTGlyphPen(None)
+            recording.replay(pen)
+            font["glyf"][local_name] = pen.glyph()
+            font["hmtx"][local_name] = source["hmtx"][name]
+            order.append(local_name)
+            for table in font["cmap"].tables:
+                if table.isUnicode():
+                    table.cmap[cp] = local_name
+        font.setGlyphOrder(order)
 
 
 def default_src() -> Path:

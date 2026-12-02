@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
         return json.loads(p.stdout)
     tap=lambda x,y:f't,{x},{y},{x},{y}'
     # Legacy page 32 is normalized to the same Banner browser page 31 on entry.
-    pages=(1,2,3,5,9,11,12,13,14,20,22,24,25,26,27,28,31)
+    pages=(1,2,3,5,9,11,12,13,14,20,22,24,25,26,27,28,31,35)
     destinations={3:2,12:27,22:21,25:2,26:14,28:27,31:21,32:21}
     for page in pages:
         view=f'settings-{page}'
@@ -102,22 +102,26 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
     # The retired manual-log page is no longer exposed; the last device row still opens BOOT.
     assert frame('settings-33')['settings_page']==0
     geometry=frame('settings-0')['settings_geometry']
-    top, tab_y, pager_y, _, step = geometry[:5]
+    top, tab_y, pager_y, rows, step = geometry[:5]
     choose_device= tap(505,tab_y)
     choose_personal= tap(170,tab_y)
     root=lambda events='': frame('settings-0',events)
     assert root()['settings_geometry'][14:]==[0,0]
     assert root(choose_device)['settings_geometry'][14:]==[1,0]
     assert root(choose_device+';'+choose_personal)['settings_geometry'][14:]==[0,0]
-    for event in ('u,300,900,300,420','d,300,420,300,900',tap(64,pager_y),tap(620,pager_y),
-                  'k,0,0,0,0','k,2,0,0,0',f't,170,{tab_y},505,{tab_y}'):
+    for event in ('u,300,900,300,420','d,300,420,300,900',tap(64,pager_y),
+                  'k,0,0,0,0',f't,170,{tab_y},505,{tab_y}'):
         assert root(choose_device+';'+event)['settings_geometry'][14:]==[1,0],event
-    for index,page in ((0,2),(2,14),(3,24),(4,27),(5,11),(6,13)):
-        y=top+step*index+step//2
-        interaction=choose_device+';'+tap(340,y)
+    if rows < 9:
+        assert root(choose_device+';'+tap(620,pager_y))['settings_geometry'][14:]==[1,1]
+        assert root(choose_device+';k,2,0,0,0')['settings_geometry'][14:]==[1,1]
+    for index,page in ((0,2),(1,35),(2,34),(4,14),(5,24),(6,27),(7,11),(8,13)):
+        page_index,row=divmod(index,rows)
+        y=top+step*row+step//2
+        interaction=choose_device+(';' + tap(620,pager_y))*page_index+';'+tap(340,y)
         assert root(interaction)['settings_page']==page,(index,page)
         returned=root(interaction+';k,1,0,0,0')
-        assert returned['settings_page']==0 and returned['settings_geometry'][14:]==[1,0]
+        assert returned['settings_page']==0 and returned['settings_geometry'][14:]==[1,page_index]
     wifi_y=top+step*5+step//2
     wifi=root(tap(340,wifi_y))
     assert wifi['route']==5
@@ -126,6 +130,11 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
     personal=raw.read_bytes()
     root(choose_device)
     device=raw.read_bytes()
+    right_labels = [b"".join(device[y*342+250:y*342+314]
+                             for y in range(top+i*step+step//4,top+i*step+3*step//4))
+                    for i in (0,1,2)]
+    assert right_labels[0] == right_labels[1] == right_labels[2]
+    assert any(byte != 0xff for byte in right_labels[2])
     assert personal[56*342:129*342]==device[56*342:129*342]
     assert personal[127*342:129*342]==reader[127*342:129*342]
     assert personal[1136*342:]==device[1136*342:]
@@ -133,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
         y=225
         assert (personal[y*342+x//2]!=0xff)==(x==189)
         assert (device[y*342+x//2]!=0xff)==(x==495)
-    refresh=choose_device+';'+tap(340,top+step+step//2)
+    refresh=choose_device+';'+tap(340,top+3*step+step//2)
     assert root(refresh)['settings_page']==0
     assert (nvs/'home_full').read_bytes()==b'\x01'
     assert root(refresh)['settings_geometry'][14:]==[1,0]

@@ -1,28 +1,37 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Pack the official Nutstore emblem for the Apps grid as a 4bpp bitmap."""
+"""Pack the approved Nutstore line icon as a white-background 4bpp bitmap."""
 
 import argparse
 from hashlib import sha256
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("logo", type=Path, help="Official 198×59 Nutstore logo PNG")
+parser.add_argument("icon", type=Path, help="Approved square Nutstore app icon PNG")
 args = parser.parse_args()
-source = args.logo.read_bytes()
-expected = "2cd86c999bd6a5fe13e48033e2aa792b9f1a1435c5a3d5d690da9cb3bd558796"
+source = args.icon.read_bytes()
+expected = "fa67b86b6dd1fb1539f7ba34431233458f7080083ede092eed4320258e92c2b8"
 if sha256(source).hexdigest() != expected:
-    parser.error("Logo does not match the referenced Nutstore artwork")
+    parser.error("PNG does not match the approved Nutstore icon")
 
-width, height = 96, 66
-with Image.open(args.logo) as logo:
-    emblem = logo.convert("RGBA").crop((1, 2, 81, 57))
-emblem = emblem.resize((width, height), Image.Resampling.LANCZOS)
-tile = Image.new("RGBA", emblem.size, "white")
-gray = Image.alpha_composite(tile, emblem).convert("L")
+width = height = 96
+with Image.open(args.icon) as source_image:
+    emblem = source_image.convert("RGBA")
+visible = ImageChops.multiply(
+    emblem.getchannel("A"),
+    emblem.convert("L").point(lambda value: 255 if value < 250 else 0),
+)
+bounds = visible.getbbox()
+if bounds is None:
+    parser.error("PNG contains no visible Nutstore artwork")
+emblem = emblem.crop(bounds)
+emblem.thumbnail((width, height), Image.Resampling.LANCZOS)
+tile = Image.new("RGBA", (width, height), "white")
+tile.alpha_composite(emblem, ((width - emblem.width) // 2, (height - emblem.height) // 2))
+gray = tile.convert("L")
 levels = [(value + 8) // 17 for value in gray.tobytes()]
 packed = bytes(left | (right << 4) for left, right in zip(levels[::2], levels[1::2]))
 

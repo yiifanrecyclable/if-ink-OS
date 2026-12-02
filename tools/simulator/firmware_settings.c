@@ -9,8 +9,9 @@ static int preview_settimeofday(const struct timeval *t,const void *zone){(void)
 #include "../../main/apps/app_device_settings.c"
 extern void simulator_standard_font_wifi_roundtrip(app_ctx_t *ctx);
 static void preview_wallpaper_tick(app_ctx_t *ctx){
- if(ui_standard_font_visible(STANDARD_FONT_SETTINGS))simulator_standard_font_wifi_roundtrip(ctx);
- if(wallpaper_picker_page()||ui_nav_notice_text()[0]||ui_standard_font_visible(STANDARD_FONT_SETTINGS))(void)on_tick(ctx);
+ bool resource = ui_standard_font_visible(STANDARD_FONT_SETTINGS) || ui_standard_font_visible(STANDARD_INPUT_SETTINGS) || ui_dictionary_catalog_visible();
+ if(resource)simulator_standard_font_wifi_roundtrip(ctx);
+ if(wallpaper_picker_page()||ui_nav_notice_text()[0]||resource)(void)on_tick(ctx);
 }
 #define SIM_REPLAY_RAW(ctx,type,x,y) do {if((type)=='n')(ctx)->now_ms+=(x);} while(0)
 #define SIM_REPLAY_TICK(ctx) preview_wallpaper_tick(ctx)
@@ -37,6 +38,8 @@ int simulator_settings(uint8_t *fb,int page,int unused,const char *events){
  app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);if(quote)home_quote_editor_open();
  if(page==SETTINGS_BANNER_IMAGE||page==SETTINGS_BANNER_BROWSER)banner_picker_open();
  if(page==SETTINGS_SYSTEM_FONT)system_font_picker_open();
+ if(page==SETTINGS_DICTIONARY){s_main_group=SETTINGS_DEVICE;ui_dictionary_catalog_open();}
+ if(page==SETTINGS_INPUT){s_main_group=SETTINGS_DEVICE;ui_standard_font_open(STANDARD_INPUT_SETTINGS);}
  if(page==SETTINGS_QUOTE_FONT)quote_font_picker_open();
  if(page==SETTINGS_WALLPAPER_PREVIEW)page=SETTINGS_WALLPAPER_FIXED;
  if(page==SETTINGS_WALLPAPER_FIXED||page==SETTINGS_WALLPAPER_FOLDER)wallpaper_picker_open(&ctx,page==SETTINGS_WALLPAPER_FOLDER);

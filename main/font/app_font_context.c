@@ -130,12 +130,12 @@ static const char* system_path(char fallback[TTF_FONT_PATH_MAX]) {
     return first && system_face_valid(&first_checked, first->path) ? first->path : TTF_FONT_BUILTIN;
 }
 
-static const char *compatible_reading_path(char fallback[TTF_FONT_PATH_MAX]) {
+static const char *compatible_reading_path(char fallback[TTF_FONT_PATH_MAX], bool allow_latin_only) {
     static face_coverage_t checked;
     const char *saved = app_settings_font_path();
     // Preserve legacy preferences, using a Chinese face for mixed text when a saved face is Latin-only.
     if (app_font_path_valid(saved) &&
-        ((s_english && !s_localized_cover) || !ttf_coverage_latin_only(saved_face_coverage(&checked, saved)))) return saved;
+        (allow_latin_only || !ttf_coverage_latin_only(saved_face_coverage(&checked, saved)))) return saved;
     const char *bundled = bundled_path(fallback);
     return bundled ? bundled : TTF_FONT_BUILTIN;
 }
@@ -149,7 +149,7 @@ static const char *reading_path(char fallback[TTF_FONT_PATH_MAX]) {
         s_localized_cover ? TTF_COVERAGE_CHINESE : TTF_COVERAGE_LATIN;
     return (s_english || s_vietnamese) && app_font_path_valid(s_localized_reading_path) &&
         (saved_face_coverage(&checked, s_localized_reading_path) & required) ?
-        s_localized_reading_path : compatible_reading_path(fallback);
+        s_localized_reading_path : compatible_reading_path(fallback,s_english && !s_localized_cover);
 }
 
 static bool activate(const char *path, bool system, esp_err_t *result) {
@@ -193,12 +193,28 @@ bool app_font_activate_reading(void) {
     bool changed = activate_reading_path(reading_path(fallback), &result);
     if (s_vietnamese) return changed;
     if (result != ESP_OK && s_english)
-        changed = activate(compatible_reading_path(fallback), false, &result) || changed;
+        changed = activate(compatible_reading_path(fallback,s_english && !s_localized_cover), false, &result) || changed;
     if (result != ESP_OK && (!ttf_font_ready() || (!s_english && !ttf_font_has_text("中文")))) {
         const char *path = bundled_path(fallback);
         changed = activate(path ? path : TTF_FONT_BUILTIN, false, NULL) || changed;
     }
     return changed;
+}
+
+void app_font_activate_definition(bool english) {
+    char fallback[TTF_FONT_PATH_MAX];
+    if (english) {
+        static face_coverage_t checked;
+        const char *path = content_english_font(false);
+        if (app_font_path_valid(path) && (saved_face_coverage(&checked,path) & TTF_COVERAGE_LATIN)) {
+            esp_err_t result;
+            (void)activate(path,false,&result);
+            if (result == ESP_OK) return;
+        }
+    }
+    esp_err_t result;
+    (void)activate(compatible_reading_path(fallback,english),false,&result);
+    if (result != ESP_OK) (void)activate(TTF_FONT_BUILTIN,false,NULL);
 }
 
 void app_font_restore_reading(const char *path) {

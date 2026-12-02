@@ -1,5 +1,7 @@
 # Built-in font charset. Lines starting with # are comments.
 # 1) ASCII 0x20-0x7E is injected by tools/gen_builtin_font.py
+# Pinyin tone marks
+āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛÜḿńňǹ
 # Vietnamese precomposed letters beyond Latin-1
 ĂăĐđĨĩŨũƠơƯưẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹ
 # Keep glyphs already present in the shipped subset.

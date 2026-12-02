@@ -11,6 +11,8 @@
 
 bool app_font_activate_system(void);
 bool app_font_activate_reading(void);
+/// 临时使用对应语言的阅读字体绘制释义，保留原文的语言和字体设置。/ Use the reading face for a definition without changing the book language or preference.
+void app_font_activate_definition(bool english);
 bool app_font_reading_active(void);
 /// 恢复阅读面板借用系统字体之前的实际字体。/ Restore the effective reader face after controls borrow the system face.
 void app_font_restore_reading(const char *path);

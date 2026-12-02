@@ -6,7 +6,7 @@ Home quote, signature, Nutstore folder/account/application password, file rename
 
 - 点文字定位光标，使用左右箭头微调；支持在中间插入和删除，按完整UTF-8字符移动。
 - 中文/英文与数字/符号切换；大写按钮切换英文大小写。中文候选未确认时，切模式或提交会提示先选字，也可点“输入原文”保留拼音。
-- 空格在有候选时选第一项，否则插入空格；没有候选的拼音可作为原文输入。
+- 中文拼音有候选时，空格选第一项；没有候选的拼音可作为原文输入。英文模式的空格直接输入空格。
 - 候选左右按钮翻页，也支持在候选栏左右滑动，最后一页不能继续翻空页。
 - 数字/符号有两页，使用候选栏左右按钮切换；覆盖全部可打印ASCII标点。中文输入场景还提供常用中文标点，账号和密码只提供英文符号。
 - 密码默认隐藏，可点“显示密码”；退出时清除输入缓冲。输入不参与词组学习，不写入日志。
@@ -14,11 +14,21 @@ Home quote, signature, Nutstore folder/account/application password, file rename
 - 重命名锁定原扩展名，文件名规则及同名冲突仍由文件服务检查。失败保留编辑内容，支持修正后重试。
 - 设置字段完成后沿用已有保存规则；坚果云配置随设置备份保存。取消不提交。
 
-Tap text to position the UTF-8 cursor; use arrows for precise positioning and insert/delete in the middle. Switch Chinese/English or numbers/symbols; uppercase toggles English case. Resolve pending pinyin before switching/submitting, or use the literal-input button. Space chooses the first candidate when available. Candidate paging is bounded; horizontal swipes apply only to the candidate strip. Symbol paging covers all printable ASCII punctuation, with Chinese punctuation available only in Chinese-enabled fields. Secrets are masked and can be revealed; buffers are cleared on exit, without learning/logging. Search retains direct pinyin/initial matching and independent book/document queries. Rename protects extensions and preserves drafts on validation errors. Page-specific persistence/backup rules remain in effect.
+Tap text to position the UTF-8 cursor; use arrows for precise positioning and insert/delete in the middle. Switch Chinese/English or numbers/symbols; uppercase toggles English case. Resolve pending pinyin before switching/submitting, or use the literal-input button. Space chooses the first pinyin candidate when available. In English mode it inserts a space. Candidate paging is bounded; horizontal swipes apply only to the candidate strip. Symbol paging covers all printable ASCII punctuation, with Chinese punctuation available only in Chinese-enabled fields. Secrets are masked and can be revealed; buffers are cleared on exit, without learning/logging. Search retains direct pinyin/initial matching and independent book/document queries. Rename protects extensions and preserves drafts on validation errors. Page-specific persistence/backup rules remain in effect.
 
-## TF词组资源 / TF phrase resource
+## 中英词库 / Bilingual keyboard dictionary
 
-将[词库资源](../assets/ime/)里的`pinyin.ifdict`及许可放到TF卡`system/ime/`目录。标准界面字体仍放在`fonts/`；推荐保留项目提供的完整`PicoSans-Medium.ttf`，以显示完整中文候选。
+「设置 → 系统与设备 → 输入法」显示已安装和在线版本。已联网时进入页面会自动检查。未安装时可选「下载词库」，在线版本较新时可选「更新词库」。联网检查失败时可重试。没有发布版本号的旧包显示「早期版本」。词库固定为 TF 卡的 `system/ime/pinyin.ifdict`，固件按需读取候选。设备校验包内版本和 SHA-256 后再替换同名词库。也可[手动下载 1.0](https://ifink.revcloud.top/resources/ime/3a4378e5bbdc/pinyin.ifdict)并覆盖同名文件，约 9.3 MiB。
+
+中文版支持两到四字的全拼词组，例如 `wenjian` →「文件」。英文模式在普通文本框输入至少三个字母后可选词补齐，点候选才插入剩余字母。密码、账号和专用地址等输入不提供英文补全。中英词库离线运行，词序由词库决定。旧格式词库在同一位置仍可提供中文词组，更新时由新版原位替换。词库缺失或读不到时，中文退回单字输入，英文仍可逐字输入。
+
+词库由既有 pypinyin 数据、CC-CEDICT 词头及拼音、ECDICT 英文词频生成，许可随包保存并[单独提供](https://ifink.revcloud.top/resources/ime/3a4378e5bbdc/NOTICE.txt)。发布新词库时，使用 `tools/build_keyboard_dictionary.py --version` 生成 `pinyin.ifdict`、`NOTICE.txt` 和 `latest.json`。先上传词库与许可到 `/resources/ime/<SHA-256 前 12 位>/` 并回读校验，再原子替换 `/resources/ime/latest.json`。同一个发布版本保持相同内容和摘要。
+
+Install under Settings → System / Device → Keyboard. The page shows the installed and online versions and offers an update when the online release is newer. The resource always lives at `system/ime/pinyin.ifdict`. Updates replace it after verification. It adds 2–4 character full-pinyin phrases and selectable English completions after three typed letters in general text fields. The same path supports the legacy Chinese-only format until it is updated.
+
+## 旧版词库源数据 / Legacy phrase source data
+
+新版生成器以 [旧版词库及许可](../assets/ime/) 为数据源。标准界面字体放在 `fonts/`，可安装标准字库以扩大中文候选的字形覆盖。
 
 Copy `pinyin.ifdict` and its license from [resources](../assets/ime/) to TF `/system/ime/`. Keep the full `PicoSans-Medium.ttf` in `/fonts/` for Chinese candidate coverage.
 

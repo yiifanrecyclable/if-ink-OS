@@ -52,6 +52,24 @@ int main(void) {
     assert(t.blocks[1].align == 2 && t.blocks[1].indent_percent == 200);
     assert(t.blocks[1].margin_after_percent == 25);
     html_text_free(&t);
+    const char *scope_css =
+        "p{text-align:justify} div.jacket p{text-align:center} "
+        "div.jacket>p{margin-top:1em} p.quote{text-align:right} "
+        "h1:is(h2,p,h3){text-align:right} p + p{text-align:right} "
+        "@media screen{h1{margin-top:2em}p{text-align:center}}";
+    const char *scope_html =
+        "<body><p>Before</p><div class='book jacket'>"
+        "<p>Direct<br>child</p><section><p>Nested</p></section></div>"
+        "<div class='jacket-extra'><p>Outside</p></div><p class='quote'>Quote</p>"
+        "<p class='plain'>After</p></body>";
+    assert(html_to_blocks_with_css(scope_html, strlen(scope_html), scope_css, strlen(scope_css), &t) == ESP_OK);
+    assert(t.count == 7 && !strcmp(t.utf8, "Before\nDirect\nchild\nNested\nOutside\nQuote\nAfter"));
+    assert(t.blocks[0].align == HTML_ALIGN_DEFAULT);
+    assert(t.blocks[1].align == HTML_ALIGN_CENTER && t.blocks[1].margin_before_percent == 100);
+    assert(t.blocks[3].align == HTML_ALIGN_CENTER && t.blocks[3].margin_before_percent == 0);
+    assert(t.blocks[4].align == HTML_ALIGN_DEFAULT && t.blocks[5].align == HTML_ALIGN_RIGHT);
+    assert(t.blocks[6].align == HTML_ALIGN_DEFAULT);
+    html_text_free(&t);
     t = parse("<p style='text-align:left'>Left</p><p style='text-align:start'>Start</p>"
               "<p style='text-align:justify'>Justify</p><p>Default</p>",
               "Left\nStart\nJustify\nDefault");

@@ -22,6 +22,7 @@
 #include "ui_wallpaper.h"
 #include "app_font_context.h"
 #include "ui_standard_font.h"
+#include "ui_dictionary_catalog.h"
 #include "standard_font_install.h"
 extern const uint8_t simulator_loading[] asm("_binary_loading_4bpp_bin_start");
 #include "settings.h"
@@ -57,6 +58,9 @@ int simulator_document_row_top(void);
 const char *simulator_document_page_first(void);
 int simulator_document_row_height(void);
 void simulator_pindou(uint8_t *fb,const char *events);
+void simulator_dictionary_app(uint8_t *fb,const char *events);
+int simulator_dictionary_app_value(unsigned item);
+const char *simulator_dictionary_app_text(unsigned item);
 void simulator_files(uint8_t *fb,int view,int folder,const char *dir,const char *events);
 const char *simulator_book_path(void);
 bool simulator_shelf_indexed(void);
@@ -294,6 +298,7 @@ int main(int argc, char **argv) {
     list_titles(argv[6], items, &count);
     size_t pages = 1;
     int settings_page=-1;
+    const bool dictionary_app = !strcmp(argv[1],"dictionary-app");
     int transfer_view=-1;
     int err = 0;
     bool font_probe=!strcmp(argv[1],"font-probe");
@@ -310,6 +315,7 @@ int main(int argc, char **argv) {
     }
     else if(!strcmp(argv[1],"cloud-0"))simulator_cloud(fb,argv[2],atoi(argv[3]),argc>=11?argv[10]:"");
     else if(!strncmp(argv[1],"settings",8)){simulator_cloud_load(argv[2]);settings_page=simulator_settings(fb,argv[1][8]=='-'?atoi(argv[1]+9):0,atoi(argv[3]),argc>=11?argv[10]:"");}
+    else if(dictionary_app) simulator_dictionary_app(fb,argc>=11?argv[10]:"");
     else if(!strcmp(argv[1],"cyber-beads")) simulator_pindou(fb,argc>=11?argv[10]:"");
     else if(!strncmp(argv[1],"files-",6)) simulator_files(fb,atoi(argv[1]+6),atoi(argv[3]),argc==12?argv[11]:"",argc>=11?argv[10]:"");
     else if(!strncmp(argv[1],"transfer-",9))transfer_view=simulator_transfer(fb,atoi(argv[1]+9),atoi(argv[3]),argc>=11?argv[10]:"");
@@ -339,6 +345,47 @@ int main(int argc, char **argv) {
     printf(",\"standard_font_setup\":[%d,%d,%d]",
            ui_standard_font_visible(STANDARD_FONT_HOME),ui_standard_font_visible(STANDARD_FONT_SETTINGS),
            standard_font_status().state);
+    printf(",\"dictionary_setup\":[%d,%d]",
+           ui_standard_font_visible(STANDARD_DICTIONARY_HOME),ui_dictionary_catalog_visible());
+    if (settings_page==35) {
+        printf(",\"input_suggestions\":[%d,%d]",app_settings_input_suggestions(false),
+               app_settings_input_suggestions(true));
+        extern const char *simulator_input_dictionary_label(int item);
+        printf(",\"input_dictionary_labels\":[");
+        for (int i=0; i<3; ++i) {
+            if (i) putchar(',');
+            json_string(simulator_input_dictionary_label(i));
+        }
+        putchar(']');
+    }
+    if (dictionary_app) {
+        printf(",\"dictionary_app\":[%d,%d,%d,%d",simulator_dictionary_app_value(0),
+               simulator_dictionary_app_value(1),simulator_dictionary_app_value(2),simulator_dictionary_app_value(3));
+        for (unsigned i=0;i<5;++i) { putchar(','); json_string(simulator_dictionary_app_text(i)); }
+        putchar(']');
+    }
+    extern bool simulator_dictionary_open(void);
+    extern int simulator_dictionary_result(void);
+    extern const char *simulator_dictionary_word(void), *simulator_dictionary_definition(void),
+                      *simulator_dictionary_pronunciation(void);
+    printf(",\"dictionary_open\":%s,\"dictionary_result\":%d,\"dictionary_word\":",
+           simulator_dictionary_open()?"true":"false",simulator_dictionary_result());
+    json_string(simulator_dictionary_word());
+    printf(",\"dictionary_definition\":"); json_string(simulator_dictionary_definition());
+    printf(",\"dictionary_pronunciation\":"); json_string(simulator_dictionary_pronunciation());
+    extern int simulator_dictionary_geometry(unsigned item);
+    printf(",\"dictionary_geometry\":[");
+    for (unsigned i=0;i<14;++i) printf("%s%d",i?",":"",simulator_dictionary_geometry(i));
+    printf("]");
+    extern const char *simulator_dictionary_name(void), *simulator_dictionary_label(void),
+                      *simulator_dictionary_target(void);
+    printf(",\"dictionary_name\":"); json_string(simulator_dictionary_name());
+    printf(",\"dictionary_label\":"); json_string(simulator_dictionary_label());
+    printf(",\"dictionary_target\":"); json_string(simulator_dictionary_target());
+    extern unsigned simulator_dictionary_catalog_value(int item);
+    printf(",\"dictionary_catalog\":[");
+    for (int i=0;i<14;++i) printf("%s%u",i?",":"",simulator_dictionary_catalog_value(i));
+    printf("]");
     printf(",\"wifi_station_ready\":%s",standard_font_wifi_ready()?"true":"false");
     extern bool simulator_transfer_forget_open(void),simulator_transfer_saved_wifi(void);
     extern int simulator_transfer_forget_card_top(void);
@@ -404,6 +451,8 @@ int main(int argc, char **argv) {
     extern unsigned simulator_reader_bookmark_count(void);printf(",\"reader_bookmark_count\":%u",simulator_reader_bookmark_count());
     printf(",\"reader_margin\":%d,\"reader_offset\":%zu,\"reader_controls_geometry\":[%d,%d,%d],\"reader_shortcuts\":[",simulator_reader_margin(),simulator_reader_offset(),simulator_reader_control_geometry(0),simulator_reader_control_geometry(1),simulator_reader_control_geometry(2));
     for(unsigned i=0;i<12;++i){if(i)printf(",");printf("%u",simulator_reader_binding(i));}printf("]");
+    extern bool simulator_reader_hold_lookup(void);
+    printf(",\"reader_hold_lookup\":%s",simulator_reader_hold_lookup()?"true":"false");
     printf(",\"font_builtin\":%s,\"font_path\":",active_builtin?"true":"false");json_string(active_font);
     if(font_probe)printf(",\"font_text_covered\":%s,\"builtin_text_covered\":%s",font_text_covered?"true":"false",builtin_text_covered?"true":"false");
     printf(",\"ui_body_px\":%d,\"ui_title_px\":%d,\"ui_caption_px\":%d,\"ui_row_height\":%d,\"ui_detail_height\":%d,\"document_rows\":%d,\"document_row_step\":%d,\"home_geometry\":[",ui_text_effective_px(UI_TEXT_BODY),ui_text_effective_px(UI_TEXT_TITLE),ui_text_effective_px(UI_TEXT_CAPTION),ui_list_row_height(false),ui_list_row_height(true),simulator_document_rows(),simulator_document_row_height());

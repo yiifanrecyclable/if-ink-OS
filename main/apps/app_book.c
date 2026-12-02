@@ -82,6 +82,7 @@
 #include "app_content_open.h"
 #include "app_registry.h"
 #include "book_layout.h"
+#include "offline_dictionary.h"
 #include "book_bookmarks.h"
 #include "book_hyphen.h"
 #include "book_cover.h"
@@ -710,6 +711,19 @@ typedef struct {
     char text[]; // Title, NUL, then the note body.
 } reader_note_card_t;
 static reader_note_card_t *s_note_card;
+static struct {
+    bool open;
+    int x, y;
+    unsigned page, pages;
+    EpdRect card;
+    dictionary_range_t range;
+    book_selection_t selection;
+    dictionary_result_t result;
+    char name[DICTIONARY_NAME_MAX], switch_to[DICTIONARY_NAME_MAX];
+    char word[DICTIONARY_WORD_MAX];
+    char pronunciation[DICTIONARY_PRONUNCIATION_MAX];
+    char definition[DICTIONARY_TEXT_MAX];
+} s_dictionary;
 static html_link_t *s_chapter_links;
 static size_t s_chapter_link_count;
 static html_positions_t s_chapter_positions;
@@ -2025,6 +2039,7 @@ static void draw_landscape_body(uint8_t *fb, size_t page, bool example) {
 }
 
 #include "reader_landscape_ui.h"
+#include "reader_dictionary_ui.h"
 
 static void draw_landscape_reader(app_ctx_t *ctx, uint8_t *fb, size_t page, bool keep_background) {
     if (!wide_panel_open()) { draw_landscape_body(fb, page, false); return; }
@@ -2063,6 +2078,7 @@ static void draw_reader(app_ctx_t *ctx,uint8_t *fb,size_t page) {
         draw_reader_outer(fb, page);
     }
     if (s_note_card) draw_reader_note_card(fb, s_note_card);
+    if (s_dictionary.open) draw_reader_dictionary(fb);
 }
 // 在行/表格块边界停止，屏幕推送结束即可交还字体锁；4ms是软空闲预算。/ Stop at row/table boundaries after output; 4ms is a soft idle budget.
 #define BOOK_PREP_RESERVE (1024u*1024u)
@@ -2090,7 +2106,7 @@ static void ensure_prep(void) {
     if(!s_prep_task&&s_draw_lock&&s_prep_done&&s_next_fb&&xTaskCreatePinnedToCore(prep_task,"book_prep",12*1024,NULL,3,&s_prep_task,1)!=pdPASS)s_prep_task=NULL;
 }
 static bool kick_prep(void) {
-    if(reader_landscape()||s_view!=READING||!s_text||s_toolbar||s_note_card||s_clear_confirm||s_reader_panel!=READER_PANEL_NONE||s_page+1>=book_layout_page_count()||
+    if(reader_landscape()||s_view!=READING||!s_text||s_toolbar||s_note_card||s_dictionary.open||s_clear_confirm||s_reader_panel!=READER_PANEL_NONE||s_page+1>=book_layout_page_count()||
        book_layout_page_image(s_page+1)>=0||book_layout_page_image_count(s_page+1)>0)return false;
     int target=(int)s_page+1;
     if(s_next_page==target&&s_next_generation==book_layout_generation())return false;
@@ -2111,7 +2127,7 @@ static bool reader_prefetch_resume(size_t page) {
     return s_next_page==(int)page&&s_next_generation==book_layout_generation();
 }
 static void reader_prefetch_idle(app_ctx_t *ctx) {
-    if(reader_landscape()||s_view!=READING||!s_text||s_toolbar||s_note_card||s_clear_confirm||s_reader_panel!=READER_PANEL_NONE||ctx->consumed||ctx->request_app||ctx->request_menu||
+    if(reader_landscape()||s_view!=READING||!s_text||s_toolbar||s_note_card||s_dictionary.open||s_clear_confirm||s_reader_panel!=READER_PANEL_NONE||ctx->consumed||ctx->request_app||ctx->request_menu||
        (ctx->touch&&ctx->touch->touched)||s_prep_page!=(int)s_page+1||s_next_page==s_prep_page)return;
     lock_draw();int64_t deadline=esp_timer_get_time()+4000;
     for(unsigned row=0;row<8;++row)if(reader_prefetch_step()!=0||esp_timer_get_time()>=deadline)break;
@@ -2413,6 +2429,7 @@ static void track_ticket_stats(app_ctx_t* ctx) {
     if (s_stats_pending_ms >= 30000) flush_ticket_stats();
 }
 static void free_book(void) {
+    s_dictionary.open = false;
     reader_note_card_close();
     book_layout_set_links(NULL, 0);
     for (size_t i = 0; i < s_chapter_link_count; ++i) free(s_chapter_links[i].href);
@@ -4513,6 +4530,159 @@ static void reader_landscape_point(uint16_t *x, uint16_t *y) {
     *y = s_reader_landscape_reverse ? portrait_x : UI_LOCK_WIDTH - 1 - portrait_x;
 }
 
+static void reader_dictionary_default(bool chinese) {
+    dictionary_default(chinese ? "zh" : "en", app_settings_dictionary_default(chinese),s_dictionary.name);
+}
+
+static bool reader_dictionary_chinese(const char *word) {
+    for (const char *at = word, *end = word + strlen(word); at < end;) {
+        size_t bytes;
+        uint32_t cp = book_word_cp(at,end,&bytes);
+        if (dictionary_lookup_character(cp)) return dictionary_han(cp);
+        at += bytes;
+    }
+    return false;
+}
+
+static void reader_dictionary_lookup(const size_t *offset) {
+    s_dictionary.page = 0;
+    s_dictionary.definition[0] = s_dictionary.pronunciation[0] = 0;
+    if (!s_dictionary.name[0]) {
+        s_dictionary.result = DICTIONARY_NOT_FOUND;
+    } else if (offset) {
+        s_dictionary.result = dictionary_lookup_range(s_dictionary.name,s_text,s_text_len,
+            *offset,s_dictionary.word,s_dictionary.definition,&s_dictionary.range);
+    } else {
+        s_dictionary.result = dictionary_lookup(s_dictionary.name,s_dictionary.word,s_dictionary.definition);
+    }
+    bool chinese = reader_dictionary_chinese(s_dictionary.word);
+    if (s_dictionary.result == DICTIONARY_FOUND) {
+        if (chinese) (void)dictionary_mark_pinyin(s_dictionary.definition,sizeof(s_dictionary.definition));
+        (void)dictionary_take_pronunciation(s_dictionary.definition,chinese,s_dictionary.pronunciation);
+    }
+    (void)dictionary_catalog(chinese ? "zh" : "en",s_dictionary.name,s_dictionary.switch_to);
+    if (!strcmp(s_dictionary.name,s_dictionary.switch_to)) s_dictionary.switch_to[0] = 0;
+}
+
+static app_redraw_t reader_dictionary_open(uint16_t x, uint16_t y) {
+    if (!s_text || s_reader_language == CONTENT_LANGUAGE_VIETNAMESE) return APP_REDRAW_NONE;
+    EpdRect body = body_rect();
+    if (!ui_rect_hit(body, x, y)) return APP_REDRAW_NONE;
+    size_t offset;
+    lock_draw();
+    bool hit = book_layout_word_at(s_page, body, s_px, x, y, &offset);
+    unlock_draw();
+    if (!hit || !dictionary_word_range(s_text, s_text_len, offset, s_dictionary.word, &s_dictionary.range))
+        return APP_REDRAW_NONE;
+    s_dictionary.x = x;
+    s_dictionary.y = y;
+    reader_dictionary_default(reader_dictionary_chinese(s_dictionary.word));
+    reader_dictionary_lookup(&offset);
+    lock_draw();
+    book_layout_selection(s_page,body,s_px,s_dictionary.range.start,s_dictionary.range.end,
+                          &s_dictionary.selection);
+    unlock_draw();
+    if (!s_dictionary.selection.count) return APP_REDRAW_NONE;
+    s_dictionary.open = true;
+    return APP_REDRAW_PAGE;
+}
+
+static size_t reader_dictionary_step(size_t offset, size_t limit, int direction) {
+    while (offset != limit) {
+        if (direction > 0) {
+            size_t bytes;
+            (void)book_word_cp(s_text+offset,s_text+limit,&bytes);
+            offset += bytes;
+            if (offset == limit || s_text[offset] != ' ') break;
+        } else {
+            do { --offset; } while (offset > limit && ((unsigned char)s_text[offset] & 0xc0) == 0x80);
+            if (s_text[offset] != ' ') break;
+        }
+    }
+    return offset;
+}
+
+static app_redraw_t reader_dictionary_adjust(int side, int direction) {
+    dictionary_range_t range = s_dictionary.range;
+    size_t low = book_layout_page_start_offset(s_page);
+    size_t high = s_page+1 < book_layout_page_count() ?
+        book_layout_page_start_offset(s_page+1) : s_text_len;
+    if (!side) {
+        size_t limit = direction < 0 ? low : range.end;
+        if (limit > range.start && direction < 0) return APP_REDRAW_NONE;
+        range.start = reader_dictionary_step(range.start,limit,direction);
+    } else {
+        size_t limit = direction < 0 ? range.start : high;
+        if (limit < range.end && direction > 0) return APP_REDRAW_NONE;
+        if (direction > 0)
+            while (range.end < limit && s_text[range.end] == ' ') ++range.end;
+        range.end = reader_dictionary_step(range.end,limit,direction);
+        while (range.end > range.start && s_text[range.end-1] == ' ') --range.end;
+    }
+    if ((range.start == s_dictionary.range.start && range.end == s_dictionary.range.end) ||
+        range.start >= range.end || memchr(s_text+range.start,'\n',range.end-range.start))
+        return APP_REDRAW_NONE;
+    char word[DICTIONARY_WORD_MAX];
+    if (!dictionary_selection_key(s_text,s_text_len,range,word)) return APP_REDRAW_NONE;
+    book_selection_t selection;
+    lock_draw();
+    book_layout_selection(s_page,body_rect(),s_px,range.start,range.end,&selection);
+    unlock_draw();
+    if (!selection.count || reader_dictionary_limit(reader_dictionary_bounds(&selection)).height <
+        reader_dictionary_minimum_height())
+        return APP_REDRAW_NONE;
+    bool chinese = reader_dictionary_chinese(word);
+    bool was_chinese = reader_dictionary_chinese(s_dictionary.word);
+    s_dictionary.selection = selection;
+    s_dictionary.range = range;
+    strcpy(s_dictionary.word,word);
+    if (chinese != was_chinese) reader_dictionary_default(chinese);
+    reader_dictionary_lookup(NULL);
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t reader_dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+    (void)ctx;
+    if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+    uint16_t x = ev->x0, y = ev->y0, end_x = ev->x, end_y = ev->y;
+    if (reader_landscape()) {
+        if (x >= UI_LOCK_WIDTH || y >= UI_LOCK_HEIGHT || end_x >= UI_LOCK_WIDTH || end_y >= UI_LOCK_HEIGHT)
+            return APP_REDRAW_NONE;
+        reader_landscape_point(&x,&y);
+        reader_landscape_point(&end_x,&end_y);
+    }
+    EpdRect card = s_dictionary.card;
+    if (!ui_rect_hit(card,x,y) && !ui_rect_hit(card,end_x,end_y)) {
+        s_dictionary.open = false;
+        return APP_REDRAW_PAGE;
+    }
+    for (int side = 0; side < 2; ++side) {
+        for (int direction = -1; direction <= 1; direction += 2) {
+            EpdRect arrow = reader_dictionary_adjust_rect(card,side,direction);
+            if (ui_rect_hit(arrow,x,y) && ui_rect_hit(arrow,end_x,end_y))
+                return reader_dictionary_adjust(side,direction);
+        }
+    }
+    EpdRect change = reader_dictionary_switch_rect(card);
+    if (s_dictionary.switch_to[0] && ui_rect_hit(change,x,y) && ui_rect_hit(change,end_x,end_y)) {
+        strcpy(s_dictionary.name,s_dictionary.switch_to);
+        reader_dictionary_lookup(NULL);
+        return APP_REDRAW_PAGE;
+    }
+    if (s_dictionary.pages > 1) {
+        for (int direction = -1; direction <= 1; direction += 2) {
+            EpdRect arrow = reader_dictionary_arrow_rect(card,direction);
+            int page = (int)s_dictionary.page+direction;
+            if (page >= 0 && (unsigned)page < s_dictionary.pages &&
+                ui_rect_hit(arrow,x,y) && ui_rect_hit(arrow,end_x,end_y)) {
+                s_dictionary.page = (unsigned)page;
+                return APP_REDRAW_PAGE;
+            }
+        }
+    }
+    return APP_REDRAW_NONE;
+}
+
 static app_redraw_t reader_note_card_gesture(const ui_gesture_event_t *event) {
     if (event->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     uint16_t x0 = event->x0, y0 = event->y0, x = event->x, y = event->y;
@@ -5335,6 +5505,11 @@ static int reader_page_key_direction(int key) {
 }
 
 static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+    if (s_dictionary.open) {
+        if (key != UI_KEY_2) return APP_REDRAW_NONE;
+        s_dictionary.open = false;
+        return APP_REDRAW_PAGE;
+    }
     if (s_note_card) {
         if (key != UI_KEY_2) return APP_REDRAW_NONE;
         reader_note_card_close();
@@ -5498,7 +5673,7 @@ static book_subtoc_update_t reader_toc_idle(const app_ctx_t *ctx) {
 static app_redraw_t on_tick(app_ctx_t* ctx) {
     track_ticket_stats(ctx);
     const cst836u_touch_t *touch=ctx->touch;
-    bool multi_enabled=s_view==READING&&!s_toolbar&&!s_note_card&&!s_clear_confirm&&!ctx->consumed;
+    bool multi_enabled=s_view==READING&&!s_toolbar&&!s_note_card&&!s_dictionary.open&&!s_clear_confirm&&!ctx->consumed;
     if(multi_enabled&&touch&&touch->count==2)multi_enabled=reader_body_hit(touch->points[0].x,touch->points[0].y)&&reader_body_hit(touch->points[1].x,touch->points[1].y);
     bool was_multi_active=s_reader_multi.active,was_multi_blocked=s_reader_multi.blocked;
     int multi=reader_multi_feed(&s_reader_multi,multi_enabled,touch&&touch->touched,touch?touch->count:0,
@@ -5619,6 +5794,7 @@ static void before_lock(app_ctx_t* ctx) {
     book_shelf_index_audit_stop();
     reader_stop_landscape_sensor(ctx);
     reader_note_card_close();
+    s_dictionary.open = false;
     if (s_view == READING) (void)reader_close_note(ctx);
     s_progress_drag=false;
     s_reader_slider=-1;

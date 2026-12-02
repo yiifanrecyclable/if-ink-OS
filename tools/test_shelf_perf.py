@@ -45,6 +45,7 @@ int main(int argc,char **argv){assert(argc==2);unsigned before=logs();
  if(!strcmp(argv[1],"r1t6"))strcpy(descriptor.version,"0.2.1-beta-r1t6");
  if(!strcmp(argv[1],"beta3t1"))strcpy(descriptor.version,"0.2.2-beta.3t1");
  if(!strcmp(argv[1],"beta3t2"))strcpy(descriptor.version,"0.2.2-beta.3t2");
+ if(!strcmp(argv[1],"027-beta5t"))strcpy(descriptor.version,"0.2.7-beta.5t");
  if(!strcmp(argv[1],"beta3t"))strcpy(descriptor.version,"0.2.4-beta3t");
  if(!strcmp(argv[1],"beta4t"))strcpy(descriptor.version,"0.2.4-beta4t");
  if(!strcmp(argv[1],"beta5t"))strcpy(descriptor.version,"0.2.4-beta5t");
@@ -113,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix='shelf-perf-',dir=R/'build') as tmp:
  cmd=['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-DIFINK_INKBUDDY=1','-DSHELF_PERF_HOST_TEST','-DPICO_SIM_CARD_PATH="unused"','-include',str(R/'tools/simulator/fs.h'),'-I'+str(headers),'-I'+str(R/'tools/simulator/include'),'-I'+str(R/'main'),'-I'+str(R/'main/apps'),str(p/'test.c'),str(R/'main/shelf_perf.c'),str(R/'tools/simulator/fs.c'),'-o',str(p/'test')]
  subprocess.run(cmd,check=True)
  shelf_modes=('beta2t','beta3t','beta4t','beta5t','beta6t','beta7t','beta8t','beta9t')
- for mode in ('normal','t2','t3','t4','t5','t6','t7','r1t2','r1t3','r1t4','r1t5','r1t6','beta3t1','beta3t2',*shelf_modes,'full','expiry','formal','oom'):
+ for mode in ('normal','t2','t3','t4','t5','t6','t7','r1t2','r1t3','r1t4','r1t5','r1t6','beta3t1','beta3t2','027-beta5t',*shelf_modes,'full','expiry','formal','oom'):
   card=p/mode;card.mkdir();env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'ASAN_OPTIONS':'detect_leaks=0'}
   subprocess.run([str(p/'test'),mode],env=env,check=True)
   logs=list(card.glob('diagnostics/*.csv'))
@@ -122,6 +123,7 @@ with tempfile.TemporaryDirectory(prefix='shelf-perf-',dir=R/'build') as tmp:
   if mode in ('r1t2','r1t3','r1t4','r1t5','r1t6'):version=mode
   if mode in shelf_modes:version=mode
   expected='0.2.4-'+mode if mode in shelf_modes else '0.2.2-beta.3t1' if mode=='beta3t1' else '0.2.2-beta.3t2' if mode=='beta3t2' else '0.2.1-beta-'+version if mode in ('r1t2','r1t3','r1t4','r1t5','r1t6') else '0.2.0-'+version
+  if mode=='027-beta5t':expected,version='0.2.7-beta.5t','beta.5t'
   assert len(logs)==1;raw=logs[0].read_text();assert raw.startswith('# shelf_perf schema=1 version='+expected+' ');assert raw.endswith('# complete=1\n')
   assert logs[0].name=='shelf-perf-'+version+'-0001.csv'
   rows=list(csv.DictReader(io.StringIO('\n'.join(line for line in raw.splitlines() if not line.startswith('#')))))

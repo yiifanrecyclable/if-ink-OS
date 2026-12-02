@@ -33,6 +33,7 @@
 #include "read_pico_sd.h"
 #include "read_pico_transfer.h"
 #include "book/book_history_backup.h"
+#include "book/offline_dictionary.h"
 #include "cloud/cloud_config.h"
 #include "ui/ui_wallpaper_rotation.h"
 #include "ui/ui_i18n.h"
@@ -40,7 +41,13 @@
 #define TAG "settings"
 #define NVS_NS "read_pico"
 #define NVS_KEY_FONT_SETUP "font_setup"
+#define NVS_KEY_DICTIONARY_SETUP "dict_setup"
 static bool s_standard_font_prompt, s_settings_namespace_missing;
+static bool s_dictionary_prompt;
+static const char *const s_dictionary_keys[] = {"dict_en", "dict_zh"};
+static char s_dictionary_defaults[2][DICTIONARY_NAME_MAX];
+#define NVS_KEY_IME_OPTIONS "ime_options"
+static uint8_t s_ime_disabled;
 #define NVS_KEY_SLEEP "sleep"
 #define NVS_KEY_SHUTDOWN_MODE "shutdown"
 #define NVS_KEY_HOME_FULL "home_full"
@@ -217,6 +224,9 @@ static uint8_t valid_book_px(uint8_t px) {
 
 void app_settings_init(void) {
     s_standard_font_prompt = s_settings_namespace_missing = false;
+    s_dictionary_prompt = false;
+    s_ime_disabled = 0;
+    memset(s_dictionary_defaults, 0, sizeof(s_dictionary_defaults));
     esp_err_t err = nvs_flash_init();s_nvs_init_error=err;
     // 设置分区异常时保留原数据供恢复，绝不因空间不足自动擦除用户资料。
     // Preserve settings on NVS errors; a full partition must never silently erase profile data.
@@ -238,6 +248,17 @@ void app_settings_init(void) {
     }
     uint8_t font_setup = 0;
     s_standard_font_prompt = nvs_get_u8(h,NVS_KEY_FONT_SETUP,&font_setup) == ESP_OK && font_setup == 1;
+    uint8_t dictionary_setup = 0;
+    s_dictionary_prompt = nvs_get_u8(h,NVS_KEY_DICTIONARY_SETUP,&dictionary_setup) == ESP_OK &&
+                          dictionary_setup == 1;
+    uint8_t ime_disabled = 0;
+    if (nvs_get_u8(h,NVS_KEY_IME_OPTIONS,&ime_disabled) == ESP_OK && ime_disabled <= 3)
+        s_ime_disabled = ime_disabled;
+    for (unsigned i = 0; i < 2; ++i) {
+        size_t size = sizeof(s_dictionary_defaults[i]);
+        if (settings_read_str(h,s_dictionary_keys[i],s_dictionary_defaults[i],&size) != ESP_OK)
+            s_dictionary_defaults[i][0] = 0;
+    }
     uint8_t language=APP_LANGUAGE_ZH;
     s_language=APP_LANGUAGE_ZH;
     if(settings_read_u8(h,NVS_KEY_LANGUAGE,&language)==ESP_OK && language<=APP_LANGUAGE_EN)s_language=(app_language_t)language;
@@ -786,9 +807,12 @@ void app_settings_begin_standard_font_setup(void) {
     if (!s_settings_namespace_missing) return;
     s_settings_namespace_missing = false;
     s_standard_font_prompt = true;
+    s_dictionary_prompt = true;
     // Persist Pending before the user can make other settings changes, even with no card.
     if (settings_storage_put_u8(NVS_NS,NVS_KEY_FONT_SETUP,1) != ESP_OK)
         ESP_LOGW(TAG,"Could not persist the first-boot font offer");
+    if (settings_storage_put_u8(NVS_NS,NVS_KEY_DICTIONARY_SETUP,1) != ESP_OK)
+        ESP_LOGW(TAG,"Could not persist the first-boot dictionary offer");
 }
 
 void app_settings_dismiss_standard_font_prompt(void) {
@@ -797,6 +821,39 @@ void app_settings_dismiss_standard_font_prompt(void) {
     if (settings_storage_put_u8(NVS_NS,NVS_KEY_FONT_SETUP,0) != ESP_OK)
         ESP_LOGW(TAG,"Could not persist the standard-font offer dismissal");
 }
+bool app_settings_dictionary_prompt_pending(void) { return s_dictionary_prompt; }
+
+void app_settings_dismiss_dictionary_prompt(void) {
+    if (!s_dictionary_prompt) return;
+    s_dictionary_prompt = false;
+    if (settings_storage_put_u8(NVS_NS,NVS_KEY_DICTIONARY_SETUP,0) != ESP_OK)
+        ESP_LOGW(TAG,"Could not persist the dictionary offer dismissal");
+}
+bool app_settings_input_suggestions(bool english) {
+    return !(s_ime_disabled & (1u << english));
+}
+
+esp_err_t app_settings_set_input_suggestions(bool english, bool enabled) {
+    const uint8_t bit = 1u << english;
+    const uint8_t next = enabled ? s_ime_disabled & ~bit : s_ime_disabled | bit;
+    if (next == s_ime_disabled) return ESP_OK;
+    esp_err_t result = nvs_put_u8(NVS_KEY_IME_OPTIONS,next);
+    if (result == ESP_OK) s_ime_disabled = next;
+    return result;
+}
+
+const char *app_settings_dictionary_default(bool chinese) {
+    return s_dictionary_defaults[chinese];
+}
+
+esp_err_t app_settings_set_dictionary_default(bool chinese, const char *name) {
+    if (!name || strnlen(name,DICTIONARY_NAME_MAX) >= DICTIONARY_NAME_MAX) return ESP_ERR_INVALID_ARG;
+    if (!strcmp(name,s_dictionary_defaults[chinese])) return ESP_OK;
+    esp_err_t result = nvs_put_str(s_dictionary_keys[chinese],name);
+    if (result == ESP_OK) strcpy(s_dictionary_defaults[chinese],name);
+    return result;
+}
+
 bool app_settings_set_books_dir(const char* path) {
     return path && !strcmp(path,"/sdcard/books");
 }

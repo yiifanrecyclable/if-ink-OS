@@ -33,7 +33,7 @@
 #define EPUB_ID_CAP 128
 #define EPUB_TITLE_CAP 160
 #define EPUB_ENTRY_MAX (4u * 1024u * 1024u)
-#define EPUB_CACHE_VERSION 105u // 保存语言标签 / Persist the language hint
+#define EPUB_CACHE_VERSION 106u // 重新检查旧索引中的越南语标签。/ Recheck Vietnamese tags in older indexes.
 #define EPUB_META_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
 #define EPUB_CSS_FILE_MAX (128u * 1024u)
@@ -612,8 +612,9 @@ static size_t package_child_count(const char *text, size_t len,
 static bool language_tag_matches(span_t value, const char *language) {
     while (value.n && space(*value.p)) { ++value.p; --value.n; }
     while (value.n && space(value.p[value.n - 1])) --value.n;
-    return value.n >= 2 && !strncasecmp(value.p, language, 2) &&
-           (value.n == 2 || value.p[2] == '-');
+    size_t n = strlen(language);
+    return value.n >= n && !strncasecmp(value.p, language, n) &&
+           (value.n == n || value.p[n] == '-');
 }
 static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB_PATH_CAP], char nav[EPUB_PATH_CAP]) {
     char *text; size_t len; esp_err_t err = load_entry(book, zip_find(book->zip, opf), &text, &len);
@@ -646,7 +647,7 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
             language_tag = t.kind == XML_OPEN && !t.empty;
         if (language_tag && t.kind == XML_TEXT && t.depth == 3) {
             if (language_tag_matches(t.text, "en")) declares_english = true;
-            else if (language_tag_matches(t.text, "vi")) declares_vietnamese = true;
+            else if (language_tag_matches(t.text, "vi") || language_tag_matches(t.text, "vie")) declares_vietnamese = true;
             else other_language = true;
         }
         if (t.kind == XML_OPEN && local_name(t.name, "manifest")) manifest_depth = t.depth;

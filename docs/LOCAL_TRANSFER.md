@@ -19,11 +19,11 @@ The browser handles cropping and requests native previews after a 500ms pause. A
 
 ## 文件管理 / Files
 
-支持分页目录、上传、下载、新建文件夹、重命名、复制和删除。`books`、`markdown`、`fonts`、`pictures` 和两个图片子目录 `pictures/banner pic`、`pictures/wallpaper` 标有用途。固定目录本身不可改名、复制、删除或作为修改目标，目录内的文件可正常管理。老卡根目录下的 `banner pic` 仍受保护，原有素材和设置路径继续可用。分类上传使用 `books`、`markdown`、`fonts`、`pictures`。当前横幅图片和明确指定的字体受文件操作保护。
+支持分页目录、上传、下载、新建文件夹、重命名、复制和删除。`books`、`markdown`、`fonts`、`pictures` 和两个图片子目录 `pictures/banner pic`、`pictures/wallpaper` 标有用途。固定目录本身不可改名、复制、删除或作为修改目标，目录内的文件可正常管理。老卡根目录下的 `banner pic` 保留原有素材，用户可手动删除。分类上传使用 `books`、`markdown`、`fonts`、`pictures`。网页端会保护当前横幅图片及其所在目录，删除前请先更换或关闭正在使用的背景。
 
 Markdown 正文与附件可下载；上传或同名更新继续通过文档导入事务。受管目录的改名、复制和删除不在网页开放，请在设备内容页管理。隐藏缓存不可下载，普通下载仅作为附件发送。首版不提供在线编辑MD/TXT正文。
 
-Browsing, uploads/downloads, folder creation, rename/copy/delete are available. Active Banner resources are protected. Markdown uploads keep the validated document transaction; managed directories remain write-protected and document removal stays in the device UI. Hidden caches cannot be downloaded. General downloads are non-executable attachments. Inline document editing is not included.
+Browsing, uploads/downloads, folder creation, rename/copy/delete are available. The legacy `banner pic` at the card root keeps its existing files and can be deleted manually. The web manager protects active Banner resources and their parent folders. Markdown uploads keep the validated document transaction; managed directories remain write-protected and document removal stays in the device UI. Hidden caches cannot be downloaded. General downloads are non-executable attachments. Inline document editing is not included.
 
 ## 维护契约 / Maintenance contract
 

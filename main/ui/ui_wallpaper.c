@@ -158,7 +158,7 @@ bool ui_wallpaper_probe_image(const char *path,bool screen_ratio){
     FILE *f=fopen(path,"rb");if(!f){free(data);return false;}
     bool ok=fread(data,1,(size_t)st.st_size,f)==(size_t)st.st_size&&!ferror(f);if(fclose(f))ok=false;
     unsigned w=0,h=0;ok=ok&&book_image_dimensions(data,(size_t)st.st_size,png,&w,&h)&&w&&h&&(uint64_t)w*h<=8u*1024u*1024u;
-    if(ok&&screen_ratio){int64_t actual=(int64_t)w*UI_LOCK_HEIGHT,expected=(int64_t)h*UI_LOCK_WIDTH;ok=llabs(actual-expected)*100<=expected*5;}
+    if (ok && screen_ratio) ok = w * 2u >= h && w * 4u <= h * 3u;
     uint8_t test[64];if(ok)ok=book_image_grayscale(data,(size_t)st.st_size,png,8,8,test);
     free(data);return ok;
 }

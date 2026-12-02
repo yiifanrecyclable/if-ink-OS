@@ -105,6 +105,8 @@ ICONS = (
     "folder-image",      # 图片文件夹·组合图标 / Image folder composite
     "search",            # 内容页搜索 / content search
     "arrow-up-down",     # 内容页排序 / content sort
+    "book-a",            # 离线词典 / offline dictionary
+    "keyboard",          # 输入法 / keyboard settings
 )
 
 _NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
