@@ -24,9 +24,12 @@
 #include "app_content_open.h"
 #include "app_transfer_mode.h"
 #include "book_store.h"
+#include "book_index_cache.h"
 #include "book_progress.h"
 #include "content_library.h"
 #include "document_store.h"
+#include "offline_dictionary.h"
+#include "record_store_media.h"
 #include "book_title.h"
 #include "display.h"
 #include "e0470_epaper_waveform.h"
@@ -42,6 +45,7 @@
 #include "settings.h"
 #include "ttf_font.h"
 #include "app_font_context.h"
+#include "standard_font_install.h"
 #include "../font/font_path_policy.h"
 #include "ui_gesture.h"
 #include "ui_kit.h"
@@ -97,8 +101,10 @@ static void file_notice(const char *format,...){
 static char s_dir[288] = "/sdcard";
 static read_pico_sd_info_t s_sd;
 typedef enum { FILE_VIEW_LIST, FILE_VIEW_ACTIONS, FILE_VIEW_RENAME, FILE_VIEW_MOVE,
-               FILE_VIEW_WALLPAPER_PREVIEW, FILE_VIEW_FONT_PREVIEW, FILE_VIEW_BATCH } file_view_t;
+               FILE_VIEW_WALLPAPER_PREVIEW, FILE_VIEW_FONT_PREVIEW, FILE_VIEW_BATCH,
+               FILE_VIEW_OVERVIEW } file_view_t;
 static file_view_t s_view;
+static char s_storage_entry[sizeof(s_dir)];
 static bool s_picker,s_picker_rotation,s_picker_done,s_picker_grid,s_picker_preview_ok,s_picker_eligible;
 static uint8_t *s_picker_preview;
 static bool picker_current(const file_item_t *item);
@@ -123,6 +129,7 @@ static char s_editor[121], s_editor_ext[16], s_editor_notice[96];
 static ui_text_input_t s_text_input;
 static void scan_folder(int folder);
 static void rescan_current(void);
+static void storage_files_changed(const char *from, const char *to);
 // 仅图片查看返回时恢复浏览位置，普通进入应用仍从根界面开始。
 // Restore browser context only on an image return, not on a normal Apps entry.
 static struct {bool valid;int folder,page;char dir[288];} s_image_origin;
@@ -431,7 +438,7 @@ static esp_err_t copy_selected_item(char out_name[128]) {
     esp_err_t err = file_tree_copy(s_selected.path, destination, s_sd.free_bytes);
     if (err != ESP_OK) return err;
     copy_utf8(out_name, 128, candidate);
-    book_store_notify_changed();
+    storage_files_changed(NULL,destination);
     return ESP_OK;
 }
 
@@ -559,7 +566,7 @@ static app_redraw_t move_selected(void) {
     if(!s_sd.mounted){file_notice(UI_MSG("TF 卡不可用"));return APP_REDRAW_PAGE;}
     bool changed=false;
     const char *error=move_item(&s_selected,&changed);
-    if(changed)book_store_notify_changed();
+    if(changed)storage_files_changed(s_selected.path,s_dir);
     if(error){if(changed)leave_move(true);file_notice(error);return APP_REDRAW_PAGE;}
     leave_move(true);
     file_notice(UI_MSG("移动完成"));
@@ -578,6 +585,8 @@ static bool supported(int folder, const char *name) {
     if (folder == 1) return !strcasecmp(ext, ".jpg") || !strcasecmp(ext, ".jpeg") || !strcasecmp(ext, ".png");
     return !strcasecmp(ext, ".ttf");
 }
+
+#include "storage_overview.h"
 
 static int compare_files(const void *left, const void *right) {
     const file_item_t *a = left, *b = right;
@@ -688,14 +697,16 @@ static app_redraw_t batch_apply(bool move){
     }
     unsigned succeeded=0,failed=0;
     bool any_changed=false;
+    unsigned changed_categories=0;
     for(unsigned i=0;i<s_batch_count;++i){
         const file_item_t *item=&s_batch_items[i];
         bool changed=false;
         bool ok=batch_item_current(item)&&(move?move_item(item,&changed)==NULL:delete_batch_item(item,&changed));
         any_changed|=changed;
+        if(changed)changed_categories|=storage_path_categories(item->path);
         if(ok)++succeeded;else ++failed;
     }
-    if(any_changed)book_store_notify_changed();
+    if(any_changed)storage_notify_changed(changed_categories | (move ? storage_path_categories(s_dir) : 0));
     if(move)leave_move(any_changed);
     else{s_view=FILE_VIEW_LIST;s_batch_delete=false;rescan_current();}
     file_notice(UI_MSG("成功 %u 个，失败 %u 个"),succeeded,failed);
@@ -970,7 +981,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
     if(s_view==FILE_VIEW_FONT_PREVIEW){render_font_preview(fb);return;}
     if(s_picker&&s_view==FILE_VIEW_WALLPAPER_PREVIEW){picker_render_preview(fb);return;}
-    if (s_folder >= 0) {
+    if (s_view == FILE_VIEW_OVERVIEW) {
+        storage_draw(fb);
+    } else if (s_folder >= 0) {
         if(s_picker)picker_header(fb);
         else ui_nav_subpage_header(fb, s_view == FILE_VIEW_MOVE ? UI_MSG("选择目标文件夹") : names[s_folder], ui_text_effective_px(34));
         if(grid_available()){EpdRect toggle=grid_toggle_rect();ui_draw_icon(fb,toggle.x+toggle.width/2,toggle.y+toggle.height/2,42,grid_active()?UI_ICON_LIST:UI_ICON_LAYOUT_GRID,UI_GRAY_BLACK);}
@@ -1028,6 +1041,7 @@ static void on_enter(app_ctx_t *ctx) {
     batch_reset();
     s_now_ms=ctx->now_ms;ui_nav_notice_clear();s_status_area=(EpdRect){0};
     bool restore=s_image_restore&&s_image_origin.valid&&s_requested_folder<0;s_image_restore=false;
+    if(!restore)s_storage_entry[0]=0;
     s_folder = restore?s_image_origin.folder:s_requested_folder;s_requested_folder = -1;
     s_view = FILE_VIEW_LIST;
     s_confirm = FILE_CONFIRM_NONE;
@@ -1042,11 +1056,14 @@ static void on_enter(app_ctx_t *ctx) {
 }
 static void on_media_lost(app_ctx_t *ctx) {
     (void)ctx; s_status_area=(EpdRect){0};clear_thumbnails();batch_reset();s_folder = -1; s_count = 0; s_scan_pending = false;
-    s_view = FILE_VIEW_LIST; s_confirm = FILE_CONFIRM_NONE;
+    storage_close_walk();s_storage.initialized=false;s_storage_entry[0]=0;
+    if(s_view!=FILE_VIEW_OVERVIEW)s_view=FILE_VIEW_LIST;
+    s_confirm = FILE_CONFIRM_NONE;
     read_pico_sd_get_info(&s_sd);
 }
 static void on_media_ready(app_ctx_t *ctx) {
     (void)ctx;
+    s_storage.initialized=false;
     s_scan_pending = true;
 }
 static app_redraw_t on_tick(app_ctx_t *ctx) {
@@ -1057,9 +1074,10 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         epd_fill_rect(s_status_area,UI_GRAY_WHITE,ctx->fb);ui_nav_status(ctx->fb);
         return APP_REDRAW_AREA;
     }
-    if (!s_scan_pending) return APP_REDRAW_NONE;
+    if (!s_scan_pending) return s_view==FILE_VIEW_OVERVIEW ? storage_tick(ctx) : APP_REDRAW_NONE;
     if (read_pico_sd_get_info(&s_sd) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
     s_scan_pending = false;
+    if (s_view == FILE_VIEW_OVERVIEW) storage_check_revisions();
     if (s_folder >= 0) scan_folder(s_folder);
     else { s_count = 0; s_message[0] = 0; }
     if(s_image_restore_page>=0){int last=s_count?(s_count-1)/visible_rows():0;s_page=s_image_restore_page<last?s_image_restore_page:last;s_image_restore_page=-1;}
@@ -1100,18 +1118,18 @@ static void delete_selected(void) {
     bool released_font=!done&&ttf_font_release_path(old_path);
     if(!done)err=md?document_store_delete(old_path):file_tree_delete(old_path,file_deleted,NULL);
     esp_err_t refs=finish_file_edit(released_font);
-    if(refs!=ESP_OK){book_store_notify_changed();file_notice(UI_MSG("文件已变更，关联设置未完成，请重试"));return;}
+    if(refs!=ESP_OK){storage_files_changed(old_path,NULL);file_notice(UI_MSG("文件已变更，关联设置未完成，请重试"));return;}
     if(md&&err==ESP_OK)err=book_title_clear(old_path);
     if (err != ESP_OK) {
         s_confirm = FILE_CONFIRM_NONE;
         repair_deleted_directories();
-        book_store_notify_changed();
+        storage_files_changed(old_path,NULL);
         rescan_current();
         file_notice(UI_MSG("删除未完成，请检查 TF 卡"));
         return;
     }
     repair_deleted_directories();
-    book_store_notify_changed();
+    storage_files_changed(old_path,NULL);
     s_view = FILE_VIEW_LIST; s_confirm = FILE_CONFIRM_NONE;
     rescan_current();
     file_notice(s_selected.is_dir ? UI_MSG("文件夹已删除") : UI_MSG("文件已删除"));
@@ -1151,12 +1169,12 @@ static app_redraw_t save_rename(void) {
     if(!done)err=file_tree_move(old_path,destination);
     esp_err_t refs=finish_file_edit(released_font);
     if(err!=ESP_OK||refs!=ESP_OK){
-        if(err==ESP_OK)book_store_notify_changed();
+        if(err==ESP_OK)storage_files_changed(old_path,destination);
         file_notice(refs!=ESP_OK?UI_MSG("文件已变更，关联设置未完成，请重试"):UI_MSG("重命名失败，请检查 TF 卡"));
         return APP_REDRAW_PAGE;
     }
     notify_moved_tree(old_path, destination, 0);
-    book_store_notify_changed();
+    storage_files_changed(old_path,destination);
     copy_utf8(s_selected.path, sizeof(s_selected.path), destination);
     copy_utf8(s_selected.name, sizeof(s_selected.name), name);
     s_view = FILE_VIEW_ACTIONS;
@@ -1428,13 +1446,52 @@ static app_redraw_t apps_turn(int direction) {
     return APP_REDRAW_PAGE;
 }
 
+static void open_storage_overview(void) {
+    s_view = FILE_VIEW_OVERVIEW;
+    s_folder = -1;
+    s_count = 0;
+    s_storage_entry[0] = 0;
+    strlcpy(s_dir,"/sdcard",sizeof(s_dir));
+    clear_thumbnails();
+    s_scan_pending = read_pico_sd_get_info(&s_sd) == ESP_ERR_NOT_FINISHED;
+    storage_check_revisions();
+    for (unsigned i = 0; i < STORAGE_CATEGORY_COUNT; ++i)
+        if ((s_storage.valid & (1u << i)) && s_storage.usage[i].incomplete) storage_dirty(1u << i);
+    if (!s_storage.total) s_storage.space_pending = true;
+}
+
+static app_redraw_t storage_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+    if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+    if (ui_nav_subpage_close_hit(ev)) {
+        storage_close_walk();
+        s_view = FILE_VIEW_LIST;
+        return APP_REDRAW_PAGE;
+    }
+    int tab = ui_nav_hit(ev->x0,ev->y0);
+    if (tab >= 0) {
+        if (ui_nav_hit(ev->x,ev->y) == tab) ui_nav_request(ctx,tab);
+        return APP_REDRAW_NONE;
+    }
+    if (!s_sd.mounted) return APP_REDRAW_NONE;
+    for (unsigned i = 0; i <= STORAGE_CATEGORY_COUNT; ++i) {
+        if (!file_tapped(storage_row(i),ev)) continue;
+        storage_close_walk();
+        const char *path = i == STORAGE_CATEGORY_COUNT ? "/sdcard" : storage_root(i);
+        strlcpy(s_storage_entry,path,sizeof(s_storage_entry));
+        strlcpy(s_dir,s_storage_entry,sizeof(s_dir));
+        s_view = FILE_VIEW_LIST;
+        s_folder = 3;
+        scan_folder(s_folder);
+        return APP_REDRAW_PAGE;
+    }
+    return APP_REDRAW_NONE;
+}
+
 static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
     extern const app_desc_t app_transfer, app_cloud, app_pindou, app_dictionary;
     switch (app) {
     case APP_TILE_STORAGE:
-        s_folder = 3;
-        copy_utf8(s_dir,sizeof(s_dir),"/sdcard");
-        scan_folder(s_folder);
+        open_storage_overview();
         return APP_REDRAW_PAGE;
     case APP_TILE_TRANSFER:
         app_transfer_request_method_picker();
@@ -1484,6 +1541,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_view == FILE_VIEW_BATCH) return batch_gesture(ev);
     if (s_view == FILE_VIEW_RENAME) return rename_gesture(ctx,ev);
     if (s_view == FILE_VIEW_FONT_PREVIEW) return font_preview_gesture(ctx,ev);
+    if (s_view == FILE_VIEW_OVERVIEW) return storage_gesture(ctx,ev);
     if (s_folder < 0 && s_view == FILE_VIEW_LIST) return apps_gesture(ctx,ev);
     if(ev->type==UI_GESTURE_TAP&&grid_available()&&ui_rect_hit(grid_toggle_rect(),ev->x0,ev->y0)){
         int first=s_page*visible_rows(),tree=image_tree(folder_root(s_folder));s_grid_modes[tree]=!s_grid_modes[tree];s_page=first/visible_rows();clear_thumbnails();return APP_REDRAW_PAGE;
@@ -1530,7 +1588,9 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_folder >= 0) {
         if (!long_press && ui_nav_subpage_close_hit(ev)) {
             batch_reset();
-            if (s_folder == 3 && strcmp(s_dir, "/sdcard")) {
+            if (s_storage_entry[0] && !strcmp(s_dir,s_storage_entry)) {
+                open_storage_overview();
+            } else if (s_folder == 3 && strcmp(s_dir, "/sdcard")) {
                 char *slash = strrchr(s_dir, '/'); if (slash) *slash = 0;
                 scan_folder(3);
             } else s_folder = -1;
@@ -1617,7 +1677,7 @@ static bool files_present(app_ctx_t *ctx,app_redraw_t redraw){
     guard_draw_result(ctx->hl,update_display_area_diff_with(ctx->hl,&E0470_WAVEFORM,MODE_GL16,ui_text_input_area()));
     return true;
 }
-static void files_on_exit(app_ctx_t *ctx){(void)ctx;clear_thumbnails();batch_reset();ui_nav_notice_clear();s_status_area=(EpdRect){0};}
+static void files_on_exit(app_ctx_t *ctx){(void)ctx;storage_close_walk();clear_thumbnails();batch_reset();ui_nav_notice_clear();s_status_area=(EpdRect){0};}
 static bool no_menu_handle(app_ctx_t *ctx) { (void)ctx; return false; }
 
 const app_desc_t app_files = {

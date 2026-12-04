@@ -40,6 +40,7 @@ static enum EpdDrawError region_result;
 static int region_calls;
 static int navigation_clean_calls;
 static bool last_navigation_cleanup;
+static unsigned cover_calls;
 enum EpdDrawError e0470_update_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,const EpdWaveform *soft,const EpdWaveform *strong,enum EpdDrawMode mode){
     assert(hl&&area.x==0&&area.y==0&&area.width==684&&area.height==1216);
     assert(art.width==684&&soft&&strong&&mode==MODE_GL16);++region_calls;return region_result;
@@ -56,6 +57,17 @@ enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect 
     assert(nav.x==0&&nav.y==1136&&nav.width==684&&nav.height==80);
     ++navigation_clean_calls;
     if(region_result==EPD_DRAW_SUCCESS)memcpy(hl->back_fb,hl->front_fb,FB_BYTES);
+    return region_result;
+}
+enum EpdDrawError e0470_update_cover_regions(EpdiyHighlevelState* hl,EpdRect area,EpdRect art,
+    EpdRect nav,const EpdWaveform* soft,const EpdWaveform* strong,const EpdWaveform* nav_wave,
+    bool clean_navigation,const EpdRect* covers,unsigned count) {
+    assert(count==1 && covers[0].x==27 && covers[0].y==151 && covers[0].width==130 && covers[0].height==217);
+    ++cover_calls;
+    if (nav.height)
+        return e0470_update_navigation_regions(hl,area,art,nav,soft,strong,nav_wave,clean_navigation);
+    assert(!clean_navigation && area.x==0 && area.y==128 && area.width==684 && area.height==256);
+    assert(art.y==area.y && art.height==area.height);
     return region_result;
 }
 
@@ -270,6 +282,18 @@ int main(void) {
     for(int i=0;i<APP_UI_FAST_GC16_EVERY;++i)
         assert(update_display_navigation_page(&hl,(EpdRect){0,128,684,928},(EpdRect){0,1136,684,80})==EPD_DRAW_SUCCESS);
     assert(region_calls==APP_UI_FAST_GC16_EVERY-1&&navigation_clean_calls==1&&!draws&&!clears);
+    update_display_full(&hl);region_calls=navigation_clean_calls=0;draws=clears=0;
+    const EpdRect cover = {27,151,130,217}, art = {0,128,684,928};
+    for(int i=0;i<=APP_UI_FAST_GC16_EVERY;++i)
+        assert(update_display_shelf_entry(&hl,art,footer,&cover,1)==EPD_DRAW_SUCCESS);
+    assert(cover_calls==APP_UI_FAST_GC16_EVERY+1&&!navigation_clean_calls&&!draws&&!clears);
+    assert(update_display_shelf_entry(&hl,(EpdRect){20,151,450,230},(EpdRect){0},&cover,1)==EPD_DRAW_SUCCESS);
+    assert(cover_calls==APP_UI_FAST_GC16_EVERY+2&&!navigation_clean_calls&&!draws&&!clears);
+    display_navigation_clean_next();
+    region_result=EPD_DRAW_NO_PHASES_AVAILABLE;
+    assert(update_display_shelf_entry(&hl,art,footer,&cover,1)==EPD_DRAW_SUCCESS);
+    assert(last_navigation_cleanup && draws==1 && last_mode==MODE_GL16 && !clears);
+    region_result=EPD_DRAW_SUCCESS;
     // 唤醒先完成一次清理，再恢复原有阅读出口；同一次唤醒不重复清理。
     // Clean once after wake, then restore the existing reader path without a second cleanup.
     for(int root=0;root<3;++root){

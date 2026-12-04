@@ -534,6 +534,8 @@ void epd_set_line_phase_luts(const uint8_t* const* phase_luts, const int8_t* lin
 /// 下一次扫描按物理列条带选择相位 LUT；范围为半开像素区间。/ Select phase LUTs by physical column bands for the next scan.
 void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, const int* x1,
                             const int8_t* phase, int nbands);
+/// 覆盖下一次条带扫描内的物理矩形；横边需按 16 像素对齐。/ Override the next band scan inside physical rectangles aligned to 16 pixels horizontally.
+void epd_set_col_phase_rects(const EpdRect* rects, int count, int phase);
 /// 丢弃未用的错相配置。/ Discard a staged phase configuration that was not consumed.
 void epd_clear_phase_luts(void);
 

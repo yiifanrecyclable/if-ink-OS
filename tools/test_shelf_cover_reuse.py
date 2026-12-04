@@ -41,7 +41,7 @@ static EpdRect ui_rect_union(EpdRect first, EpdRect last){
     assert(first.y==last.y);
     first.width=last.x+last.width-first.x;return first;
 }
-static unsigned painted,batches;
+static unsigned painted,batches,s_shelf_cover_batch;
 static void render_shelf_cover(app_ctx_t *ctx,int row){(void)ctx;painted|=1u<<row;}
 #define SP_SHELF_COVER_BATCH 1
 #define SP_SHELF_READER_COVERS 2

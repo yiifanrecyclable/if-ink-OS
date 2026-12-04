@@ -321,6 +321,9 @@ static const char *const reader_help_paragraphs[]={
         "这几天心里颇不宁静。今晚在院子里坐着乘凉，忽然想起日日走过的荷塘，在这满月的光里，总该另有一番样子吧。月亮渐渐地升高了，墙外马路上孩子们的欢笑，已经听不见了；妻在屋里拍着闰儿，迷迷糊糊地哼着眠歌。我悄悄地披了大衫，带上门出去。",
         "沿着荷塘，是一条曲折的小煤屑路。这是一条幽僻的路；白天也少人走，夜晚更加寂寞。荷塘四面，长着许多树，蓊蓊郁郁的。路的一旁，是些杨柳，和一些不知道名字的树。没有月光的晚上，这路上阴森森的，有些怕人。今晚却很好，虽然月光也还是淡淡的。",
         "路上只我一个人，背着手踱着。这一片天地好像是我的；我也像超出了平常的自己，到了另一世界里。我爱热闹，也爱冷静；爱群居，也爱独处。像今晚上，一个人在这苍茫的月下，什么都可以想，什么都可以不想，便觉是个自由的人。白天里一定要做的事，一定要说的话，现在都可不理。这是独处的妙处，我且受用这无边的荷香月色好了。"};
+static int reader_help_footer_center(void) {
+    return reader_landscape() ? UI_LOCK_WIDTH - 46 : UI_BAR_TOP + READER_REGULAR_FOOTER_INSET + 22;
+}
 static EpdRect reader_help_exit_rect(int center_y) { return (EpdRect){24,center_y-26,64,52}; }
 static EpdRect reader_help_toggle_rect(int center_y) { return (EpdRect){96,center_y-26,460,52}; }
 static void reader_help_controls(uint8_t *fb, int center_y) {
@@ -338,7 +341,7 @@ static void reader_help_controls(uint8_t *fb, int center_y) {
 static void draw_reader_help(uint8_t *fb){
     epd_fill_rect((EpdRect){0,UI_STATUS_HEIGHT,684,1216-UI_STATUS_HEIGHT},UI_GRAY_WHITE,fb);
     // 按实际字体量宽换行，底图跨越三个点击区；不修改当前书籍的分页状态。/ Measure the active face across all tap zones without changing book pagination.
-    const int footer_center=progress_rect().y+22;
+    const int footer_center=reader_help_footer_center();
     const int footer_top=reader_help_exit_rect(footer_center).y;
     const int text_bottom=footer_top-24;
     int text_y=196;

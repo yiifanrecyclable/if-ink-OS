@@ -13,6 +13,26 @@
 int main(int argc, char **argv) {
     assert(argc > 1);
     for (int a = 1; a < argc; ++a) {
+        const char *name = strrchr(argv[a], '/');
+        name = name ? name + 1 : argv[a];
+        if (!strncmp(name, "cover_guide_", 12)) {
+            uint8_t *cover = NULL;
+            size_t size = 0;
+            bool png = false;
+            esp_err_t err = book_epub_cover(argv[a], &cover, &size, &png);
+            if (strstr(name, "no_designation") || strstr(name, "unsafe")) {
+                assert(err == ESP_ERR_NOT_FOUND && !cover && !size && !png);
+            } else {
+                const bool svg = strstr(name, "svg") != NULL;
+                const char *expected = svg ? "\x89PNG\r\n\x1a\nguide" :
+                    (strstr(name, "explicit") ? "\xff\xd8\xff" "explicit" : "\xff\xd8\xffguide");
+                assert(err == ESP_OK && cover && png == svg);
+                assert(size == strlen(expected) && !memcmp(cover, expected, size));
+            }
+            free(cover);
+            printf("epub guide cover fixture passed: %s\n", name);
+            continue;
+        }
         book_epub_t *book = NULL;
         if (strstr(argv[a], "/bad_")) {
             assert(book_epub_open(argv[a], &book) != ESP_OK && !book);

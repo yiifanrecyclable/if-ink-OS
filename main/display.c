@@ -443,23 +443,41 @@ enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect ar
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return err;
 }
 
-enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect art,EpdRect navigation){
+static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRect art,
+    EpdRect navigation, bool shelf_entry, const EpdRect* covers, unsigned cover_count) {
     DISPLAY_GUARD;
     if(s_resume_clean)return resume_clean(hl);
-    if(APP_UI_FAST_GC16_EVERY>0 && ++s_page_refreshes>=APP_UI_FAST_GC16_EVERY)return update_display_home_clean(hl);
+    const bool page = navigation.height > 0;
+    if (page && APP_UI_FAST_GC16_EVERY > 0) {
+        if (s_page_refreshes < APP_UI_FAST_GC16_EVERY) ++s_page_refreshes;
+        if (!shelf_entry && s_page_refreshes >= APP_UI_FAST_GC16_EVERY)
+            return update_display_home_clean(hl);
+    }
+    EpdRect area = {0,0,684,1216};
+    if (!page) {
+        int top = art.y & ~31;
+        int bottom = (art.y + art.height + 31) & ~31;
+        area = art = (EpdRect){0,top,684,bottom-top};
+    }
     bool no_art=art.height<=0;
     if(no_art)art=(EpdRect){0,0,684,1216};
     use_scan_for(&E0470_WAVEFORM,MODE_GL16);
+    if (cover_count && !s_bulk_io) epd_lcd_set_prefill_lines(64);
     epd_poweron();
-    const bool clean_navigation = s_navigation_clean;
+    const bool clean_navigation = page && s_navigation_clean;
     // 恢复底栏时只加重底栏序列，主体与封面按原有策略同步输出。
     // On reentry, strengthen only the footer while body and covers retain their existing profiles.
-    enum EpdDrawError err=e0470_update_navigation_regions(hl,(EpdRect){0,0,684,1216},art,navigation,
-        display_natural_waveform(),no_art?display_natural_waveform():display_art_waveform(),
-        display_art_waveform(),clean_navigation);
-    if(err==EPD_DRAW_NO_PHASES_AVAILABLE){
-        epd_hl_waveform(hl,clean_navigation?&E0470_FULL_WAVEFORM:&E0470_WAVEFORM);
-        err=epd_hl_update_screen_full(hl,clean_navigation?MODE_GC16:MODE_GL16,25);
+    const EpdWaveform* soft = display_natural_waveform();
+    const EpdWaveform* art_wave = display_art_waveform();
+    const EpdWaveform* strong = no_art ? soft : art_wave;
+    enum EpdDrawError err = cover_count || !page
+        ? e0470_update_cover_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count)
+        : e0470_update_navigation_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation);
+    if(err==EPD_DRAW_NO_PHASES_AVAILABLE || (shelf_entry && err==EPD_DRAW_INVALID_CROP)){
+        bool fallback_full = clean_navigation && !shelf_entry;
+        epd_hl_waveform(hl,fallback_full?&E0470_FULL_WAVEFORM:&E0470_WAVEFORM);
+        err = page ? epd_hl_update_screen_full(hl,fallback_full?MODE_GC16:MODE_GL16,25)
+                   : epd_hl_update_area(hl,MODE_GL16,25,area);
     }else if(err!=EPD_DRAW_SUCCESS){
         // 不把半途光学状态当作参考帧；失败统一重建完整目标。/ Never treat an interrupted optical state as the baseline; rebuild the complete target after failure.
         if(err & EPD_DRAW_EMPTY_LINE_QUEUE){
@@ -469,9 +487,18 @@ enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect
         err=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
         s_page_refreshes=0;
     }
-    if (err == EPD_DRAW_SUCCESS) s_navigation_clean = false;
+    if (page && err == EPD_DRAW_SUCCESS) s_navigation_clean = false;
     if (clean_navigation) ESP_LOGI(TAG, "navigation reentry cleanup result=%d", err);
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return err;
+}
+
+enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation) {
+    return display_navigation_page(hl,art,navigation,false,NULL,0);
+}
+
+enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
+                                            const EpdRect* covers, unsigned cover_count) {
+    return display_navigation_page(hl,art,navigation,true,covers,cover_count);
 }
 
 enum EpdDrawError update_display_natural_area(EpdiyHighlevelState *hl,EpdRect area){

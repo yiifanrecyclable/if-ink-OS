@@ -3063,24 +3063,23 @@ int ttf_text_width_styled_px(int px, const char *text, unsigned flags) {
     while (*at) { decode_utf8(&at); width += styled_extra(px, flags); }
     return width;
 }
-void ttf_draw_glyph_styled_px(uint8_t *fb, int x, int baseline, int px,
-                              const char *text, unsigned flags, uint8_t fg, uint8_t bg) {
-    if (!font_ready || !fb || !text || !*text) return;
-    px = raster_px(px); ttf_cover_lut_init();
-    const char *at = text;
-    const glyph_entry_t *g = get_glyph(decode_utf8(&at), px);
-    if (!g || !g->bitmap) return;
-    int bold = (flags & 1) ? (px / 32 > 0 ? px / 32 : 1) : 0;
+static inline uint8_t bold_coverage(const uint8_t *row, int x, int width, int spread) {
+    uint8_t alpha = 0;
+    for (int k = 0; k <= spread; ++k) {
+        int source = x - k;
+        if (source >= 0 && source < width && row[source] > alpha) alpha = row[source];
+    }
+    return alpha;
+}
+static void draw_styled_bitmap(uint8_t *fb, int x, int baseline, int px, const glyph_entry_t *g,
+                                unsigned flags, uint8_t fg, uint8_t bg) {
+    int bold = styled_extra(px, flags & 1);
     for (int gy = 0; gy < g->height; ++gy) {
         int dy = g->top - gy;
         int shift = (flags & 2) && dy > 0 ? dy / 5 : 0;
+        const uint8_t *row = g->bitmap + gy * g->width;
         for (int gx = 0; gx < g->width + bold; ++gx) {
-            uint8_t alpha = 0;
-            for (int k = 0; k <= bold; ++k) {
-                int source = gx - k;
-                if (source >= 0 && source < g->width && g->bitmap[gy*g->width+source] > alpha)
-                    alpha = g->bitmap[gy*g->width+source];
-            }
+            uint8_t alpha = bold_coverage(row, gx, g->width, bold);
             if (!alpha) continue;
             int xx = x + g->left + gx + shift, yy = baseline - g->top + gy;
             int rx = xx, ry = yy;
@@ -3095,6 +3094,28 @@ void ttf_draw_glyph_styled_px(uint8_t *fb, int x, int baseline, int px,
             uint8_t previous = epd_get_pixel(rx, ry, epd_width(), epd_height(), fb) >> 4;
             if (color < previous) epd_draw_pixel(xx, yy, color << 4, fb);
         }
+    }
+}
+void ttf_draw_glyph_styled_px(uint8_t *fb, int x, int baseline, int px,
+                              const char *text, unsigned flags, uint8_t fg, uint8_t bg) {
+    if (!font_ready || !fb || !text || !*text) return;
+    px = raster_px(px);
+    ttf_cover_lut_init();
+    const glyph_entry_t *g = get_glyph(decode_utf8(&text), px);
+    if (g && g->bitmap) draw_styled_bitmap(fb, x, baseline, px, g, flags, fg, bg);
+}
+void ttf_draw_text_styled_px(uint8_t *fb, int x, int baseline, int px, const char *text,
+                             unsigned flags, uint8_t fg, uint8_t bg) {
+    if (!font_ready || !fb || !text || !*text) return;
+    px = raster_px(px);
+    ttf_cover_lut_init();
+    warm_text_io(px, text);
+    int extra = styled_extra(px, flags);
+    while (*text) {
+        const glyph_entry_t *g = get_glyph(decode_utf8(&text), px);
+        if (!g) continue;
+        if (g->bitmap) draw_styled_bitmap(fb, x, baseline, px, g, flags, fg, bg);
+        x += g->advance_x + extra;
     }
 }
 
@@ -3125,8 +3146,8 @@ static uint32_t vertical_form(uint32_t cp) {
     }
 }
 
-void ttf_draw_vertical_px(uint8_t *fb, int center_x, int top, int height, int px,
-                          const char *text, int tracking) {
+static void draw_vertical_text(uint8_t *fb, int center_x, int top, int height, int px,
+                                const char *text, int tracking, bool bold) {
     if (!fb || !text || !font_ready) return;
     // 深睡续读的第一帧可能直接画竖排；不要依赖横排先初始化灰阶表。
     // A cold resume can draw vertical text first; initialize coverage without a prior horizontal draw.
@@ -3144,15 +3165,18 @@ void ttf_draw_vertical_px(uint8_t *fb, int center_x, int top, int height, int px
         bool corner = cp == 0x3001 || cp == 0x3002 || cp == 0xff0c;
         const glyph_entry_t *g = get_glyph(has_form ? form : cp, size);
         if (g && g->bitmap) {
-            int w = sideways ? g->height : g->width;
-            int h = sideways ? g->width : g->height;
+            int spread = bold ? styled_extra(size, 1) : 0;
+            int glyph_width = g->width + spread;
+            int w = sideways ? g->height : glyph_width;
+            int h = sideways ? glyph_width : g->height;
             int x = corner ? center_x + px / 2 - w - px / 10 : center_x - w / 2;
             int y = corner ? top + px / 10 : top + (advance - h) / 2;
             for (int gy = 0; gy < g->height; ++gy) {
-                for (int gx = 0; gx < g->width; ++gx) {
+                const uint8_t *row = g->bitmap + gy * g->width;
+                for (int gx = 0; gx < glyph_width; ++gx) {
                     int dx = x + (sideways ? g->height - 1 - gy : gx);
                     int dy = y + (sideways ? gx : gy);
-                    uint8_t alpha = g->bitmap[gy * g->width + gx];
+                    uint8_t alpha = spread ? bold_coverage(row, gx, g->width, spread) : row[gx];
                     if (alpha && dy >= top && dy < top + advance)
                         epd_draw_pixel(dx, dy, mix_ink(alpha, 0, 15) << 4, fb);
                 }
@@ -3160,4 +3184,12 @@ void ttf_draw_vertical_px(uint8_t *fb, int center_x, int top, int height, int px
         }
         top += advance + tracking;
     }
+}
+void ttf_draw_vertical_px(uint8_t *fb, int center_x, int top, int height, int px,
+                          const char *text, int tracking) {
+    draw_vertical_text(fb, center_x, top, height, px, text, tracking, false);
+}
+void ttf_draw_vertical_bold_px(uint8_t *fb, int center_x, int top, int height, int px,
+                               const char *text) {
+    draw_vertical_text(fb, center_x, top, height, px, text, 0, true);
 }

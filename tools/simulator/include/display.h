@@ -20,3 +20,4 @@ static inline int update_display_natural_page(void *hl,EpdRect art){(void)hl;(vo
 static inline int update_display_natural_area(void *hl,EpdRect area){(void)hl;(void)area;return 0;}
 
 static inline int update_display_navigation_page(void *hl,EpdRect art,EpdRect nav){(void)hl;(void)art;(void)nav;return 0;}
+static inline int update_display_shelf_entry(void *hl,EpdRect art,EpdRect nav,const EpdRect *covers,unsigned count){(void)hl;(void)art;(void)nav;(void)covers;(void)count;return 0;}

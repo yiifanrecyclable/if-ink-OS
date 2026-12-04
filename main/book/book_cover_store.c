@@ -43,9 +43,10 @@ static void cover_digest_abort(cover_digest_t *h){(void)psa_hash_abort(h);}
 
 #define COVER_CACHE_MAGIC UINT32_C(0x52435042)
 #define COVER_CACHE_SCHEMA 1u
+#define EPUB_COVER_EXTRACTOR_VERSION (1u << 16)
 
 typedef struct {
-    uint32_t magic, schema, template_version, width, height;
+    uint32_t magic, schema, render_version, width, height;
     uint64_t file_size;
     int64_t modified;
     uint64_t path_hash, text_hash;
@@ -60,14 +61,17 @@ static uint64_t cover_hash(uint64_t hash, const char *text) {
 }
 
 static bool cover_cache_key(const char *source, const char *title, const char *author,
-                            char *path, size_t cap, cover_cache_header_t *header, bool fitted) {
+                            char *path, size_t cap, cover_cache_header_t *header, bool fitted,
+                            bool epub) {
     struct stat st;
     if (stat(source, &st) || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
     uint64_t path_hash = cover_hash(UINT64_C(14695981039346656037), source);
     uint64_t text_hash = cover_hash(cover_hash(UINT64_C(14695981039346656037), title), author);
     *header = (cover_cache_header_t){
         .magic = COVER_CACHE_MAGIC, .schema = fitted ? 2u : COVER_CACHE_SCHEMA,
-        .template_version = BOOK_AUTO_COVER_VERSION,
+        // 旧 EPUB 会话缓存可能是自动封面；持久缓存仍按实际图像字节复用。
+        // Old EPUB session entries may be generated; persistent covers still reuse verified image bytes.
+        .render_version = BOOK_AUTO_COVER_VERSION | (epub ? EPUB_COVER_EXTRACTOR_VERSION : 0u),
         .width = BOOK_COVER_W, .height = BOOK_COVER_H,
         .file_size = (uint64_t)st.st_size, .modified = (int64_t)st.st_mtime,
         .path_hash = path_hash, .text_hash = text_hash, .media_epoch = book_index_cache_file_epoch(st.st_size, st.st_mtime),
@@ -85,7 +89,7 @@ static bool cover_cache_read(const char *path, const cover_cache_header_t *expec
     bool ok = fread(&found, 1, sizeof(found), file) == sizeof(found) &&
               found.magic == expected->magic && found.schema == expected->schema &&
               found.media_epoch == expected->media_epoch && expected->media_epoch == book_index_cache_file_epoch(expected->file_size, expected->modified) &&
-              found.template_version == expected->template_version &&
+              found.render_version == expected->render_version &&
               found.width > 0 && found.width <= BOOK_COVER_W && found.height > 0 && found.height <= BOOK_COVER_H &&
               (expected->schema == 2u || (found.width == expected->width && found.height == expected->height)) &&
               found.file_size == expected->file_size && found.modified == expected->modified &&
@@ -266,7 +270,9 @@ static bool load_cover(const char *path, const char *title, const char *author,
     else if (!title || !*title) return false;
     char cache_path[120];
     cover_cache_header_t key;
-    bool cacheable = cover_cache_key(path, title, author, cache_path, sizeof(cache_path), &key, fitted);
+    const char *ext=strrchr(path,'.');
+    bool epub=ext&&!strcasecmp(ext,".epub");
+    bool cacheable = cover_cache_key(path, title, author, cache_path, sizeof(cache_path), &key, fitted, epub);
     if (!cacheable) return false;
     if (cover_verified_read(&key, path, fitted, out, width, height) ||
         cover_cache_read(cache_path, &key, out, width, height)) return true;
@@ -274,8 +280,7 @@ static bool load_cover(const char *path, const char *title, const char *author,
 
     bool good=false,cache_result=true,identity=false,png=false;
     uint8_t *data=NULL,id[32];size_t size=0;char persistent[120];
-    const char *ext=strrchr(path,'.');
-    bool epub=ext&&!strcasecmp(ext,".epub");esp_err_t source_error=ESP_ERR_NOT_FOUND;
+    esp_err_t source_error=ESP_ERR_NOT_FOUND;
     {
         SHELF_PERF_SCOPE(perf,SP_COVER_SOURCE,epub,0);
         if(epub)source_error=book_epub_cover(path,&data,&size,&png);

@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(dir=root/'build',prefix='if-ui-isolated-') as t
             assert render('baseline-home',events=f't,{x},{y},{x},{y}')['route']==active
     assert render('baseline-home',events='t,426,1176,426,1176')['route']==2
     assert render('baseline-home',events='t,255,1176,255,1176')['route']==1
-    assert render('files-0',aux=-1,events='t,130,236,130,236')['files_folder']==3
+    assert render('files-0',aux=-1,events='t,130,236,130,236')['files_view']==7
     for x,y,route in ((342,236,5),(570,236,6),(114,549,7)):
         assert render('files-0',aux=-1,events=f't,{x},{y},{x},{y}')['route']==route
     assert render('cloud-0',events='t,64,112,64,112')['route']==2

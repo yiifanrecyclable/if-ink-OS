@@ -39,7 +39,7 @@ shelf = r'''
 #include <stdint.h>
 #include <stdio.h>
 typedef struct {int x,y,width,height;} EpdRect;
-typedef struct {void *hl;uint8_t *fb;} app_ctx_t;
+typedef struct {void *hl;uint8_t *fb;int leaf;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 enum {SHELF, TOC, READING, EDIT, SEARCH, DOCUMENTS};
 enum {READER_PANEL_NONE, READER_PANEL_FONT_PICKER};
@@ -68,15 +68,20 @@ static int s_water_turn_dir;
 static bool system_scale, landscape, wide_panel;
 static enum EpdRotation rotation;
 static int s_visible_count, s_cover_pending_mask;
-static struct { bool ready; } s_covers[9];
+#define BOOK_ROWS 9
+static struct { bool ready; const uint8_t* gray; } s_covers[BOOK_ROWS];
 static int shelf_rows(void){return 9;}
-static bool s_scan_pending;
+static bool s_scan_pending,s_sort_open,s_shelf_entry_clean;
+static unsigned s_shelf_cover_batch,s_shelf_entry_drawn;
+static EpdRect row_rect(int i){return (EpdRect){20+i*50,148,48,250};}
+static EpdRect shelf_image_rect(EpdRect cell,int i){(void)i;return (EpdRect){cell.x+8,cell.y,32,200};}
 static int64_t s_cover_next_ms;
 static unsigned pushes;
 static int route;
 static enum EpdDrawMode pushed_mode;
-static EpdRect pushed_area;
-enum {DIFF=1,AREA,FULL,WHOLE,FAST,WATER,READER,NAV};
+static EpdRect pushed_area, last_cover;
+static unsigned pushed_cover_count;
+enum {DIFF=1,AREA,FULL,WHOLE,FAST,WATER,READER,NAV,COVER};
 static void ui_text_set_system_scale(bool enabled){system_scale=enabled;}
 static void ttf_name_preview_pause(void){}
 static bool reader_landscape(void){return landscape;}
@@ -109,8 +114,14 @@ static enum EpdDrawError update_display_mode_diff(void *hl,enum EpdDrawMode mode
 static enum EpdDrawError update_display_water_turn(void *hl,EpdRect area,int dir,bool wide){(void)hl;(void)dir;assert(wide==landscape);return record(WATER,MODE_GL16,area);}
 static enum EpdDrawError update_display_natural_area(void *hl,EpdRect area){(void)hl;return record(DIFF,MODE_GL16,area);}
 static enum EpdDrawError update_display_navigation_page(void *hl,EpdRect body,EpdRect nav){(void)hl;(void)body;return record(NAV,MODE_GL16,nav);}
+static enum EpdDrawError update_display_shelf_entry(void *hl,EpdRect body,EpdRect nav,const EpdRect *covers,unsigned count){
+ (void)hl;(void)body;pushed_cover_count=count;
+ if(count)last_cover=covers[count-1];
+ return record(COVER,MODE_GL16,nav);
+}
 '''
 shelf += function("main/apps/app_book.c", "paint_control") + "\n"
+shelf += function("main/apps/app_book.c", "shelf_entry_present") + "\n"
 shelf += function("main/apps/app_book.c", "present") + r'''
 int main(void){
  uint8_t fb=0;app_ctx_t ctx={.fb=&fb};s_view=s_presented_view=SHELF;
@@ -128,6 +139,19 @@ int main(void){
  assert(present(&ctx,APP_REDRAW_AREA)&&route==READER&&!system_scale);
  s_view=SHELF;
  assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&system_scale);
+ s_shelf_entry_clean=s_scan_pending=true;
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==COVER&&pushed_cover_count==0&&s_shelf_entry_clean);
+ s_scan_pending=false;s_cover_pending_mask=4;
+ s_covers[0].gray=s_covers[1].gray=&fb;
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==COVER&&pushed_area.height==80&&pushed_cover_count==2);
+ assert(s_shelf_entry_clean && last_cover.x==78);
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==COVER&&pushed_cover_count==0);
+ s_cover_pending_mask=0;s_shelf_cover_batch=4;s_covers[2].gray=&fb;
+ assert(present(&ctx,APP_REDRAW_AREA)&&route==COVER&&pushed_area.height==0&&pushed_cover_count==1);
+ assert(last_cover.x==128 && !s_shelf_entry_clean && !s_shelf_cover_batch);
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV);
+ s_shelf_entry_clean=true;ctx.leaf=1;
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&!s_shelf_entry_clean);
  assert(present(&ctx,APP_REDRAW_FULL)&&route==FULL&&pushed_mode==MODE_GC16);
  s_view=READING;
  landscape=true;

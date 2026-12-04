@@ -3,12 +3,21 @@
 #include "standard_font_install.h"
 #include "ui_font.h"
 
-enum { DICTIONARY_MARGIN = 24, DICTIONARY_CONTROLS = 56, DICTIONARY_HEADER = 114,
+enum { DICTIONARY_MARGIN = 24, DICTIONARY_CONTROLS = 56, DICTIONARY_HEADWORD_MIN = 58,
        DICTIONARY_PRONUNCIATION_HEIGHT = 46, DICTIONARY_BOTTOM = 14, DICTIONARY_PAGER = 53 };
 
+static int reader_dictionary_headword_height(void) {
+    int height = s_px + 12;
+    return height < DICTIONARY_HEADWORD_MIN ? DICTIONARY_HEADWORD_MIN : height;
+}
+
+static int reader_dictionary_line_step(int px) {
+    return px * 9 / 8;
+}
+
 static int reader_dictionary_minimum_height(void) {
-    return DICTIONARY_HEADER+DICTIONARY_PRONUNCIATION_HEIGHT+
-           DICTIONARY_BOTTOM+DICTIONARY_PAGER+s_px*9/8;
+    return DICTIONARY_CONTROLS+reader_dictionary_headword_height()+DICTIONARY_PRONUNCIATION_HEIGHT+
+           DICTIONARY_BOTTOM+DICTIONARY_PAGER+reader_dictionary_line_step(s_px*9/10);
 }
 
 static EpdRect reader_dictionary_bounds(const book_selection_t *selection) {
@@ -36,9 +45,11 @@ static EpdRect reader_dictionary_limit(EpdRect bounds) {
     int above = bounds.y - 12 - UI_NAV_SHADOW_DEPTH;
     int below = height - bounds.y - bounds.height - 12 - UI_NAV_SHADOW_DEPTH;
     bool at_top = s_dictionary.y >= height / 2;
-    if ((at_top ? above : below) < reader_dictionary_minimum_height()) at_top = above > below;
+    int minimum = reader_dictionary_minimum_height();
+    if ((at_top ? above : below) < minimum) at_top = above > below;
     int extent = at_top ? above : below;
     int maximum = wide ? 355 : 490;
+    if (maximum < minimum) maximum = minimum;
     if (extent > maximum) extent = maximum;
     if (extent < 0) extent = 0;
     return (EpdRect){0,at_top ? 0 : height - extent,width,extent};
@@ -69,8 +80,10 @@ static EpdRect reader_dictionary_adjust_rect(EpdRect card, int side, int directi
 static EpdRect reader_dictionary_switch_rect(EpdRect card) {
     int width = card.width * 9 / 20;
     if (width < 132) width = 132;
+    int maximum = card.width-2*DICTIONARY_MARGIN-8-s_px;
+    if (width > maximum) width = maximum;
     return (EpdRect){card.x+card.width-width-DICTIONARY_MARGIN,
-                     card.y+DICTIONARY_CONTROLS,width,DICTIONARY_HEADER-DICTIONARY_CONTROLS};
+                     card.y+DICTIONARY_CONTROLS,width,reader_dictionary_headword_height()};
 }
 
 static size_t reader_dictionary_label(const char *name, char label[DICTIONARY_NAME_MAX]) {
@@ -172,9 +185,10 @@ static void draw_reader_dictionary(uint8_t *fb) {
     const char *definition = s_dictionary.definition;
     const char *end = definition + strlen(definition);
     bool english = found && dictionary_definition_english(definition);
-    int px = s_px * 9 / 10, step = px * 5 / 4;
+    int px = s_px * 9 / 10, step = reader_dictionary_line_step(px);
     int pronunciation_height = s_dictionary.pronunciation[0] ? DICTIONARY_PRONUNCIATION_HEIGHT : 0;
-    int header = DICTIONARY_HEADER + pronunciation_height;
+    int title_bottom = DICTIONARY_CONTROLS + reader_dictionary_headword_height();
+    int header = title_bottom + pronunciation_height;
     int available = card.height-header-DICTIONARY_BOTTOM, width = card.width-DICTIONARY_MARGIN*2;
     if (found) app_font_activate_definition(english);
     int dash = english ? ttf_text_width_px(px,"-") : 0;
@@ -240,15 +254,13 @@ static void draw_reader_dictionary(uint8_t *fb) {
     }
 
     EpdRect name_rect = reader_dictionary_switch_rect(card);
-    int row_y = card.y+(DICTIONARY_CONTROLS+DICTIONARY_HEADER)/2;
-    int title_px = s_px * 9 / 10;
-    if (title_px > 48) title_px = 48;
+    int row_y = name_rect.y+name_rect.height/2;
     char title[DICTIONARY_WORD_MAX];
     size_t title_len = s_dictionary.range.end-s_dictionary.range.start;
     memcpy(title,s_text+s_dictionary.range.start,title_len);
     title[title_len] = 0;
-    fit_fixed_text(title,title_px,name_rect.x-card.x-DICTIONARY_MARGIN-8);
-    ui_text_fixed_vc(fb,card.x+DICTIONARY_MARGIN,row_y,title_px,title,EPD_DRAW_ALIGN_LEFT,false);
+    fit_fixed_text(title,s_px,name_rect.x-card.x-DICTIONARY_MARGIN-8);
+    ui_text_fixed_vc(fb,card.x+DICTIONARY_MARGIN,row_y,s_px,title,EPD_DRAW_ALIGN_LEFT,false);
 
     if (s_dictionary.name[0]) {
         char label[DICTIONARY_NAME_MAX];
@@ -276,7 +288,7 @@ static void draw_reader_dictionary(uint8_t *fb) {
         int above, below;
         ui_font_measure_line_px(size,reading,&above,&below);
         ui_font_draw_text_px(fb,card.x+DICTIONARY_MARGIN,
-                             card.y+DICTIONARY_HEADER+(pronunciation_height+above-below)/2,
+                             card.y+title_bottom+(pronunciation_height+above-below)/2,
                              size,reading,EPD_DRAW_ALIGN_LEFT,0,15,false);
     }
     if (!found) {

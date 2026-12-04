@@ -154,7 +154,7 @@ static app_redraw_t reader_panel_item(app_ctx_t *ctx,int i,uint16_t x,uint16_t y
 }
 
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
-    if(s_reader_panel==READER_PANEL_HELP)return reader_help_tap(x,y,progress_rect().y+22);
+    if(s_reader_panel==READER_PANEL_HELP)return reader_help_tap(x,y,reader_help_footer_center());
     if(s_bookmark_delete_confirm){
         if(y>=590&&y<700){if(x<342)s_bookmark_delete_confirm=s_bookmark_delete_error=false;
             else if(bookmark_delete_selected()){s_bookmark_delete_confirm=s_bookmark_delete_error=false;int pages=(bookmark_count()+1)/reader_control_rows()+1;if(s_control_page>=pages)s_control_page=pages-1;}

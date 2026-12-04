@@ -61,6 +61,8 @@ with tempfile.TemporaryDirectory(dir=root/'build') as d:
     (nvs/'status_sig').write_bytes(title.encode()+b'\0')
     (nvs/'rd_fullscreen').write_bytes(b'\0')
     normal, signed=draw()
+    assert row(signed,1138)[171]==255
+    assert all(row(signed,y)[171]!=255 for y in range(1152,1164))
     (nvs/'rd_fullscreen').write_bytes(b'\1')
     full, titled=draw()
     def center(f):

@@ -1006,7 +1006,11 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     int tab = ui_nav_hit(ev->x0, ev->y0);
-    if (tab >= 0) { ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
+    if (tab >= 0) {
+        if (tab == 1) app_book_request_shelf_from_home();
+        ui_nav_request(ctx, tab);
+        return APP_REDRAW_NONE;
+    }
     home_geometry_t g=home_geometry();
     if(ui_rect_hit(history_more_rect(),ev->x0,ev->y0)){history_show();return APP_REDRAW_PAGE;}
     if (ev->x0 >= HOME_DOCUMENT_X && ev->x0 < 648 && ev->y0 >= g.list_y &&

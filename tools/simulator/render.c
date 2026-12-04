@@ -511,6 +511,17 @@ int main(int argc, char **argv) {
     printf(",\"files_batch_count\":%u,\"files_batch_bytes\":%llu,\"files_batch_state\":%d,\"files_batch_top\":%d",
            simulator_files_batch_count(),(unsigned long long)simulator_files_batch_bytes(),simulator_files_batch_state(),simulator_files_batch_top());
     printf(",\"files_row_height\":%d,\"files_message\":",simulator_files_row_height());json_string(simulator_files_message());
+    extern const char *simulator_files_storage_entry(void),*simulator_files_storage_root(unsigned);
+    extern int simulator_files_storage_count(unsigned);
+    extern uint64_t simulator_files_storage_bytes(unsigned);
+    printf(",\"files_storage_entry\":");json_string(simulator_files_storage_entry());
+    printf(",\"files_storage_usage\":[");
+    for(unsigned i=0;simulator_files_storage_root(i);++i){
+        if(i)printf(",");
+        printf("{\"path\":");json_string(simulator_files_storage_root(i));
+        printf(",\"count\":%d,\"bytes\":%llu}",simulator_files_storage_count(i),(unsigned long long)simulator_files_storage_bytes(i));
+    }
+    printf("]");
     printf(",\"files_grid\":%d,\"files_grid_available\":%d,\"files_grid_modes\":%d,\"files_grid_geometry\":[",simulator_files_grid(),simulator_files_grid_available(),simulator_files_grid_modes());for(int i=0;i<7;++i){if(i)printf(",");printf("%d",simulator_files_grid_geometry(i));}printf("],\"files_items\":[");
     for(int i=0;i<simulator_files_count();++i){if(i)printf(",");printf("{\"path\":");json_string(simulator_files_item(i));printf(",\"note\":");json_string(simulator_files_note(i));printf(",\"image_folder\":%d}",simulator_files_item_image_folder(i));}printf("],\"files_thumbs\":[");for(int i=0;i<9;++i){if(i)printf(",");printf("%d",simulator_files_thumb_ready(i));}printf("]");
     printf(",\"cloud_backup_used\":%s",simulator_cloud_backup_used()?"true":"false");

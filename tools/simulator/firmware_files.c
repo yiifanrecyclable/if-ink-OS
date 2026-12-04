@@ -23,6 +23,10 @@ int simulator_files_row_height(void){return file_row_height();}
 const char *simulator_files_message(void){return s_message;}
 const char *simulator_files_notice(void){return ui_nav_notice_text();}
 unsigned simulator_files_notice_serial(void){return s_notice_serial;}
+const char *simulator_files_storage_entry(void){return s_storage_entry;}
+const char *simulator_files_storage_root(unsigned category){return category < STORAGE_CATEGORY_COUNT ? storage_root(category) : NULL;}
+int simulator_files_storage_count(unsigned category){return (s_storage.valid & (1u << category)) && !s_storage.usage[category].incomplete ? (int)s_storage.usage[category].files : -1;}
+uint64_t simulator_files_storage_bytes(unsigned category){return simulator_files_storage_count(category) >= 0 ? s_storage.usage[category].bytes : 0;}
 int simulator_files_font_preview_px(void){return s_view==FILE_VIEW_FONT_PREVIEW?s_font_preview_px:0;}
 int simulator_files_font_warning(void){return s_view==FILE_VIEW_ACTIONS&&s_confirm_font?s_confirm:0;}
 unsigned simulator_files_batch_count(void){return s_batch_count;}
@@ -60,7 +64,12 @@ void simulator_files(uint8_t *fb,int view,int folder,const char *dir,const char 
   for(int i=0;i<s_count&&s_batch_count<2;++i)if(batch_eligible(&s_files[i],batch_kind()))batch_toggle(&s_files[i]);
   if(s_batch_count<2)s_view=FILE_VIEW_LIST;
  }
+ if(view==FILE_VIEW_OVERVIEW)open_storage_overview();
+ const char *entry=getenv("PICO_SIM_STORAGE_ENTRY");
+ if(entry)strlcpy(s_storage_entry,entry,sizeof(s_storage_entry));
  simulator_replay(&ctx,on_gesture,on_key,events);
+ if(s_view==FILE_VIEW_OVERVIEW&&!getenv("PICO_SIM_STORAGE_FIRST_FRAME"))
+  for(unsigned i=0;i<128&&s_sd.mounted&&s_storage.space_pending;++i)on_tick(&ctx);
  if(getenv("PICO_TEST_IMAGE_FILE_RETURN")){
   extern const app_desc_t simulator_descriptor_image;
   int folder_before=s_folder,page_before=s_page;char directory_before[288];strlcpy(directory_before,s_dir,sizeof(directory_before));
@@ -83,7 +92,7 @@ void simulator_files(uint8_t *fb,int view,int folder,const char *dir,const char 
   s_status_area=(EpdRect){0,0,684,56};files_on_exit(&ctx);assert(!s_status_area.height);
   s_status_area=(EpdRect){0,0,684,56};on_enter(&ctx);assert(!s_status_area.height);
  }
- prepare_thumbnails();render(&ctx,fb);
+ storage_close_walk();prepare_thumbnails();render(&ctx,fb);
  if(ctx.request_app)simulator_route=app_index_of(ctx.request_app);
  simulator_files_view=s_view;simulator_files_folder=s_folder;snprintf(simulator_files_dir,sizeof(simulator_files_dir),"%s",s_dir);
 }

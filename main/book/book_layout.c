@@ -11,6 +11,7 @@
 #include "book_layout.h"
 #include "offline_dictionary.h"
 #include "book_hyphen.h"
+#include "book_kinsoku.h"
 #include "markdown_table.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -222,21 +223,7 @@ static size_t skip_image_spacing(size_t off) {
     return off;
 }
 
-// 中文排版禁则：右标点不得出现在行首，左标点不得停在行尾。
-// CJK kinsoku: closing punctuation may not start a line; opening punctuation may not end one.
-static bool prohibited_line_start(uint32_t cp) {
-    switch (cp) {
-        case 0x0021: case 0x0025: case 0x0029: case 0x002c: case 0x002e: case 0x003a:
-        case 0x003b: case 0x003f: case 0x005d: case 0x007d:
-        case 0x2019: case 0x201d: case 0x2026: case 0x3001: case 0x3002: case 0x3009:
-        case 0x300b: case 0x300d: case 0x300f: case 0x3011: case 0x3015: case 0x3017:
-        case 0x3019: case 0x301b: case 0xff01: case 0xff05: case 0xff09: case 0xff0c:
-        case 0xff0e: case 0xff1a: case 0xff1b: case 0xff1f: case 0xff3d: case 0xff5d:
-            return true;
-        default: return false;
-    }
-}
-
+// 左标点不得停在行尾。/ Opening punctuation may not end a line.
 static bool prohibited_line_end(uint32_t cp) {
     switch (cp) {
         case 0x0028: case 0x005b: case 0x007b: case 0x2018: case 0x201c: case 0x3008:
@@ -600,7 +587,7 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
             *indent = 0;
             available = extent;
         }
-        bool closing = !word_continues && (prohibited_line_start(cp) || (cp == '-' && previous_part) || image_note);
+        bool closing = !word_continues && (book_prohibited_line_start(cp) || (cp == '-' && previous_part) || image_note);
         if (hanging_closers && !closing) break;
         if (candidate > available && end == visible_off) return false;
         if (candidate > available && closing && !s_vertical) {

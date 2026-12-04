@@ -216,6 +216,8 @@ class Preview:
             process_env={**(process_env or os.environ),'PICO_SIM_FILES_GRID':str(modes)}
             initial_page=self.state.get('root_files_page',0) if self.state['root_view'] else (self.state.get('files_resume') or {}).get('page',0)
             process_env['PICO_SIM_FILES_PAGE']=str(initial_page)
+            entry=(self.state.get('files_resume') or {}).get('storage_entry','')
+            if entry: process_env['PICO_SIM_STORAGE_ENTRY']=entry
         result = subprocess.run([str(BUILD / "render"), native, str(path), str(aux), str(px),
                                  str(frame_tmp), str(listing), str(mask), seconds, "builtin",
                                  ';'.join(self.state['events']), directory],
@@ -260,7 +262,7 @@ class Preview:
                 target='image-view';self.state['image_path']=info['image_path']
                 if native.startswith('files-'):
                     folder=info['files_folder'];source=next((v['id'] for v in VIEWS.values() if v['native']=='files-0' and v['aux']==folder),'files-card')
-                    self.state['image_file_return']=dict(screen=source,directory=info['files_dir'],page=info['files_page'],grid_modes=info['files_grid_modes'])
+                    self.state['image_file_return']=dict(screen=source,directory=info['files_dir'],page=info['files_page'],grid_modes=info['files_grid_modes'],storage_entry=info.get('files_storage_entry',''))
             elif route==2 and native.startswith('image-') and self.state.get('image_file_return'):
                 origin=self.state.pop('image_file_return');target=origin['screen'];self.state['files_resume']=origin;self.state['files_grid_modes']=origin['grid_modes']
             elif route == 5:

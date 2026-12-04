@@ -728,6 +728,8 @@ static html_link_t *s_chapter_links;
 static size_t s_chapter_link_count;
 static html_positions_t s_chapter_positions;
 static EpdRect s_area;
+static bool s_shelf_entry_requested, s_shelf_entry_clean;
+static unsigned s_shelf_cover_batch, s_shelf_entry_drawn;
 static enum EpdDrawMode s_mode = MODE_GL16;
 static bool s_reader_cleanup;
 static bool s_reader_footer_pending;
@@ -786,13 +788,19 @@ bool app_book_request_open_from_home(const char* path) {
     s_requested_open_home = true;
     return true;
 }
+void app_book_request_shelf_from_home(void) {
+    s_shelf_entry_requested = true;
+}
 static void lock_draw(void) { if (s_draw_lock) xSemaphoreTake(s_draw_lock, portMAX_DELAY); }
 static void unlock_draw(void) { if (s_draw_lock) xSemaphoreGive(s_draw_lock); }
 static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
 #define READER_FULLSCREEN_PROGRESS_TOP (UI_LOCK_HEIGHT - 18)
+#define READER_REGULAR_FOOTER_INSET 20
+#define READER_REGULAR_FOOTER_SHIFT 20
+#define READER_REGULAR_BODY_BOTTOM (UI_BAR_TOP + 8 + READER_REGULAR_FOOTER_SHIFT)
 #define LANDSCAPE_FULLSCREEN_PROGRESS_Y (UI_LOCK_WIDTH - 9)
-#define LANDSCAPE_REGULAR_FOOTER_Y (UI_LOCK_WIDTH - 64)
-#define LANDSCAPE_REGULAR_PROGRESS_Y (UI_LOCK_WIDTH - 52)
+#define LANDSCAPE_REGULAR_FOOTER_Y (UI_LOCK_WIDTH - 64 + READER_REGULAR_FOOTER_SHIFT)
+#define LANDSCAPE_REGULAR_PROGRESS_Y (LANDSCAPE_REGULAR_FOOTER_Y + 12)
 static EpdRect reader_note_footer(void) {
     bool wide = reader_landscape();
     int width = wide ? UI_LOCK_HEIGHT : UI_LOCK_WIDTH;
@@ -812,7 +820,7 @@ static EpdRect reader_area(void) {
     const int top = s_reader_fullscreen ? (s_reader_immersive ? 0 : UI_STATUS_HEIGHT) : UI_PAGE_Y(160);
     // 全屏进度线单独差分，翻页时不让正文刷新反复驱动整条横线。
     // Keep the full-screen progress strip out of body updates so turns do not drive the whole bar.
-    const int bottom = s_reader_fullscreen ? READER_FULLSCREEN_PROGRESS_TOP : UI_BAR_TOP + 8;
+    const int bottom = s_reader_fullscreen ? READER_FULLSCREEN_PROGRESS_TOP : READER_REGULAR_BODY_BOTTOM;
     return (EpdRect){0, top, UI_LOCK_WIDTH, bottom - top};
 }
 static EpdRect reader_fullscreen_progress_area(void) {
@@ -840,15 +848,15 @@ static EpdRect reader_body_rect(bool note) {
     int top = s_reader_fullscreen ? (s_reader_immersive ? 24 : UI_STATUS_HEIGHT+16) : UI_PAGE_Y(188);
     int margin = s_margin ? s_margin : 36;
     // Leave only a narrow strip for the full-book progress line in full screen.
-    int bottom = s_reader_fullscreen ? READER_FULLSCREEN_PROGRESS_TOP - 2 : UI_BAR_TOP + 8;
+    int bottom = s_reader_fullscreen ? READER_FULLSCREEN_PROGRESS_TOP - 2 : READER_REGULAR_BODY_BOTTOM;
     return (EpdRect){margin, top, UI_LOCK_WIDTH - 2 * margin, reader_body_bottom(bottom, note) - top};
 }
 static EpdRect body_rect(void) {
     return reader_body_rect(s_note_open);
 }
 static EpdRect progress_rect(void) {
-    const int offset = 20;
-    return (EpdRect){36, UI_BAR_TOP + offset, UI_LOCK_WIDTH - 72, UI_BAR_H - offset};
+    return (EpdRect){36, UI_BAR_TOP + READER_REGULAR_FOOTER_INSET + READER_REGULAR_FOOTER_SHIFT,
+                     UI_LOCK_WIDTH - 72, UI_BAR_H - READER_REGULAR_FOOTER_INSET};
 }
 // 大/特大字级改用四个大封面；命中与缓存使用相同分页数量。/ Large type uses four covers; hits and cache share pagination.
 static int shelf_grid_side(void){return app_settings_system_font_size()>=140?2:3;}
@@ -1846,24 +1854,34 @@ static void draw_reader_images(uint8_t *fb, size_t page) {
 #ifdef PICO_HOST_SIMULATOR
 static unsigned s_sim_reader_draws,s_sim_water_turns;
 #endif
+static void draw_chapter_line(uint8_t *fb, EpdRect body, int top, int px, const char *text) {
+    if (!*text) return;
+    char line[128];
+    copy_text(line, sizeof(line), text);
+    size_t length = strlen(line);
+    int width = ttf_text_width_styled_px(px, line, TEXT_STYLE_BOLD);
+    while (length && width > body.width) {
+        do { --length; } while (length && ((unsigned char)line[length] & 0xc0) == 0x80);
+        line[length] = 0;
+        width = ttf_text_width_styled_px(px, line, TEXT_STYLE_BOLD);
+    }
+    ttf_draw_text_styled_px(fb, body.x + (body.width - width) / 2, top + ttf_ascender_px(px), px,
+                            line, TEXT_STYLE_BOLD, UI_INK_BLACK, UI_INK_WHITE);
+}
 static void draw_reader_chapter(uint8_t *fb, size_t page, EpdRect body) {
     body = book_layout_column_rect(body, 0);
     if (page == 0 && s_chapter_lead_height && s_chapter_heading_title[0] &&
         !((reader_book_vertical() || s_reader_screen == APP_BOOK_LANDSCAPE_TWO_COLUMNS) &&
           book_layout_page_image(page) >= 0 && !book_layout_page_image_count(page))) {
-        char heading[128]; copy_text(heading, sizeof(heading), s_chapter_heading_title);
+        const int label_px = 27, title_px = 49;
         if (reader_book_vertical()) {
-            fit_text(heading, 49, body.height - 36);
-            ttf_draw_vertical_px(fb, body.x + body.width - 26, body.y + 18,
-                                 body.height - 36, 27, s_chapter_heading_label, 0);
-            ttf_draw_vertical_px(fb, body.x + body.width - 84, body.y + 18,
-                                 body.height - 36, 49, heading, 0);
+            ttf_draw_vertical_bold_px(fb, body.x + body.width - 26, body.y + 18,
+                                      body.height - 36, label_px, s_chapter_heading_label);
+            ttf_draw_vertical_bold_px(fb, body.x + body.width - 84, body.y + 18,
+                                      body.height - 36, title_px, s_chapter_heading_title);
         } else {
-            fit_text(heading, 49, reader_landscape() ? body.width : ui_content_width());
-            int center = body.x + body.width / 2;
-            ui_text(fb, center, body.y + 15, 27, s_chapter_heading_label, EPD_DRAW_ALIGN_CENTER, false);
-            ui_text(fb, center, body.y + 87, 49, heading, EPD_DRAW_ALIGN_CENTER, false);
-            ui_hairline(fb, body.y + 174, center - 132, 264, UI_GRAY_LIGHT);
+            draw_chapter_line(fb, body, body.y + 15, label_px, s_chapter_heading_label);
+            draw_chapter_line(fb, body, body.y + 87, title_px, s_chapter_heading_title);
         }
     }
 }
@@ -2217,6 +2235,32 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     if (s_sort_open) draw_content_sort(fb);
     unlock_draw();
 }
+static bool shelf_entry_present(app_ctx_t* ctx, app_redraw_t redraw, enum EpdDrawError* result) {
+    unsigned batch = s_shelf_cover_batch;
+    s_shelf_cover_batch = 0;
+    if (s_view != SHELF || ctx->leaf || s_sort_open || redraw == APP_REDRAW_FULL)
+        s_shelf_entry_clean = false;
+    if (!s_shelf_entry_clean || (redraw != APP_REDRAW_PAGE && !batch)) return false;
+    bool page = redraw == APP_REDRAW_PAGE;
+    EpdRect covers[BOOK_ROWS];
+    unsigned count = 0, drawn = 0;
+    bool more = s_scan_pending || s_cover_pending_mask;
+    if (!s_scan_pending) {
+        for (int i = 0; i < shelf_rows(); ++i) {
+            if (!page && s_covers[i].ready) more = true;
+            unsigned bit = 1u << i;
+            if (s_covers[i].gray && !(s_shelf_entry_drawn & bit) && (page || (batch & bit))) {
+                covers[count++] = shelf_image_rect(row_rect(i),i);
+                drawn |= bit;
+            }
+        }
+    }
+    *result = update_display_shelf_entry(ctx->hl, page ? (EpdRect){0,128,684,928} : s_area,
+                                         page ? ui_nav_rect() : (EpdRect){0}, covers, count);
+    if (*result == EPD_DRAW_SUCCESS) s_shelf_entry_drawn |= drawn;
+    if (!more) s_shelf_entry_clean = false;
+    return true;
+}
 static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     // 通用入口会开启系统缩放；局刷/空闲也须在预渲染前恢复阅读字号。
     // Restore reader scale even for area/idle presents, before any prefetched header is drawn.
@@ -2245,7 +2289,10 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     const bool landscape = reader_landscape();
     bool image_gray_refresh = s_reader_image_refresh_pending && s_view == READING &&
         s_reader_panel == READER_PANEL_NONE && !s_toolbar && !s_clear_confirm;
-    if (image_gray_refresh && !landscape && !s_reader_cleanup && s_presented_view == (int)READING) {
+    if (shelf_entry_present(ctx,redraw,&err)) {
+        // 首页进入时在同一轮加强实际封面。/ Strengthen real covers during the same Home-to-shelf update.
+    }
+    else if (image_gray_refresh && !landscape && !s_reader_cleanup && s_presented_view == (int)READING) {
         // 灰阶只驱动正文，避免每张插图都把整屏先清白再闪回。
         // Drive the grayscale body from the current frame instead of clearing the whole screen to white.
         err = update_display_area_with(ctx->hl, &E0470_FULL_WAVEFORM, MODE_GC16, reader_area());
@@ -5146,6 +5193,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
     return APP_REDRAW_NONE;
 }
 static void on_enter(app_ctx_t* ctx) {
+    s_shelf_entry_clean = s_shelf_entry_requested;
+    s_shelf_entry_requested = false;
+    s_shelf_cover_batch = 0;
+    s_shelf_entry_drawn = 0;
     shelf_perf_request(s_view,(int)book_index_cache_epoch());
     // 设置页试按的旧事件不得在开书后翻页。/ Discard remote tests from earlier pages before opening a book.
 
@@ -5213,6 +5264,8 @@ static void on_enter(app_ctx_t* ctx) {
     }
 }
 static void book_on_exit(app_ctx_t* ctx) {
+    s_shelf_entry_clean = false;
+    s_shelf_cover_batch = 0;
     book_shelf_index_audit_stop();
     reader_stop_landscape_sensor(ctx);
     ttf_name_preview_pause();
@@ -5643,6 +5696,7 @@ static app_redraw_t shelf_cover_tick(app_ctx_t *ctx) {
             if (!s_covers[row].ready) continue;
             s_covers[row].ready = false;
             render_shelf_cover(ctx, row);
+            s_shelf_cover_batch |= 1u << row;
             area = count++ ? ui_rect_union(area, row_rect(row)) : row_rect(row);
         }
         if (count) {

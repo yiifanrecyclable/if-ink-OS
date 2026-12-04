@@ -275,8 +275,10 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
     # outside the footer controls and the outlined touch strip.
     (nvs / "rd_fullscreen").write_bytes(b"\0")
     (nvs / "rd_immersive").write_bytes(b"\0")
-    assert pixel(render()[1], 600, 638) < 14
-    assert pixel(render(panel=14)[1], 600, 638) == 15
+    regular_frame = render()[1]
+    assert pixel(regular_frame, 600, 638) == 15
+    assert all(pixel(regular_frame, 600, y) < 14 for y in range(652, 664))
+    assert pixel(render(panel=14)[1], 600, 658) == 15
 
     # TOC and bookmarks both use nine rows and fixed footers; a second page
     # selects its own entries rather than reusing the visible indices from page one.

@@ -80,6 +80,25 @@ def main():
         case('good_paths')
         case('good_no_cover', lambda f: f.__setitem__(
             'OPS/pkg/book.opf', f['OPS/pkg/book.opf'].replace('properties="cover nav"', 'properties="nav"')))
+
+        def guide_cover(files, html, *, kind='cover', explicit=False):
+            opf = files['OPS/pkg/book.opf'].replace('</package>',
+                f'<guide><reference type="{kind}" href="../text/part%201%26x.xhtml#start"/></guide></package>')
+            if explicit:
+                opf = opf.replace('<manifest>', '<metadata><meta name="cover" content="explicit"/></metadata><manifest>'
+                                  '<item id="explicit" href="../images/explicit.jpg" media-type="image/jpeg"/>')
+                files['OPS/images/explicit.jpg'] = b'\xff\xd8\xffexplicit'
+            files['OPS/pkg/book.opf'] = opf
+            files['OPS/text/part 1&x.xhtml'] = f'<html><body>{html}</body></html>'
+            files['OPS/images/guide cover.jpg'] = b'\xff\xd8\xffguide'
+            files['OPS/images/guide.png'] = b'\x89PNG\r\n\x1a\nguide'
+
+        img = '<img src="../images/guide%20cover.jpg"/>'
+        case('cover_guide_jpeg', lambda f: guide_cover(f, img))
+        case('cover_guide_svg', lambda f: guide_cover(f, '<svg><image xlink:href="../images/guide.png"/></svg>'))
+        case('cover_guide_explicit', lambda f: guide_cover(f, img, explicit=True))
+        case('cover_guide_no_designation', lambda f: guide_cover(f, img, kind='text'))
+        case('cover_guide_unsafe', lambda f: guide_cover(f, '<img src="../../../guide.jpg"/>'))
         case('good_navfallback', lambda f: f.__setitem__('OPS/toc/book.ncx', '<ncx><broken></ncx>'))
         case('good_navfallback_partial', lambda f: f.__setitem__('OPS/toc/book.ncx', f['OPS/toc/book.ncx'] + '<broken>'))
         def partial_ncx(files, nav_entries=(1, 2, 3, 4)):

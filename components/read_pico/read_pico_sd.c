@@ -248,6 +248,16 @@ esp_err_t read_pico_sd_get_info(read_pico_sd_info_t* info) {
     return err;
 }
 
+esp_err_t read_pico_sd_read_space(uint64_t *total, uint64_t *available) {
+    if (!total || !available) return ESP_ERR_INVALID_ARG;
+    read_pico_sd_info_t info;
+    if (read_pico_sd_get_info(&info) != ESP_OK || !info.mounted) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = esp_vfs_fat_info(SD_MOUNT_POINT,total,available);
+    if (err != ESP_OK) return err;
+    if (read_pico_sd_get_info(&info) != ESP_OK || !info.mounted) return ESP_ERR_INVALID_STATE;
+    return *total && *available <= *total && *total <= info.capacity_bytes ? ESP_OK : ESP_FAIL;
+}
+
 // 驱动操作期间占用忙状态，不在临界区执行 I/O。/ Reserve busy state across driver I/O outside the critical section.
 static bool begin_operation(void) {
     portENTER_CRITICAL(&state_lock);

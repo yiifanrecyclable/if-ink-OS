@@ -15,11 +15,12 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
         return json.loads(result.stdout)
     def tap(x,y):return f't,{x},{y},{x},{y}'
     centers=((114,236),(342,236),(570,236),(114,549))
-    # Exercise the four app cells and the inert blank cells and paging controls.
+    # Exercise the app cells, inert blank cells, and paging controls.
     for i,route in ((1,5),(2,6),(3,7)):
         state=render('files-0',tap(*centers[i]),-1);assert state['route']==route,(i,state)
-    state=render('files-0',tap(*centers[0]),-1);assert state['files_folder']==3 and state['route']==-1
-    assert render('files-0',tap(0,236),-1)['files_folder']==3
+    assert render('files-0',tap(342,549),-1)['route']==8
+    state=render('files-0',tap(*centers[0]),-1);assert state['files_view']==7 and state['route']==-1
+    assert render('files-0',tap(0,236),-1)['files_view']==7
     assert render('files-0',tap(683,236),-1)['route']==6
     render('files-0',folder=-1)
     grid=(out/'frame.bin').read_bytes()
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     for x,y in centers:
         assert any(grid_tone(ix,iy)<9 for ix in range(x-38,x+39) for iy in range(y-66,y+8))
         assert grid_tone(x-53,y-32)==grid_tone(x+53,y-32)==15
-    for event in (tap(342,549),tap(570,549),tap(114,863),tap(342,863),tap(570,863),tap(64,1092),tap(620,1092),
+    for event in (tap(570,549),tap(114,863),tap(342,863),tap(570,863),tap(64,1092),tap(620,1092),
                   'k,0,0,0,0','k,2,0,0,0','a,550,600,110,600','t,114,236,342,236'):
         state=render('files-0',event,-1)
         assert state['route']==-1 and state['files_folder']==-1,event
@@ -155,6 +156,11 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
         preview=server.Preview(build_native=False)
         preview.action({'action':'files'})
         def gesture(x,y):return preview.action({'action':'gesture','type':'t','x':x,'y':y,'xx':x,'yy':y})
+        assert gesture(*centers[0])['screen']=='files-overview'
+        assert gesture(260,383)['screen']=='files-card'
+        assert preview.state['files_dir']=='/sdcard/books'
+        assert gesture(56,88)['screen']=='files-overview'
+        assert gesture(56,88)['screen']=='files-home'
         assert gesture(*centers[3])['screen']=='cyber-beads'
         assert gesture(30,34)['screen']=='cyber-beads'
         frame=(out/'frame.bin').read_bytes();assert frame[34*342+22]&15==13

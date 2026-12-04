@@ -425,7 +425,7 @@ static void draw_wide_help(uint8_t *fb,size_t page) {
     enum EpdRotation previous=epd_get_rotation();
     reader_set_landscape_rotation();
     EpdRect body=body_rect();
-    const int footer_center=LANDSCAPE_REGULAR_PROGRESS_Y+6;
+    const int footer_center=reader_help_footer_center();
     const int footer_top=reader_help_exit_rect(footer_center).y;
     if(body.y+body.height>footer_top)body.height=footer_top-body.y;
     char sample[1536];

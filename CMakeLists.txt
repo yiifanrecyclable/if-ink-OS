@@ -14,7 +14,7 @@ option(IFINK_OTA_MIRROR_TEST "Build the local 0.2.5-beta2t OTA mirror firmware" 
 option(IFINK_BETA_027_3_TEST "Build the local 0.2.7-beta.3t firmware" OFF)
 option(IFINK_BETA_027_4_TEST "Build the local 0.2.7-beta.4t firmware" OFF)
 option(IFINK_BETA_027_5_TEST "Build the local 0.2.7-beta.5t firmware" OFF)
-set(PROJECT_VER "0.2.7")
+set(PROJECT_VER "0.2.8-beta.1")
 set(IFINK_027_TEST_COUNT 0)
 foreach(beta RANGE 3 5)
     if(IFINK_BETA_027_${beta}_TEST)

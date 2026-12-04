@@ -57,6 +57,13 @@ esp_err_t read_pico_sd_get_info(read_pico_sd_info_t *out){
     if(preview_usb_remount_failed||getenv("PICO_SIM_CARD_ABSENT")){*out=(read_pico_sd_info_t){0};return ESP_ERR_NOT_FOUND;}
     *out=(read_pico_sd_info_t){.present=true,.mounted=true,.space_valid=true,.filesystem_bytes=8ULL<<30,.capacity_bytes=8ULL<<30,.total_bytes=8ULL<<30,.free_bytes=7ULL<<30};return ESP_OK;
 }
+esp_err_t read_pico_sd_read_space(uint64_t *total, uint64_t *available){
+    read_pico_sd_info_t info;
+    esp_err_t err = read_pico_sd_get_info(&info);
+    if(err!=ESP_OK)return err;
+    *total=info.filesystem_bytes;*available=info.free_bytes;
+    return ESP_OK;
+}
 esp_err_t read_pico_sd_mount(void){return ESP_OK;}
 const pmu_snapshot_t *read_pico_pmu_get(void){static const pmu_snapshot_t p={.present=true,.status_ok=true,.flags=PMU_STATUS_BATTERY_VALID,.battery_mv=3950,.soc_permille=850};return &p;}
 void read_pico_transfer_get_status(read_pico_transfer_status_t *s){

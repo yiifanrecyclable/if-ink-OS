@@ -33,6 +33,7 @@
 #define EPUB_ID_CAP 128
 #define EPUB_TITLE_CAP 160
 #define EPUB_ENTRY_MAX (4u * 1024u * 1024u)
+#define EPUB_COVER_PAGE_MAX (64u * 1024u)
 #define EPUB_CACHE_VERSION 106u // 重新检查旧索引中的越南语标签。/ Recheck Vietnamese tags in older indexes.
 #define EPUB_META_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
@@ -1903,10 +1904,68 @@ typedef struct {
     epub_meta_cache_payload_t payload;
 } metadata_scratch_t;
 typedef struct {
-    char opf[EPUB_PATH_CAP], cover_path[EPUB_PATH_CAP], href[EPUB_PATH_CAP];
+    char opf[EPUB_PATH_CAP], cover_path[EPUB_PATH_CAP], href[EPUB_PATH_CAP], page_path[EPUB_PATH_CAP];
     char cover_id[EPUB_ID_CAP], id[EPUB_ID_CAP], media[80], props[256], name[64], content[EPUB_ID_CAP];
     xml_t xml;
 } cover_scratch_t;
+
+static bool cover_raster_path(const char *path, bool *png) {
+    const char *ext = strrchr(path, '.');
+    if (!ext) return false;
+    *png = !strcasecmp(ext, ".png");
+    return *png || !strcasecmp(ext, ".jpg") || !strcasecmp(ext, ".jpeg");
+}
+
+static esp_err_t cover_from_guide(book_epub_t *book, cover_scratch_t *s,
+                                  const char *opf, size_t opf_len, bool *png) {
+    size_t guide_depth = 0;
+    int page = -1;
+    token_t t;
+    xml_reader(&s->xml, opf, opf_len);
+    while (xml_next(&s->xml, &t)) {
+        if (t.kind == XML_OPEN && !t.empty && t.depth == 2 && local_name(t.name, "guide"))
+            guide_depth = t.depth;
+        if (!guide_depth) continue;
+        if (t.kind == XML_CLOSE && t.depth == guide_depth) break;
+        if (t.kind == XML_OPEN && t.depth == guide_depth + 1 && local_name(t.name, "reference") &&
+            attribute(t, "type", s->name, sizeof(s->name)) && !strcmp(s->name, "cover") &&
+            attribute(t, "href", s->href, sizeof(s->href)) &&
+            resolve_path(s->opf, s->href, s->page_path)) {
+            page = zip_find(book->zip, s->page_path);
+            if (page >= 0) break;
+        }
+    }
+    if (page < 0) return ESP_ERR_NOT_FOUND;
+    if (cover_raster_path(s->page_path, png)) {
+        strcpy(s->cover_path, s->page_path);
+        return ESP_OK;
+    }
+    // 只读 guide 明确指定的封面页，避免把正文插图当成封面。
+    // Read only the explicitly designated cover page, so body illustrations are not used as covers.
+    if (zip_entry_size(book->zip, page) > EPUB_COVER_PAGE_MAX) return ESP_ERR_INVALID_SIZE;
+    char *html;
+    size_t len;
+    esp_err_t err = load_entry(book, page, &html, &len);
+    if (err != ESP_OK) return err;
+    err = ESP_ERR_NOT_FOUND;
+    xml_reader(&s->xml, html, len);
+    while (xml_next(&s->xml, &t)) {
+        if (t.kind != XML_OPEN) continue;
+        if (local_name(t.name, "img")) {
+            if (!attribute(t, "src", s->href, sizeof(s->href))) continue;
+        } else if (local_name(t.name, "image")) {
+            if (!attribute(t, "href", s->href, sizeof(s->href))) continue;
+            if (!s->href[0] && !attribute(t, "xlink:href", s->href, sizeof(s->href))) continue;
+        } else continue;
+        if (s->href[0] && resolve_path(s->page_path, s->href, s->cover_path) &&
+            cover_raster_path(s->cover_path, png) && zip_find(book->zip, s->cover_path) >= 0) {
+            err = ESP_OK;
+            break;
+        }
+    }
+    free(html);
+    return err;
+}
 
 esp_err_t book_epub_metadata(const char *path, char *title, size_t title_cap, char *author, size_t author_cap) {
     if (!path || !title || !title_cap || !author || !author_cap) return ESP_ERR_INVALID_ARG;
@@ -1974,6 +2033,7 @@ esp_err_t book_epub_cover(const char *path, uint8_t **data, size_t *size, bool *
     if (err == ESP_OK) {
 
         bool cover_png = false;
+        int index = -1;
         token_t t; xml_reader(&scratch->xml, xml_text, xml_len);
         while (xml_next(&scratch->xml, &t)) {
             if (t.kind == XML_OPEN && local_name(t.name, "meta")) {
@@ -1991,12 +2051,17 @@ esp_err_t book_epub_cover(const char *path, uint8_t **data, size_t *size, bool *
                     !attribute(t, "media-type", scratch->media, sizeof(scratch->media)) || !attribute(t, "properties", scratch->props, sizeof(scratch->props))) continue;
                 bool png = !strcmp(scratch->media, "image/png"), jpeg = !strcmp(scratch->media, "image/jpeg") || !strcmp(scratch->media, "image/jpg");
                 if (!(png || jpeg) || !(word(scratch->props, "cover-image") || (scratch->cover_id[0] && !strcmp(scratch->id, scratch->cover_id)))) continue;
-                if (resolve_path(scratch->opf, scratch->href, scratch->cover_path)) { cover_png = png; break; }
+                if (resolve_path(scratch->opf, scratch->href, scratch->cover_path)) {
+                    index = zip_find(book->zip, scratch->cover_path);
+                    if (index >= 0) { cover_png = png; break; }
+                }
             }
         }
-        if (!scratch->cover_path[0]) err = ESP_ERR_NOT_FOUND;
-        else {
-            int index = zip_find(book->zip, scratch->cover_path);
+        if (index < 0) {
+            err = cover_from_guide(book, scratch, xml_text, xml_len, &cover_png);
+            if (err == ESP_OK) index = zip_find(book->zip, scratch->cover_path);
+        }
+        if (err == ESP_OK) {
             size_t bytes = zip_entry_size(book->zip, index);
             if (index < 0) err = ESP_ERR_NOT_FOUND;
             else if (!bytes || bytes > ZIP_OUTPUT_MAX) err = ESP_ERR_INVALID_SIZE;

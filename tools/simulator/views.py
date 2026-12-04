@@ -27,6 +27,7 @@ for key,name,view,mask in (
  ('book-details','图书详情',3,0),('book-search','搜索',6,0),('book-edit','编辑书名',7,0)):
     add(key,name,'内容管理',f'book-{view}',mask=mask)
 for key,name,view,folder in (
+ ('files-overview','存储卡管理',7,-1),
  ('files-books','书籍目录',0,0),('files-pictures','图片目录',0,1),
  ('files-fonts','字体目录',0,2),('files-card','TF 卡目录',0,3),
  ('files-actions','文件操作',1,0),('files-rename','重命名',2,0),

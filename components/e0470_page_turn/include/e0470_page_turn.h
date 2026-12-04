@@ -51,6 +51,10 @@ enum EpdDrawError e0470_update_regions(EpdiyHighlevelState *hl,EpdRect area,EpdR
 /// 主体使用原有序列；底栏可在同轮用完整 GC16 清理，也可只驱动变化像素。
 /// Keep the existing body profiles and clean all footer pixels or drive only changes in the same scan.
 enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,EpdRect navigation,const EpdWaveform *soft,const EpdWaveform *strong,const EpdWaveform *nav,bool clean_navigation);
+/// 同轮加强封面矩形内的深灰像素。/ Strengthen dark pixels inside cover rectangles in the same scan.
+enum EpdDrawError e0470_update_cover_regions(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
+    EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
+    const EpdWaveform* nav, bool clean_navigation, const EpdRect* covers, unsigned cover_count);
 
 /// 主体和底栏在同一轮完整清理。/ Clean both the body and footer in the same scan.
 enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect navigation);

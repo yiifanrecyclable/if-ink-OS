@@ -114,6 +114,9 @@ enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect ar
 /// 主体、封面与底栏同轮输出，必要时在同一轮完整清理底栏。
 /// Present body, covers and navigation together, including requested footer cleanup in the same scan.
 enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect art,EpdRect navigation);
+/// 首页进书架的单轮封面清理；底栏为空时只刷新补图所在的行。/ Clean covers on Home-to-shelf entry; without a footer, update only the batch row.
+enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
+                                            const EpdRect* covers, unsigned cover_count);
 
 /// 列表滑动仅以柔和序列输出实际变化区域。/ Scrolling uses soft sequences for real differences only.
 enum EpdDrawError update_display_natural_area(EpdiyHighlevelState *hl,EpdRect area);

@@ -63,6 +63,8 @@ _Static_assert(sizeof(dictionary_packages) / sizeof(dictionary_packages[0]) == D
 static atomic_bool s_running, s_cancelled;
 static _Atomic(const resource_t *) s_resource;
 static _Atomic unsigned s_bytes, s_total;
+static atomic_uint s_storage_revision;
+unsigned standard_resource_storage_revision(void) { return atomic_load(&s_storage_revision); }
 static _Atomic standard_font_state_t s_state;
 static bool s_check_input;
 static struct {
@@ -374,6 +376,7 @@ static standard_font_state_t download(const resource_t *resource) {
         goto done;
     }
     part_created = false;
+    atomic_fetch_add(&s_storage_revision,1);
     result = STANDARD_FONT_INSTALLED;
 
 done:

@@ -128,6 +128,7 @@ def test_definition_wrapping():
 #include <assert.h>
 #include <string.h>
 #include "book_hyphen.h"
+#include "book_kinsoku.h"
 static int ttf_text_width_px(int px, const char *text) {
     (void)px;
     return (int)strlen(text);
@@ -144,6 +145,26 @@ int main(void) {
     const char *plain = "a hard break\nsecond line";
     line = dictionary_definition_line(plain, plain, plain + strlen(plain), 42, 40, true, 1);
     assert(!line.wrapped && !line.hyphen && !strcmp(line.next, "second line"));
+    const char *chinese = "中文释义，后续。";
+    end = chinese + strlen(chinese);
+    line = dictionary_definition_line(chinese, chinese, end, 42, 12, false, 0);
+    assert(line.wrapped && !line.hyphen && !strcmp(line.next, "义，后续。"));
+    line = dictionary_definition_line(chinese, line.next, end, 42, 12, false, 0);
+    assert(!strcmp(line.next, "续。"));
+    const char *closing = "这是释义，”下一句";
+    end = closing + strlen(closing);
+    line = dictionary_definition_line(closing, closing, end, 42, 15, false, 0);
+    assert(!strcmp(line.next, "义，”下一句"));
+    const char *mixed = "词语 ABC ,后续";
+    line = dictionary_definition_line(mixed, mixed, mixed + strlen(mixed), 42, 10, false, 0);
+    assert(!strcmp(line.next, "ABC ,后续"));
+    const char *hard_break = "释义\n，保留原换行";
+    line = dictionary_definition_line(hard_break, hard_break,
+                                      hard_break + strlen(hard_break), 42, 20, false, 0);
+    assert(!line.wrapped && !strcmp(line.next, "，保留原换行"));
+    const char *narrow = "字，";
+    line = dictionary_definition_line(narrow, narrow, narrow + strlen(narrow), 42, 3, false, 0);
+    assert(line.next > narrow);
 }
 """
     with tempfile.TemporaryDirectory(prefix="pico-dictionary-lines-") as directory:
@@ -153,7 +174,7 @@ int main(void) {
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-I", str(ROOT / "main/book"), str(unit), "-o", str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
-    print("Lookup definitions: word-space wrapping, synthetic hyphens, and hard breaks passed")
+    print("Lookup definitions: word spaces, hyphens, CJK closing punctuation, and hard breaks passed")
 
 
 def test_download_card_poll():

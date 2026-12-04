@@ -31,9 +31,11 @@ static const int8_t* staged_lines;
 static const int *staged_x0, *staged_x1;
 static const int8_t* staged_bands;
 static int staged_count;
+static const EpdRect* staged_covers;
+static int staged_cover_count, staged_cover_phase;
 static int scans, fail_at, differences, powerons;
 static bool region_test, nav_test, nav_changed;
-static bool body_clean, nav_clean;
+static bool body_clean, nav_clean, cover_clean;
 static EpdRect expected_art;
 static const EpdWaveform soft_wave={.id=3},art_wave={.id=4};
 static const EpdWaveformPhases soft_phases={.phases=37,.luts=(const uint8_t*)"s"},art_phases={.phases=37,.luts=(const uint8_t*)"a"};
@@ -72,6 +74,8 @@ void epd_clear_phase_luts(void) {
     staged_x0 = staged_x1 = NULL;
     staged_bands = NULL;
     staged_count = 0;
+    staged_covers = NULL;
+    staged_cover_count = 0;
 }
 void epd_set_line_phase_luts(const uint8_t* const* luts, const int8_t* lines) {
     epd_clear_phase_luts();
@@ -86,6 +90,11 @@ void epd_set_col_phase_luts(const uint8_t* const* luts, const int* x0, const int
     staged_x1 = x1;
     staged_bands = phases;
     staged_count = count;
+}
+void epd_set_col_phase_rects(const EpdRect* rects, int count, int phase) {
+    staged_covers = rects;
+    staged_cover_count = count;
+    staged_cover_phase = phase;
 }
 static void physical_to_logical(int px, int py, int* lx, int* ly) {
     switch (rotation) {
@@ -104,6 +113,15 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
     assert(staged_luts && (staged_lines != NULL) != (staged_bands != NULL));
     int tick = scans++;
     if(nav_test){
+        if (cover_clean) {
+            assert(staged_cover_count==2 && staged_cover_phase==3);
+            EpdRect first=staged_covers[0], second=staged_covers[1];
+            assert(first.x==160 && first.y==527 && first.width==208 && first.height==130);
+            assert(second.x==448 && second.y==267 && second.width==176 && second.height==131);
+            const uint8_t* cover=staged_luts[staged_cover_phase];
+            for (int i=0;i<512;++i) assert(cover[i]==tick+200);
+            assert(!memcmp(cover+512,staged_luts[1]+512,512));
+        } else assert(!staged_cover_count);
         assert(staged_count>=1&&staged_count<=5);
         int next=0;
         for(int b=0;b<staged_count;++b){
@@ -268,6 +286,19 @@ int main(void) {
         assert(e0470_update_navigation_regions(&hl,(EpdRect){0,0,684,1216},expected_art,(EpdRect){0,1136,684,80},&soft_wave,&art_wave,&art_wave,false)==EPD_DRAW_SUCCESS);
         assert(scans==37&&differences==1&&!memcmp(front,back,sizeof(back)));
     }
+    const EpdRect covers[]={{27,151,130,217},{286,439,131,192}};
+    EpdRect full_page={0,0,684,1216}, footer={0,1136,684,80};
+    expected_art=arts[0];nav_changed=false;cover_clean=true;
+    memcpy(back,front,sizeof(back));scans=differences=fail_at=0;
+    assert(e0470_update_cover_regions(&hl,full_page,expected_art,footer,&soft_wave,&art_wave,
+                                      &art_wave,false,covers,2)==EPD_DRAW_SUCCESS);
+    assert(scans==48&&differences==1&&!staged_cover_count&&!memcmp(front,back,sizeof(back)));
+    scans=differences=0;
+    EpdRect outside={27,1120,130,60};
+    assert(e0470_update_cover_regions(&hl,full_page,expected_art,footer,&soft_wave,&art_wave,
+                                      &art_wave,false,&outside,1)==EPD_DRAW_INVALID_CROP);
+    assert(!scans&&!differences);
+    cover_clean=false;
     // 恢复底栏：即便两帧完全相同也完整驱动底栏；正文保持原序列。
     // Reentry forces only the footer into the full waveform, even with identical frames.
     nav_clean=true;expected_art=arts[0];nav_changed=false;

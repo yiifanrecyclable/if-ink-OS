@@ -45,3 +45,5 @@ void input_dictionary_check(void);
 const char *input_dictionary_online_version(void);
 void input_dictionary_start(void);
 standard_font_status_t input_dictionary_status(void);
+/// 已安装 TF 卡资源的变更序号。/ Revision of the installed TF card resources.
+unsigned standard_resource_storage_revision(void);

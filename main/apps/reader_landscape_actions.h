@@ -123,7 +123,7 @@ static app_redraw_t wide_gesture(app_ctx_t *ctx,const ui_gesture_event_t *event)
     ui_gesture_event_t ev=*event;
     bool tap=ev.type==UI_GESTURE_TAP;
     if(s_view==READING&&s_reader_panel==READER_PANEL_HELP)
-        return tap?reader_help_tap(ev.x0,ev.y0,LANDSCAPE_REGULAR_PROGRESS_Y+6):APP_REDRAW_NONE;
+        return tap?reader_help_tap(ev.x0,ev.y0,reader_help_footer_center()):APP_REDRAW_NONE;
     if(ctx->touch&&ctx->touch->count>1){
         if(!s_progress_drag&&s_reader_slider<0&&!s_toc_jump_drag)return APP_REDRAW_NONE;
         s_progress_drag=false;
