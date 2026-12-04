@@ -5,9 +5,9 @@
   "layout": "if-16m-ota-v1",
   "channel": "beta",
   "available": true,
-  "version": "0.2.7-beta.5",
-  "size": 3782704,
-  "sha256": "d217925623bd701385a1a723397e925f0f2ae2ac3c1bdd5d7b055f2e1bcae7c8",
-  "asset_id": "821887564",
-  "blob_sha": "f1fc961c751f635240de564a5a9864c2d40fd508"
+  "version": "0.2.8-beta.1",
+  "size": 3793712,
+  "sha256": "e7d8a9e0bbabf9cbcd134cff838549dba85bc4de2ecb961d0d15dbd11b5fe187",
+  "asset_id": "831138350",
+  "blob_sha": "fe1d1090f7b9a6cc0344b8c67f52f751598d8b0c"
 }
