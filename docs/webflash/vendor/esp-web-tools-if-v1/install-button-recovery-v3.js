@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * 中文：用户选串口后先准备校验快照，成功才打开串口；关闭/失败释放全部Blob。
+ * English: Prepare a verified snapshot after the port chooser, before opening; release blobs on close/failure.
+ */
+const e=async t=>{
+ if(t._preparing||t._installing)return;
+ t._preparing=true;
+ let port,prepared;
+ try{
+  try{port=await navigator.serial.requestPort();}
+  catch(error){if(error.name!=="NotFoundError"){console.error(error);alert("无法访问串口，请检查浏览器权限，关闭占用串口的程序后重试。");}return;}
+  if(t.prepareManifest)prepared=await t.prepareManifest();
+  await import("./install-dialog-recovery-v3.js");
+  const dialog=document.createElement("ewt-install-dialog");
+  dialog.port=port;dialog.manifestPath=prepared?.url||t.manifest||t.getAttribute("manifest");
+  dialog.overrides=t.overrides;t._installing=true;
+  dialog.addEventListener("closed",()=>{prepared?.dispose();t._installing=false;Promise.resolve(port.close()).catch(()=>{});},{once:true});
+  document.body.appendChild(dialog);
+ }catch(error){prepared?.dispose();t._installing=false;if(port?.readable)await port.close().catch(()=>{});console.error(error);alert("无法开始安装。请检查固件校验状态，刷新页面后重试。");}
+ finally{t._preparing=false;}
+};class t extends HTMLElement{connectedCallback(){if(this.renderRoot)return;if(this.renderRoot=this.attachShadow({mode:"open"}),!t.isSupported||!t.isAllowed)return this.toggleAttribute("install-unsupported",!0),void(this.renderRoot.innerHTML=t.isAllowed?"<slot name='unsupported'>请使用电脑端 Chrome 或 Edge 在线安装。</slot>":"<slot name='not-allowed'>请通过 HTTPS 或本机预览地址安装。</slot>");this.toggleAttribute("install-supported",!0);const o=document.createElement("slot");o.addEventListener("click",(async t=>{t.preventDefault(),e(this)})),o.name="activate";const n=document.createElement("button");if(n.innerText="连接设备",o.append(n),"adoptedStyleSheets"in Document.prototype&&"replaceSync"in CSSStyleSheet.prototype){const e=new CSSStyleSheet;e.replaceSync(t.style),this.renderRoot.adoptedStyleSheets=[e]}else{const e=document.createElement("style");e.innerText=t.style,this.renderRoot.append(e)}this.renderRoot.append(o)}}t.isSupported="serial"in navigator,t.isAllowed=window.isSecureContext,t.style='\n  button {\n    position: relative;\n    cursor: pointer;\n    font-size: 14px;\n    font-weight: 500;\n    padding: 10px 24px;\n    color: var(--esp-tools-button-text-color, #fff);\n    background-color: var(--esp-tools-button-color, #03a9f4);\n    border: none;\n    border-radius: var(--esp-tools-button-border-radius, 9999px);\n  }\n  button::before {\n    content: " ";\n    position: absolute;\n    top: 0;\n    bottom: 0;\n    left: 0;\n    right: 0;\n    opacity: 0.2;\n    border-radius: var(--esp-tools-button-border-radius, 9999px);\n  }\n  button:hover::before {\n    background-color: rgba(255,255,255,.8);\n  }\n  button:focus {\n    outline: none;\n  }\n  button:focus::before {\n    background-color: white;\n  }\n  button:active::before {\n    background-color: grey;\n  }\n  :host([active]) button {\n    color: rgba(0, 0, 0, 0.38);\n    background-color: rgba(0, 0, 0, 0.12);\n    box-shadow: none;\n    cursor: unset;\n    pointer-events: none;\n  }\n  .hidden {\n    display: none;\n  }',customElements.define("esp-web-install-button",t);

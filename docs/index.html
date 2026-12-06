@@ -195,10 +195,24 @@
           <esp-web-install-button id="flash-installer" hidden manifest="./webflash/0.2.7/manifest.json">
             <button class="button button-dark install-button" slot="activate" type="button">连接 Pico，安装正式版 <span aria-hidden="true">↗</span></button>
           </esp-web-install-button>
-          <p class="safety-note">安装会重写分区表，请先备份重要数据。只有点击连接后才会请求串口。故障恢复时，可在安装弹窗中选择「擦除设备后重新安装」，此选项默认不勾选。</p>
+          <p class="safety-note">安装前请备份重要资料。选择串口后，网页会在弹窗中询问是完整安装还是保留数据重装。</p>
           <p class="beta-link">想体验 Beta？前往 <a href="https://ifink.revcloud.top/install">双通道安装页面</a>，选择 0.2.7-beta.5 测试版。</p>
         </div>
       </div>
+    <section class="install-steps" aria-labelledby="pico-install-guide">
+      <h2 id="pico-install-guide">刷机前先选对安装方式</h2>
+      <p><strong>换装、首次安装或故障恢复</strong> · 选择完整安装。刷机前从原系统导出需要的配置或阅读记录，并把旧 TF 卡内容复制到电脑。完整安装会清空设备内部闪存。</p>
+      <p><strong>已装 if-ink OS</strong> · 日常更新优先使用设备内的在线升级。需要通过网页重装时，可选择保留数据。网页会先识别固件并核对分区。</p>
+      <details>
+        <summary>如何继续用旧 TF 卡</summary>
+        <p>换装时建议先关机拔卡。刷完后先不插卡，确认设置能保存、WiFi 能扫描，再关机插回原卡。可直接使用已经存在的 <code>books</code>、<code>markdown</code>、<code>fonts</code> 和 <code>pictures</code> 目录，也可以把可用文件复制到这些目录。来自其他固件的设置、进度和书签无法直接导入。旧卡读不出来时，先在电脑上检查并备份，确认需要时再准备 FAT32 卡。</p>
+      </details>
+      <details>
+        <summary>找不到串口或初始化失败怎么办</summary>
+        <p>请用电脑上的 Chrome 或 Edge，通过 USB 数据线直连已唤醒的小纸 Pico，并退出设备的 USB 读卡模式。关闭其他刷机网页或串口工具。</p>
+        <p>如果自动连接失败，保持 Pico 开机，拔掉 USB，快速按两次电源键，第三次按住，等背灯红白交替闪烁并熄灭后松手。插回 USB 并重新选择 Pico 对应的串口，在安装弹窗勾选「我已手动让 Pico 进入 BOOT 模式」。<a href="https://dot.mindreset.tech/docs/read_0/start">小纸官方刷机模式说明</a></p>
+      </details>
+    </section>
       <p class="install-footnote">已有 if-ink OS？可下载 <a href="https://github.com/yiifanrecyclable/if-ink-OS/releases/download/v0.2.7/if-ink-OS-v0.2.7-tf.zip">TF 卡升级包</a>，只更新应用，不改分区和个人内容。<a href="安装说明.md">查看完整安装说明 ↗</a></p>
     </section>
 
@@ -232,6 +246,6 @@
     </footer>
   </main>
 
-  <script type="module" src="./webflash/installer.js?v=0.2.7-53348a16-recovery-v2"></script>
+  <script type="module" src="./webflash/installer.js?v=0.2.7-53348a16-recovery-v3"></script>
 </body>
 </html>
