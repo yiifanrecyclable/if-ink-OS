@@ -79,7 +79,7 @@ async function start() {
       seen.add(part.path);
     }
     button.prepareManifest = () => prepareBundleSnapshot(manifest, new URL(button.getAttribute('manifest'), document.baseURI).href);
-    await import('./vendor/esp-web-tools-if-v1/install-button.js');
+    await import('./vendor/esp-web-tools-if-v1/install-button-recovery.js');
     await customElements.whenDefined('esp-web-install-button');
     button.hidden = false;
     status.textContent = '连接后确认安装，完成前保持数据线连接。';
