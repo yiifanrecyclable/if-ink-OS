@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "build/simulator/render"
@@ -23,13 +24,13 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
     (card / "markdown/Doc.md").write_text("# 文档\n\n" + text)
     preference = nvs / "book_screen"
 
-    def render(*events, panel=0, reverse=False, document=False, fail_save=False):
+    def render(*events, panel=0, reverse=False, document=False, fail_save=False, book="Book.txt"):
         env = {**os.environ, "PICO_SIM_CARD_ROOT": str(card)}
         if reverse:
             env["PICO_SIM_READER_REVERSE"] = "1"
         if fail_save:
             env["PICO_TEST_NVS_SET_FAIL"] = "book_screen"
-        path = "/sdcard/markdown/Doc.md" if document else "/sdcard/books/Book.txt"
+        path = "/sdcard/markdown/Doc.md" if document else f"/sdcard/books/{book}"
         args = [str(BINARY), "book-1", path, "-1", "48", "build/simulator/frame.bin",
                 "build/simulator/titles.txt", str(panel), "0", "builtin", ";".join(events), ""]
         result = subprocess.run(args, cwd=work, env=env, capture_output=True,
@@ -280,6 +281,31 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
     assert all(pixel(regular_frame, 600, y) < 14 for y in range(652, 664))
     assert pixel(render(panel=14)[1], 600, 658) == 15
 
+    # A long UTF-8 title fits only as a single clipped label beside the bar.
+    long_title = "阅读正文排版与章节标题显示效果测试"
+    with ZipFile(card / "books/Footer.epub", "w") as epub:
+        epub.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+        epub.writestr("book.opf", '<package><manifest><item id="body" href="body.xhtml" '
+                      'media-type="application/xhtml+xml"/><item id="toc" href="toc.ncx" '
+                      'media-type="application/x-dtbncx+xml"/></manifest><spine toc="toc">'
+                      '<itemref idref="body"/></spine></package>')
+        epub.writestr("toc.ncx", f'<ncx><navMap><navPoint><navLabel><text>{long_title}</text>'
+                      '</navLabel><content src="body.xhtml"/></navPoint></navMap></ncx>')
+        epub.writestr("body.xhtml", f"<html><body><p>{text}</p></body></html>")
+    for screen, reverse in ((1, False), (2, True)):
+        preference.write_bytes(bytes([screen]))
+        state, footer = render(reverse=reverse, book="Footer.epub")
+        assert state["reader_progress_status"].endswith(long_title)
+        left = [(x, y) for y in range(640, 684) for x in range(0, 243)
+                if pixel(footer, x, y, reverse) < 14]
+        right = [(x, y) for y in range(640, 684) for x in range(973, 1216)
+                 if pixel(footer, x, y, reverse) < 14]
+        for label in (left, right):
+            assert label and all(24 <= x < 1192 and 642 <= y < 675 for x, y in label)
+            assert min(y for _, y in label) < 658 < max(y for _, y in label)
+        assert min(x for x, _ in left) < 70 and 220 <= max(x for x, _ in left) < 238
+        assert 979 <= min(x for x, _ in right) <= 994
+
     # TOC and bookmarks both use nine rows and fixed footers; a second page
     # selects its own entries rather than reusing the visible indices from page one.
     book = card / "books/Book.txt"
@@ -320,6 +346,40 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
     assert preference.read_bytes() == b"\x00"
     render(orientation, panel=3)
     assert preference.read_bytes() == b"\x01"
+
+    # Bind a left swipe through the real menus and turn both ways in visual coordinates.
+    render(layout_button(301), panel=3)
+    open_left = tap(250, 230)
+    binding, _ = render(open_left, panel=12)
+    _, step, choices = binding["reader_controls_geometry"]
+    assert binding["reader_panel"] == 13 and choices == 12
+    select_orientation = tap(250, 196 + (choices - 1) * step + step // 2)
+    assigned, _ = render(open_left, select_orientation, panel=12)
+    assert assigned["reader_panel"] == 12 and assigned["reader_shortcuts"][0] == 11
+    swipe = "a,500,300,260,300"
+    before, _ = render()
+    failed, _ = render(swipe, fail_save=True)
+    assert preference.read_bytes() == b"\x00" and failed["reader_offset"] == before["reader_offset"]
+    for reverse in (False, True):
+        wide, _ = render(swipe, reverse=reverse)
+        assert preference.read_bytes() == b"\x01" and wide["reader_offset"] == before["reader_offset"]
+        sx, sy = raw(710, 300, reverse)
+        ex, ey = raw(470, 300, reverse)
+        back, _ = render(f"{'d' if reverse else 'u'},{sx},{sy},{ex},{ey}", reverse=reverse)
+        assert preference.read_bytes() == b"\x00" and back["reader_offset"] == before["reader_offset"]
+
+    doc_choices, _ = render(open_left, panel=12, document=True)
+    assert doc_choices["reader_controls_geometry"][2] == 11
+    doc_before, _ = render(document=True)
+    doc_after, _ = render(swipe, document=True)
+    assert preference.read_bytes() == b"\x00" and doc_after["reader_offset"] == doc_before["reader_offset"]
+    assert doc_after["reader_shortcuts"][0] == 11
+
+    # The last candidate is reachable from the second page of the landscape list.
+    render(open_left, tap(250, 196 + step // 2), panel=12)
+    render(orientation, panel=3)
+    assigned, _ = render(wide_tap(250,112), wide_tap(540,650), wide_tap(250,552), panel=12)
+    assert assigned["reader_panel"] == 12 and assigned["reader_shortcuts"][0] == 11
 
     # Run the real firmware gate against controlled SC7A20H output.
     source = (ROOT / "main/apps/app_book.c").read_text()

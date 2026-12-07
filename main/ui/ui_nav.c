@@ -255,6 +255,9 @@ static void status_text(uint8_t *fb, const char *source, int x, int width, size_
 static void draw_status(uint8_t *fb, const char *title, bool landscape, bool reading) {
     int width = landscape ? UI_LOCK_HEIGHT : UI_LOCK_WIDTH;
     int right_offset = width - UI_LOCK_WIDTH;
+    // 阅读页可能复用带旧状态栏的预渲染缓冲。/ A prefetched reader frame may still contain the previous status strip.
+    if (reading || s_status_notice[0])
+        epd_fill_rect((EpdRect){0,0,width,UI_STATUS_HEIGHT},UI_GRAY_WHITE,fb);
     // A notice owns the status strip until it expires. In the reader it shares the status text size.
     if(s_status_notice[0]){
         int px=reading?UI_STATUS_SIGNATURE_PX:ui_text_effective_px(UI_TEXT_TITLE);char label[192];
@@ -270,7 +273,6 @@ static void draw_status(uint8_t *fb, const char *title, bool landscape, bool rea
             }
             size_t n=strlen(label);if(n+4<sizeof(label))memcpy(label+n,"…",4);
         }
-        epd_fill_rect((EpdRect){0,0,width,UI_STATUS_HEIGHT},UI_GRAY_WHITE,fb);
         ui_text_fixed_vc(fb,width/2,UI_STATUS_CENTER_Y,px,label,EPD_DRAW_ALIGN_CENTER,false);
         return;
     }

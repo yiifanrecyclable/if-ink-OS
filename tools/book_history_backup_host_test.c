@@ -92,6 +92,25 @@ esp_err_t nvs_entry_info(nvs_iterator_t it, nvs_entry_info_t *info) {
 }
 void nvs_release_iterator(nvs_iterator_t it) { free(it); }
 
+static FILE *legacy_backup(void) {
+    FILE *file = tmpfile();
+    assert(file && fwrite("RPHIST1", 1, 8, file) == 8);
+    backup_writer_t writer = {file, UINT32_C(2166136261), 0, ESP_OK};
+    for (int i = 0; i < counts[0]; ++i) {
+        const record_t *record = &records[0][i];
+        assert(backup_emit(&writer, (unsigned)record->ns, (uint8_t)record->type,
+                           record->key, record->data, record->len));
+    }
+    const uint8_t end[HISTORY_RECORD_HEADER] = {0xff};
+    const uint8_t seal[] = {(uint8_t)writer.count, (uint8_t)(writer.count >> 8),
+        (uint8_t)writer.hash, (uint8_t)(writer.hash >> 8),
+        (uint8_t)(writer.hash >> 16), (uint8_t)(writer.hash >> 24)};
+    assert(fwrite(end, 1, sizeof(end), file) == sizeof(end));
+    assert(fwrite(seal, 1, sizeof(seal), file) == sizeof(seal));
+    rewind(file);
+    return file;
+}
+
 int main(void) {
     assert(content_reading_target_minutes()==90);
     for(unsigned goal=30;goal<=180;goal+=30){assert(content_reading_target_valid(goal));assert(content_reading_target_set(goal)==ESP_OK);assert(content_reading_target_minutes()==goal);}
@@ -217,6 +236,8 @@ int main(void) {
     active=1; rewind(f);
     const char *stale = "/sdcard/books/stale.epub";
     assert(put(0,"last",NVS_TYPE_STR,stale,strlen(stale)+1)==ESP_OK);
+    stats[8]=99;
+    assert(put(1,"stats",NVS_TYPE_BLOB,stats,sizeof(stats))==ESP_OK);
     assert(put(3,"f_deadbeef",NVS_TYPE_U8,&favorite,1)==ESP_OK);
     // 旧备份不含移出状态，恢复时清除机器上后加的隐藏记录。/ Legacy restore clears later removals.
     snprintf(key,sizeof(key),"h_%08x",path_hash);
@@ -224,7 +245,8 @@ int main(void) {
     assert(book_history_backup_restore(f)==ESP_OK);
     assert(content_reading_target_minutes()==180);
     content_markdown_sizes(md_sizes);assert(!memcmp(md_sizes,wanted,4));
-    assert(counts[1]==counts[0]);
+    assert(!strcmp((const char *)find_record(0,"last")->data,stale));
+    assert(find_record(1,"stats")->data[8]==99 && !find_record(1,"heatmap"));
     assert(!find_record(3,"f_deadbeef"));
     assert(!find_record(5,key));
     content_options_t restored_books=content_options_load(false,false),restored_docs=content_options_load(true,false);
@@ -232,22 +254,26 @@ int main(void) {
     assert(restored_docs.mode==CONTENT_ADDED&&!restored_docs.ascending&&!restored_docs.marked_first&&!restored_docs.marked_only);
     assert(content_first_added(path)==added&&content_book_pinned(path));
     for (int i=0;i<counts[0];++i) {
+        if (records[0][i].ns < BACKUP_FIRST_NON_PROGRESS_NS) continue;
         record_t *a=&records[0][i], *b=find_record(a->ns,a->key);
         assert(b && b->type==a->type && b->len==a->len && !memcmp(a->data,b->data,a->len));
     }
     fclose(f);
-    // 新备份完整恢复隐藏记录，并继续保留进度和收藏。/ New backups restore removal and reading data.
+    // 新备份仍恢复隐藏记录和收藏。/ New backups still restore removals and favorites.
     active=0;
     assert(put(5,key,NVS_TYPE_STR,path,path_len)==ESP_OK);
     f=tmpfile(); assert(f);
     assert(book_history_backup_write(f)==ESP_OK);
     rewind(f); assert(book_history_backup_validate(f));
     active=1; rewind(f);
-    assert(book_history_backup_restore(f)==ESP_OK && counts[1]==counts[0]);
+    assert(book_history_backup_restore(f)==ESP_OK);
+    assert(!strcmp((const char *)find_record(0,"last")->data,stale));
+    assert(find_record(1,"stats")->data[8]==99 && !find_record(1,"heatmap"));
     content_banner_config_t restored_banner;content_banner_load(&restored_banner);assert(!memcmp(&restored_banner,&banner,sizeof(banner)));
     assert(content_home_quote_valign()==CONTENT_QUOTE_VBOTTOM);
     assert(!strcmp(content_markdown_font(),quote_font));
     for (int i=0;i<counts[0];++i) {
+        if (records[0][i].ns < BACKUP_FIRST_NON_PROGRESS_NS) continue;
         record_t *a=&records[0][i], *b=find_record(a->ns,a->key);
         assert(b && b->type==a->type && b->len==a->len && !memcmp(a->data,b->data,a->len));
     }
@@ -257,6 +283,17 @@ int main(void) {
     assert(fseek(f,-1,SEEK_END)==0); assert(fputc(0xff,f)!=EOF); fflush(f);
     rewind(f); assert(!book_history_backup_validate(f));
     fclose(f);
-    puts("book history backup: progress, time, bookmarks, favorites, titles, shelf removals and checksum passed");
+    f=legacy_backup();
+    assert(book_history_backup_validate(f));
+    rewind(f);
+    assert(book_history_backup_restore(f)==ESP_OK);
+    assert(!strcmp((const char *)find_record(0,"last")->data,stale));
+    assert(!find_record(0,"seq") && find_record(1,"stats")->data[8]==99 && !find_record(1,"heatmap"));
+    rewind(f);
+    assert(fwrite("RPHIST2",1,8,f)==8);
+    rewind(f);
+    assert(!book_history_backup_validate(f));
+    fclose(f);
+    puts("backup: new and legacy restore preserve progress and statistics, restore bookmarks, favorites, titles and validate the checksum");
     return 0;
 }

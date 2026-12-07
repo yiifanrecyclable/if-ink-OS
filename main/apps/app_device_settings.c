@@ -27,6 +27,7 @@
 #include "app_content_open.h"
 #include "app_registry.h"
 #include "app_transfer_mode.h"
+#include "usb_storage.h"
 #include "settings.h"
 #include "time_service.h"
 #include "read_pico_pmu.h"
@@ -154,7 +155,9 @@ static const char *const cloud_guide[]={
             UI_MSG("设置页「保存与恢复」功能会将本页设置一并备份")
         };
 static bool s_sync_pending;
-static bool s_config_confirm;
+static bool s_config_confirm, s_reset_confirm;
+typedef enum { CONFIG_SAVE, CONFIG_RESTORE, CONFIG_RESET, CONFIG_ACTION_COUNT } config_action_t;
+static config_action_t s_config_feedback;
 static bool s_boot_pending;
 static bool s_upgrade_confirm, s_local_pending, s_upgrade_restart;
 static pico_ota_info_t s_local_update;
@@ -967,6 +970,79 @@ static void quote_font_size_draw(uint8_t *fb){
     banner_slider_draw(fb,300,s_quote_px,CONTENT_QUOTE_SIZE_MIN,CONTENT_QUOTE_SIZE_MAX,true);
 }
 
+static int settings_config_section_top(config_action_t action) {
+    return UI_SUBPAGE_RULE_Y + 25 + action * 304;
+}
+
+static EpdRect settings_config_button(config_action_t action) {
+    return (EpdRect){36, settings_config_section_top(action) + 74, 612, 74};
+}
+
+static ui_action_card_t settings_reset_card(void) {
+    return ui_nav_action_card(2 * ui_text_line_height(UI_TEXT_CAPTION) + 20);
+}
+
+static void settings_draw_reset_card(uint8_t *fb) {
+    ui_action_card_t card = settings_reset_card();
+    ui_nav_draw_action_card(fb, card);
+    ui_nav_close_in(fb, card.close);
+    int body = ui_text_line_height(UI_TEXT_BODY);
+    int caption = ui_text_line_height(UI_TEXT_CAPTION);
+    const char *title = UI_MSG("重置设备设置");
+    int title_px = ui_text_fit_px(UI_TEXT_BODY, title, card.close.x - 52, body);
+    ui_text_fixed_vc(fb, 36, card.top + 20 + body / 2, title_px,
+                     title, EPD_DRAW_ALIGN_LEFT, false);
+    const char *const details[] = {
+        UI_MSG("清除设备内的设置、WiFi 和坚果云配置。"),
+        UI_MSG("只保存在设备内的旧阅读记录也会清除。"),
+        UI_MSG("TF 卡上的文件、阅读记录和备份会保留。"),
+        UI_MSG("确认后设备将重启。"),
+    };
+    int y = card.top + 30 + body + caption / 2;
+    for (size_t i = 0; i < sizeof(details) / sizeof(details[0]); ++i) {
+        int px = ui_text_fit_px(UI_TEXT_CAPTION, details[i], 612, caption);
+        ui_text_fixed_vc(fb, 36, y, px, details[i], EPD_DRAW_ALIGN_LEFT, false);
+        y += caption + 8;
+    }
+    const char *const actions[] = {UI_MSG("确认重置"), UI_MSG("取消")};
+    ui_nav_draw_action_row(fb, actions, 2);
+}
+
+static void settings_draw_config(uint8_t *fb) {
+    const char *const titles[] = {UI_MSG("保存"), UI_MSG("恢复"), UI_MSG("重置")};
+    const char *const buttons[] = {
+        UI_MSG("保存当前配置到 TF 卡"),
+        s_config_confirm ? UI_MSG("再次点按，确认恢复配置") : UI_MSG("从 TF 卡恢复配置"),
+        UI_MSG("重置设备设置"),
+    };
+    const char *const help[][2] = {
+        {UI_MSG("备份设备设置、WiFi 和坚果云配置。"),
+         UI_MSG("备份含WiFi和坚果云应用密码，请妥善保管。")},
+        {UI_MSG("读取 TF 卡根目录的 Pico-settings.backup。"),
+         UI_MSG("保留卡上的续读进度和每日阅读统计。")},
+        {UI_MSG("清除设备内部设置并重启。"),
+         UI_MSG("TF 卡上的文件、阅读记录和备份会保留。")},
+    };
+    back_header(fb, UI_MSG("保存与恢复"));
+    for (config_action_t action = CONFIG_SAVE; action < CONFIG_ACTION_COUNT; ++action) {
+        int top = settings_config_section_top(action);
+        if (action != CONFIG_SAVE) settings_divider(fb, top - 19, 36, 612);
+        section(fb, top, titles[action]);
+        ui_draw_button(fb, settings_config_button(action), buttons[action], false);
+        for (int i = 0; i < 2; ++i) {
+            int px = ui_text_fit_px(UI_TEXT_CAPTION, help[action][i], 612, 34);
+            ui_text_fixed_vc(fb, 36, top + 174 + i * 39, px, help[action][i],
+                             EPD_DRAW_ALIGN_LEFT, false);
+        }
+        if (s_config_feedback == action && s_notice[0]) {
+            int px = ui_text_fit_px(UI_TEXT_CAPTION, s_notice, 612, 36);
+            ui_text_fixed_vc(fb, 36, top + 256, px, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+        }
+    }
+    if (s_reset_confirm) settings_draw_reset_card(fb);
+    ui_nav_draw(fb, 3);
+}
+
 static void render(app_ctx_t *ctx, uint8_t *fb) {
     SHELF_PERF_SCOPE(nav_render_perf,SP_NAV_RENDER,3,s_page);
     if(wallpaper_picker_page()){app_files_wallpaper_render(ctx,fb);return;}
@@ -1214,20 +1290,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
 
     if (s_page == SETTINGS_CONFIG) {
-        back_header(fb, UI_MSG("保存与恢复配置"));
-        section(fb,UI_PAGE_Y(248), UI_MSG("换机或刷机后，快速恢复个性化设置"));
-        settings_region(fb,(EpdRect){36,UI_PAGE_Y(299), 612, 197});
-        ui_text(fb, 60,UI_PAGE_Y(326), 26, UI_MSG("TF 卡根目录"), EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 60,UI_PAGE_Y(377), 23, "Pico-settings.backup", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 60,UI_PAGE_Y(435), 19, UI_MSG("文字排版、设备资料、阅读记录与书签"), EPD_DRAW_ALIGN_LEFT, false);
-        ui_draw_button(fb, (EpdRect){36,UI_PAGE_Y(561), 612, 83}, UI_MSG("保存当前配置到 TF 卡"), false);
-        ui_draw_button(fb, (EpdRect){36,UI_PAGE_Y(681), 612, 83},
-                       s_config_confirm ? UI_MSG("再次点按，确认恢复配置") : UI_MSG("从 TF 卡恢复配置"), false);
-        if (s_notice[0]) ui_text(fb, 48,UI_PAGE_Y(819), 21, s_notice, EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 48,UI_PAGE_Y(899), 19, UI_MSG("包含阅读记录、设备资料、WiFi和坚果云。"), EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 48,UI_PAGE_Y(939), 19, UI_MSG("书籍、字体和图片仍需留在 TF 卡。"), EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 48,UI_PAGE_Y(979), 19, UI_MSG("备份含WiFi和坚果云应用密码，请妥善保管。"), EPD_DRAW_ALIGN_LEFT, false);
-        ui_nav_draw(fb, 3);
+        settings_draw_config(fb);
         return;
     }
 }
@@ -1245,6 +1308,8 @@ static void on_enter(app_ctx_t *ctx) {
     app_files_wallpaper_close();banner_picker_clear();s_status_notice_only=false;
     s_sync_pending = s_boot_pending = false;
     s_config_confirm = false;
+    s_config_feedback = CONFIG_ACTION_COUNT;
+    s_reset_confirm = false;
     s_boot_pending = s_local_pending = s_upgrade_restart = false;
     s_upgrade_confirm = false;
     s_online_pending=s_online_confirm=false;s_online_seen=0;s_online_drawn_valid=s_online_progress_only=false;s_online_drawn_at=s_online_reboot_at=0;
@@ -1474,6 +1539,36 @@ static bool settings_tapped(EpdRect rect, const ui_gesture_event_t *ev) {
     return ui_rect_hit(rect, ev->x0, ev->y0) && ui_rect_hit(rect, ev->x, ev->y);
 }
 
+static app_redraw_t settings_reset_gesture(const ui_gesture_event_t *ev) {
+    if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+    ui_action_card_t card = settings_reset_card();
+    if (settings_tapped(ui_nav_action_button(0, 2), ev)) {
+        s_reset_confirm = false;
+        s_config_feedback = CONFIG_RESET;
+        if_update_status_t update;
+        if_update_get_status(&update);
+        cloud_status_t cloud;
+        cloud_get_status(&cloud);
+        if (usb_storage_active() || cloud.busy || update.busy || update.state == IF_UPDATE_READY ||
+            standard_font_status().busy || input_dictionary_status().busy ||
+            !read_pico_transfer_try_stop_if_idle()) {
+            ui_snprintf(s_notice, sizeof(s_notice), "%s", UI_MSG("请先结束正在进行的操作"));
+        } else if (app_settings_reset_nvs() == ESP_OK) {
+            esp_restart();
+        } else {
+            ui_snprintf(s_notice, sizeof(s_notice), "%s", UI_MSG("重置失败，请重试"));
+        }
+        return APP_REDRAW_PAGE;
+    }
+    if (settings_tapped(ui_nav_action_button(1, 2), ev) || settings_tapped(card.close, ev) ||
+        (ev->y0 < card.top && ev->y < card.top) ||
+        (ev->y0 >= UI_NAV_TOP && ev->y >= UI_NAV_TOP)) {
+        s_reset_confirm = false;
+        return APP_REDRAW_PAGE;
+    }
+    return APP_REDRAW_NONE;
+}
+
 static app_redraw_t settings_item_open(app_ctx_t *ctx, setting_id_t id) {
     switch (id) {
     case SETTING_INPUT:
@@ -1544,6 +1639,7 @@ static app_redraw_t settings_item_open(app_ctx_t *ctx, setting_id_t id) {
     case SETTING_BACKUP:
         s_page = SETTINGS_CONFIG;
         s_config_confirm = false;
+        s_config_feedback = CONFIG_ACTION_COUNT;
         s_notice[0] = 0;
         break;
     case SETTING_BOOT:
@@ -1576,6 +1672,7 @@ static app_redraw_t settings_main_tap(app_ctx_t *ctx, const ui_gesture_event_t *
 }
 
 static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+    if (s_page == SETTINGS_CONFIG && s_reset_confirm) return settings_reset_gesture(ev);
     if (s_page == SETTINGS_INPUT) {
         if (ev->type == UI_GESTURE_TAP && !input_dictionary_status().busy &&
             !ui_input_dictionary_wifi_pending()) {
@@ -1843,8 +1940,15 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_CONFIG) {
-        if (y >= UI_PAGE_Y(561) && y < UI_PAGE_Y(644)) {
+        if (settings_tapped(settings_config_button(CONFIG_RESET), ev)) {
             s_config_confirm = false;
+            s_reset_confirm = true;
+            s_notice[0] = 0;
+            return APP_REDRAW_PAGE;
+        }
+        if (settings_tapped(settings_config_button(CONFIG_SAVE), ev)) {
+            s_config_confirm = false;
+            s_config_feedback = CONFIG_SAVE;
             esp_err_t err = app_settings_backup_save();
             ui_snprintf(s_notice, sizeof(s_notice), "%s",
                      err == ESP_OK ? UI_MSG("已保存到 TF 卡根目录") :
@@ -1852,7 +1956,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
                      UI_MSG("保存失败，请检查 TF 卡剩余空间"));
             return APP_REDRAW_PAGE;
         }
-        if (y >= UI_PAGE_Y(681) && y < UI_PAGE_Y(764)) {
+        if (settings_tapped(settings_config_button(CONFIG_RESTORE), ev)) {
+            s_config_feedback = CONFIG_RESTORE;
             if (!s_config_confirm) {
                 s_config_confirm = true;
                 ui_snprintf(s_notice, sizeof(s_notice), UI_MSG("恢复将覆盖当前设置，请再点按一次确认"));
@@ -1872,8 +1977,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             if (err == ESP_OK)
                 (void)read_pico_transfer_get_saved_wifi(saved_ssid, &wifi_saved);
             ui_snprintf(s_notice, sizeof(s_notice), "%s",
-                     err == ESP_OK ? (wifi_saved ? UI_MSG("配置与阅读记录已恢复；WiFi 请重新连接") :
-                                                   UI_MSG("配置与阅读记录已恢复")) :
+                     err == ESP_OK ? (wifi_saved ? UI_MSG("配置已恢复，WiFi 请重新连接") :
+                                                   UI_MSG("配置已恢复")) :
                      err == ESP_ERR_INVALID_STATE ? UI_MSG("请检查TF卡，并先结束坚果云同步") :
                      err == ESP_ERR_NOT_FOUND ? UI_MSG("未找到 Pico-settings.backup") :
                      err == ESP_ERR_INVALID_RESPONSE ? UI_MSG("配置文件损坏或版本不兼容") :
@@ -1946,6 +2051,7 @@ static app_redraw_t on_key_long(app_ctx_t *ctx, int key) {
     return APP_REDRAW_NONE;
 }
 static void settings_exit(app_ctx_t *ctx) {
+    s_reset_confirm = false;
     ui_standard_font_leave(STANDARD_FONT_SETTINGS);
     ui_standard_font_leave(STANDARD_INPUT_SETTINGS);
     ui_dictionary_catalog_leave();
@@ -1953,6 +2059,7 @@ static void settings_exit(app_ctx_t *ctx) {
     (void)ctx;app_files_wallpaper_close();banner_picker_clear();online_close();quote_preview_clear();s_quote_dragging=false;s_banner_height_drag=0;ui_text_input_clear(&s_text_input);memset(s_editor,0,sizeof(s_editor));
 }
 static void on_before_lock(app_ctx_t *ctx) {
+    s_reset_confirm = false;
     ui_standard_font_interrupt(STANDARD_FONT_SETTINGS);
     ui_standard_font_interrupt(STANDARD_INPUT_SETTINGS);
     ui_dictionary_catalog_interrupt();

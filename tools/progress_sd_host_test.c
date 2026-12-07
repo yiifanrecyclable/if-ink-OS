@@ -24,6 +24,7 @@ static int progress_sync(int fd) {
     return fsync(fd);
 }
 #define fwrite progress_write
+#undef fsync
 #define fsync progress_sync
 #include "../main/book/book_progress_kv.c"
 #undef fwrite
@@ -34,6 +35,7 @@ static bool show(const char *path,const book_progress_t *p,void *ctx) {
 }
 int main(int argc,char **argv) {
     assert(argc>=2); esp_err_t err=ESP_OK;
+    record_store_media(true);
     if(!strcmp(argv[1],"save")) {
         assert(argc==6);
         book_progress_t p={.file_size=(uint32_t)strtoul(argv[5],NULL,10),.px=48,

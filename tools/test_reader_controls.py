@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix='reader-controls-',dir=ROOT/'build') as 
     rowh=baseline['reader_controls_geometry'][1]
     shortcuts=frame(panel=12);rh=shortcuts['reader_controls_geometry'][1]
     bindings=frame(panel=13);bh=bindings['reader_controls_geometry'][1]
-    assert shortcuts['reader_controls_geometry'][2]==8 and bindings['reader_controls_geometry'][2]==11
+    assert shortcuts['reader_controls_geometry'][2]==8 and bindings['reader_controls_geometry'][2]==12
     events=';'.join([tap(342,500),tap(615,1183),tap(200,220+rowh+rowh//2),tap(200,220+rh+rh//2),tap(180,220+3*bh+bh//2),'k,1,0,0,0','q,1,0,1,0'])
     state=frame(events)
     assert state['reader_shortcuts'][1]==3 and state['book_view']==2,state
@@ -81,8 +81,23 @@ with tempfile.TemporaryDirectory(prefix='reader-controls-',dir=ROOT/'build') as 
     # 中部第三按钮切换当前页书签；底部入口只展示列表。/ The third quick action toggles the current page; the footer only opens the list.
     ay,height=baseline['reader_progress_geometry'][1:]
     toggle=tap(425,ay+height//2)
-    state=frame(toggle,panel=1)
-    assert state['reader_bookmark_count']==1 and state['reader_panel']==1
+    output=base/'build/simulator/frame.bin'
+    def capsule_area(pixels):
+        return tuple(pixels[y*342+109:y*342+233] for y in range(160,208))
+    panel=frame(panel=1)
+    top=panel['reader_controls_geometry'][0]
+    clean=output.read_bytes()
+    for count in (1,0):
+        state=frame(toggle,panel=1)
+        assert state['reader_bookmark_count']==count and state['reader_panel']==1
+        notified=output.read_bytes()
+        assert capsule_area(notified)==capsule_area(clean)
+        assert notified[(top-40)*342:(top-10)*342]!=clean[(top-40)*342:(top-10)*342]
+    frame(page=2)
+    next_body=capsule_area(output.read_bytes())
+    state=frame(f"{toggle};k,1,0,0,0;{tap(550,500)}",panel=1)
+    assert state['reader_page']==2 and state['reader_panel']==0
+    assert capsule_area(output.read_bytes())==next_body
     assert frame(toggle,panel=1)['reader_bookmark_count']==0
     state=frame(tap(205,1180),panel=1)
     assert state['reader_panel']==7 and state['reader_bookmark_count']==0

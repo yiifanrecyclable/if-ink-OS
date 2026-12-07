@@ -59,7 +59,7 @@ esp_err_t nvs_get_str(nvs_handle_t h,const char *key,char *out,size_t *n){esp_er
 esp_err_t nvs_set_str(nvs_handle_t h,const char *key,const char *s){esp_err_t e=s?nvs_set_blob(h,key,s,strlen(s)+1):ESP_ERR_INVALID_ARG;if(!e)type_record(h,key,NVS_TYPE_STR);return e;}
 esp_err_t nvs_erase_key(nvs_handle_t h,const char *key){const char *fault=getenv("PICO_TEST_NVS_ERASE_FAIL");if(fault&&(!strcmp(fault,"*")||!strcmp(fault,key)))return ESP_FAIL;char p[200];if(!path(h,key,p))return ESP_ERR_INVALID_ARG;return unlink(p)?ESP_ERR_NVS_NOT_FOUND:ESP_OK;}
 esp_err_t nvs_commit(nvs_handle_t h){(void)h;static bool failed;const char *fault=getenv("PICO_TEST_NVS_COMMIT_FAIL");if(fault&&(!failed||strcmp(fault,"once"))){failed=true;return ESP_FAIL;}return ESP_OK;}
-esp_err_t nvs_flash_init(void){return ESP_OK;}
+esp_err_t nvs_flash_init(void){return getenv("PICO_TEST_NVS_INIT_FAIL")?ESP_ERR_NVS_NO_FREE_PAGES:ESP_OK;}
 esp_err_t nvs_flash_erase(void){return ESP_ERR_NOT_SUPPORTED;}
 
 // 类型旁表兼容已有裸文件，并让 rc83 的历史枚举保持 SDK 语义。

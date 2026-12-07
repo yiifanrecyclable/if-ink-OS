@@ -199,8 +199,14 @@ class Preview:
         if native.startswith('settings-') and self.state['screen']=='settings-11' and self.state['events']:
             import os
             last_event=self.state['events'][-1].split(',')
-            if last_event[0]=='t' and (561<=int(last_event[2])<644 or 681<=int(last_event[2])<764):
-                if 561<=int(last_event[2])<644:
+            if last_event[0]=='t' and len(last_event)==5:
+                x0,y0,x1,y1=map(int,last_event[1:])
+                save=36<=x0<648 and 36<=x1<648 and 226<=y0<300 and 226<=y1<300
+                restore=36<=x0<648 and 36<=x1<648 and 530<=y0<604 and 530<=y1<604
+            else:
+                save=restore=False
+            if save or restore:
+                if save:
                     credentials=self.cloud.backup_export()
                 else:
                     snapshot=self.cloud.snapshot()

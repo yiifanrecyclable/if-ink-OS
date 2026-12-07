@@ -97,8 +97,9 @@ static void wide_pager(uint8_t *fb,int x,int page,int pages,bool jump) {
 static void draw_wide_tools(uint8_t *fb) {
     int x=wide_panel_x(true), width=WIDE_PANE_WIDTH;
     epd_fill_rect((EpdRect){x,0,width,UI_LOCK_WIDTH},UI_GRAY_WHITE,fb);
-    if(s_reader_panel==READER_PANEL_TOOLS&&s_reader_notice[0])
-        wide_text(fb,x+width/2,24,width-48,reader_px(UI_TEXT_CAPTION),s_reader_notice,EPD_DRAW_ALIGN_CENTER);
+    const char *feedback = reader_panel_notice();
+    if(s_reader_panel==READER_PANEL_TOOLS&&feedback)
+        wide_text(fb,x+width/2,24,width-48,reader_px(UI_TEXT_CAPTION),feedback,EPD_DRAW_ALIGN_CENTER);
     int progress=s_progress_drag?s_progress_percent:(int)percent(s_page);
     char values[3][40];
     ui_snprintf(values[0],40,"%d%%",progress);
@@ -121,7 +122,7 @@ static void draw_wide_tools(uint8_t *fb) {
         wide_text(fb,x+width-36,273,166,reader_px(UI_TEXT_CAPTION),UI_MSG("返回跳转前"),EPD_DRAW_ALIGN_RIGHT);
     bool marked=bookmark_is_current();
     const char *first[]={UI_MSG("退出"),!s_reader_fullscreen?UI_MSG("常规"):s_reader_immersive?UI_MSG("沉浸"):UI_MSG("普通"),marked?UI_MSG("取消"):UI_MSG("添加"),UI_MSG("立刻")};
-    const char *second[]={UI_MSG("书籍"),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("刷新")};
+    const char *second[]={reader_exit_subject(),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("刷新")};
     if(ui_i18n_english()){first[2]=marked?"Remove":"Add";second[2]="bookmark";}
     int spacing=reader_px(UI_TEXT_BODY)+10;
     for(int i=0;i<4;++i){
@@ -363,8 +364,8 @@ static void draw_wide_detail(app_ctx_t *ctx,uint8_t *fb,const char *face) {
             unsigned slot=binding?0:reader_shortcut_list_slot(i);
             int owner=binding?reader_binding_owner(i):-1;
             const char *label=binding?reader_action_name(i):reader_shortcut_name(slot);
-            const char *status=!binding?reader_shortcut_value(slot):
-                owner>=0?reader_shortcut_name(owner):reader_input_action(s_shortcut_slot)==i?UI_MSG("已选择"):"";
+            const char *status=!binding?reader_shortcut_display_value(slot):
+                owner>=0?reader_shortcut_name(owner):reader_effective_action(s_shortcut_slot)==i?UI_MSG("已选择"):"";
             wide_label(fb,wide_at(wide_detail_row(i-first),x),label,status);
         }
     }else{
@@ -380,8 +381,9 @@ static void draw_wide_detail(app_ctx_t *ctx,uint8_t *fb,const char *face) {
         }
     }
     if(pages>1||s_reader_panel==READER_PANEL_BOOKMARKS)wide_pager(fb,x,s_control_page,pages,false);
-    if(s_reader_notice[0])
-        wide_text(fb,x+WIDE_PANE_WIDTH/2,603,WIDE_PANE_WIDTH-48,reader_px(UI_TEXT_CAPTION),s_reader_notice,EPD_DRAW_ALIGN_CENTER);
+    const char *feedback = reader_panel_notice();
+    if(feedback)
+        wide_text(fb,x+WIDE_PANE_WIDTH/2,603,WIDE_PANE_WIDTH-48,reader_px(UI_TEXT_CAPTION),feedback,EPD_DRAW_ALIGN_CENTER);
 }
 // Lay out the example independently of the open book's pagination and progress.
 static const char *wide_help_text(uint8_t *fb,EpdRect box,const char *at,int px,bool vertical) {

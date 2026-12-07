@@ -9,6 +9,7 @@ static app_redraw_t reader_show_panel(reader_panel_t panel){
         ttf_name_preview_revision(book_store_revision());
     }
     if(panel==READER_PANEL_HELP)s_help_return_panel=s_reader_panel;
+    s_bookmark_feedback=NULL;
     s_reader_panel=panel;s_control_page=0;s_reader_slider=-1;s_progress_drag=false;s_pressed_control=-1;
     s_reader_multi=(reader_multi_t){.blocked=true};invalidate_prep();return APP_REDRAW_PAGE;
 }
@@ -28,9 +29,13 @@ static app_redraw_t reader_change_size(app_ctx_t *ctx,int direction){
     for(int i=1;i<4;++i){int px=(s_md_sizes[i]*next+s_px/2)/s_px;s_md_draft[i]=px<24?24:px>96?96:px;}
     return apply_markdown_sizes(ctx);
 }
+static app_redraw_t reader_toggle_orientation(void) {
+    return apply_book_presentation(reader_book_vertical(),
+                                   reader_landscape() ? APP_BOOK_PORTRAIT : APP_BOOK_LANDSCAPE);
+}
 static app_redraw_t reader_execute_shortcut(app_ctx_t *ctx,int slot){
     if(s_view!=READING||s_toolbar||s_clear_confirm||slot<0||slot>=READER_SHORTCUT_COUNT)return APP_REDRAW_NONE;
-    switch(reader_input_action((unsigned)slot)){
+    switch(reader_effective_action((unsigned)slot)){
     case READER_ACTION_PREV:return turn_page(ctx,-1);
     case READER_ACTION_NEXT:return turn_page(ctx,1);
     case READER_ACTION_TOC:return reader_show_tab(ctx,0);
@@ -41,6 +46,7 @@ static app_redraw_t reader_execute_shortcut(app_ctx_t *ctx,int slot){
     case READER_ACTION_LARGER:return reader_change_size(ctx,1);
     case READER_ACTION_BOOKMARK:(void)bookmark_toggle();return APP_REDRAW_PAGE;
     case READER_ACTION_REFRESH:return reader_manual_refresh(ctx);
+    case READER_ACTION_ORIENTATION:return reader_toggle_orientation();
     default:return APP_REDRAW_NONE;
     }
 }
@@ -86,7 +92,7 @@ static app_redraw_t reader_layout_mode_action(EpdRect grid, uint16_t x, uint16_t
         vertical = row == 1;
     } else if (column == 1) {
         if (reader_landscape() == (row == 1)) return APP_REDRAW_NONE;
-        screen = row == 1 ? APP_BOOK_LANDSCAPE : APP_BOOK_PORTRAIT;
+        return reader_toggle_orientation();
     } else {
         screen = row == 1 ? APP_BOOK_LANDSCAPE_TWO_COLUMNS : APP_BOOK_LANDSCAPE;
         if (!reader_landscape() || screen == s_reader_screen) return APP_REDRAW_NONE;
@@ -128,7 +134,7 @@ static app_redraw_t reader_panel_item(app_ctx_t *ctx,int i,uint16_t x,uint16_t y
         }
         s_shortcut_slot=slot;return reader_show_panel(READER_PANEL_BINDING);
     }else if(s_reader_panel==READER_PANEL_BINDING){
-        if(i>=READER_ACTION_COUNT)return APP_REDRAW_NONE;
+        if(i>=reader_binding_count())return APP_REDRAW_NONE;
         int owner=reader_binding_owner(i);
         if(owner>=0&&owner!=s_shortcut_slot){ui_snprintf(s_reader_notice,sizeof(s_reader_notice),UI_MSG("已绑定%s"),reader_shortcut_name(owner));s_reader_notice_until=esp_timer_get_time()/1000+2500;return APP_REDRAW_PAGE;}
         if(reader_input_assign(s_shortcut_slot,i)!=ESP_OK){copy_text(s_reader_notice,sizeof(s_reader_notice),UI_MSG("快捷操作保存失败，请重试"));s_reader_notice_until=esp_timer_get_time()/1000+2500;return APP_REDRAW_PAGE;}

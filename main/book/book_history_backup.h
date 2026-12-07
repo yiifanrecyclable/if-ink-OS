@@ -4,8 +4,8 @@
 #include <stdio.h>
 #include "esp_err.h"
 
-// 阅读资料按记录流附在设置备份后，避免把大量书籍进度装入内存。
-// Append reading data as a stream so a large library does not require a large allocation.
+// 流式导出书签、收藏及内容偏好；续读进度和阅读统计留在 TF 卡。
+// Stream bookmarks, favorites and content preferences; keep progress and statistics on the card.
 esp_err_t book_history_backup_write(FILE *file);
 bool book_history_backup_validate(FILE *file);
 // 底层替换操作，由设置恢复的整组回退快照保护，不能独立用于产品恢复。

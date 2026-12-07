@@ -35,7 +35,7 @@ static const EpdRect* staged_covers;
 static int staged_cover_count, staged_cover_phase;
 static int scans, fail_at, differences, powerons;
 static bool region_test, nav_test, nav_changed;
-static bool body_clean, nav_clean, cover_clean;
+static bool body_clean, nav_clean, cover_clean, departure_clean, departure_partial;
 static EpdRect expected_art;
 static const EpdWaveform soft_wave={.id=3},art_wave={.id=4};
 static const EpdWaveformPhases soft_phases={.phases=37,.luts=(const uint8_t*)"s"},art_phases={.phases=37,.luts=(const uint8_t*)"a"};
@@ -121,9 +121,23 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
             const uint8_t* cover=staged_luts[staged_cover_phase];
             for (int i=0;i<512;++i) assert(cover[i]==tick+200);
             assert(!memcmp(cover+512,staged_luts[1]+512,512));
+        } else if (departure_clean) {
+            assert(staged_cover_count==(departure_partial?1:2) && staged_cover_phase==(departure_partial?2:3));
+            if (!departure_partial) {
+                EpdRect capsule=staged_covers[0];
+                assert(capsule.x==48 && capsule.y==344 && capsule.width==80 && capsule.height==304);
+            }
+            EpdRect prior=staged_covers[staged_cover_count-1];
+            assert(prior.x==144 && prior.y==527 && prior.width==224 && prior.height==130);
+            const uint8_t* lut=staged_luts[staged_cover_phase];
+            for(int to=0;to<16;++to)for(int from=0;from<16;++from){
+                unsigned entry=(to*16+from)*4;
+                int value=from==15 ? (tick<37 ? tick+150 : 0) : tick+200;
+                for(unsigned i=0;i<4;++i)assert(lut[entry+i]==value);
+            }
         } else assert(!staged_cover_count);
         assert(staged_count>=1&&staged_count<=5);
-        int next=0;
+        int next=departure_partial?144:0;
         for(int b=0;b<staged_count;++b){
             assert(staged_x0[b]==next&&!(staged_x0[b]&15)&&staged_x1[b]>next&&!(staged_x1[b]&15));
             next=staged_x1[b];
@@ -148,7 +162,11 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
                 }
             }
         }
-        assert(next==1216);
+        assert(next==(departure_partial?1136:1216));
+        if (departure_partial) {
+            for (int x=0;x<WIDTH;x+=2)
+                assert(columns[x/2]==(x>=144&&x<1136?0xff:0));
+        }
         for(int y=0;y<HEIGHT;++y)assert(lines[y]);
         return fail_at==scans?EPD_DRAW_OTHER_ERROR:EPD_DRAW_SUCCESS;
     }
@@ -299,6 +317,29 @@ int main(void) {
                                       &art_wave,false,&outside,1)==EPD_DRAW_INVALID_CROP);
     assert(!scans&&!differences);
     cover_clean=false;
+    departure_clean=true;nav_changed=true;
+    EpdRect old_content[]={{36,60,304,64},covers[0]};
+    memset(back,0x26,sizeof(back));memset(front,0xff,sizeof(front));
+    paint_nav(back,1);paint_nav(front,2);scans=differences=0;
+    assert(e0470_update_content_departure(&hl,full_page,expected_art,footer,&soft_wave,&art_wave,
+                                          &art_wave,false,old_content,2)==EPD_DRAW_SUCCESS);
+    assert(scans==48&&differences==1&&!staged_cover_count&&!memcmp(front,back,sizeof(back)));
+    scans=differences=0;fail_at=13;memset(back,0x26,sizeof(back));
+    assert(e0470_update_content_departure(&hl,full_page,expected_art,footer,&soft_wave,&art_wave,
+                                          &art_wave,false,old_content,2)==EPD_DRAW_OTHER_ERROR);
+    assert(scans==13&&differences==1);
+    for(size_t i=0;i<sizeof(back);++i)assert(back[i]==0x26);
+    departure_partial=true;
+    expected_art=(EpdRect){0,144,684,992};
+    scans=differences=fail_at=0;
+    assert(e0470_update_content_departure(&hl,expected_art,expected_art,(EpdRect){0},&soft_wave,&art_wave,
+                                          NULL,false,covers,1)==EPD_DRAW_SUCCESS);
+    assert(scans==48&&differences==1);
+    for(int y=0;y<HEIGHT;++y)for(int x=0;x<WIDTH;x+=2) {
+        size_t at=((size_t)y*WIDTH+x)/2;
+        assert(back[at]==(x>=144&&x<1136?front[at]:0x26));
+    }
+    departure_clean=departure_partial=false;
     // 恢复底栏：即便两帧完全相同也完整驱动底栏；正文保持原序列。
     // Reentry forces only the footer into the full waveform, even with identical frames.
     nav_clean=true;expected_art=arts[0];nav_changed=false;

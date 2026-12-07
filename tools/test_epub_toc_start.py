@@ -62,6 +62,9 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") a
     (card / "books").mkdir(parents=True)
     nvs.mkdir(parents=True)
     make_book(card / "books/TOC.epub")
+    make_book(card / "books/Heading.epub", [("chapter", "中", "中")], {
+        "chapter": '<h1 id="start">中</h1><p>中</p>',
+    })
     make_book(card / "books/Outline.epub", [
         ("intro", "前言", "前言"), ("introprose", "", ""), ("part", "题外话", "题外话"),
         ("late", "", ""), ("first", "", ""), ("appendix", "", ""),
@@ -75,17 +78,49 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") a
     })
     (work / "build/simulator/titles.txt").touch()
 
-    def render(*events, view=2, reverse=False, name="TOC"):
+    def render(*events, view=2, reverse=False, name="TOC", px=48):
         env = {**os.environ, "PICO_SIM_CARD_ROOT": str(card)}
         env.pop("PICO_SIM_READER_REVERSE", None)
         if reverse:
             env["PICO_SIM_READER_REVERSE"] = "1"
-        args = [str(RENDER), f"book-{view}", f"/sdcard/books/{name}.epub", "-1", "48",
+        args = [str(RENDER), f"book-{view}", f"/sdcard/books/{name}.epub", "-1", str(px),
                 "build/simulator/frame.bin", "build/simulator/titles.txt",
                 "0", "0", "builtin", ";".join(events)]
         result = subprocess.run(args, cwd=work, env=env, capture_output=True,
                                 text=True, check=True, timeout=25)
         return json.loads(result.stdout)
+
+    # Compare the ink height of the same glyph in the bold chapter lead and the body.
+    for landscape in (False, True):
+        (nvs / "book_screen").write_bytes(bytes([int(landscape)]))
+        width, top = (1216, 68) if landscape else (684, 164)
+        for vertical in (False, True):
+            (nvs / "book_vertical").write_bytes(bytes([int(vertical)]))
+            for px in (60, 100):
+                state = render(view=1, name="Heading", px=px)
+                assert state["reader_chapter_lead_height"] == 214 and state["reader_page"] == 0
+                frame = (work / "build/simulator/frame.bin").read_bytes()
+
+                def ink_height(left, right, start, end):
+                    rows = set()
+                    for y in range(start, end):
+                        for x in range(left, right):
+                            raw_x, raw_y = (683 - y, x) if landscape else (x, y)
+                            if ((frame[raw_y*342+raw_x//2] >> (4*(raw_x%2))) & 15) < 12:
+                                rows.add(y)
+                    assert rows, (landscape, vertical, px, left, right, start, end)
+                    return max(rows) - min(rows) + 1
+
+                if vertical:
+                    edge = width - 36
+                    title = ink_height(edge-144, edge-42, top, top+140)
+                    body = ink_height(edge-276, edge-144, top, top+400)
+                else:
+                    title = ink_height(36, width-36, top+72, top+214)
+                    body = ink_height(36, width-36, top+214, top+350)
+                assert abs(title - body) <= 1, (landscape, vertical, px, title, body)
+    (nvs / "book_vertical").unlink()
+    (nvs / "book_screen").unlink()
 
     assert render()["toc_count"] == 12
     portrait_preface = render(tap(300, 259))

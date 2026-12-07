@@ -62,6 +62,25 @@ with tempfile.TemporaryDirectory(prefix='storage-overview-',dir=ROOT/'build') as
         assert tone(frame,center,279)==(0 if i<9 else 6)
         for x in (center-2,center+2):
             assert tone(frame,x,279)==(0 if i<9 else 15)
+    nvs = out/'nvs/read_pico'
+    nvs.mkdir(parents=True,exist_ok=True)
+    for language in (0,1):
+        (nvs/'language').write_bytes(bytes([language]))
+        ink_counts = []
+        for size in (100,120,140,160):
+            (nvs/'sys_size').write_bytes(bytes([size]))
+            scaled_state, scaled = render(tile)
+            assert scaled_state['system_size']==size and scaled_state['system_language']==language
+            assert all(tone(scaled,x,1077)==15 for x in range(36,648))
+            assert tone(scaled,340,931)!=15
+            # Capacity, category name, count and Browse all files must all follow the selected preset.
+            regions = ((36,310,200,253), (105,420,343,387), (105,420,390,435), (105,575,1000,1056))
+            counts = tuple(sum(tone(scaled,x,y)<12 for x in range(left,right) for y in range(top,bottom))
+                           for left,right,top,bottom in regions)
+            assert all(counts) and (not ink_counts or all(a < b for a,b in zip(ink_counts[-1],counts)))
+            ink_counts.append(counts)
+        (nvs/'sys_size').unlink()
+    (nvs/'language').unlink()
     for i, category in enumerate(state['files_storage_usage']):
         entry = tap(260,383+i*122)
         opened, _ = render(tile,entry)
@@ -85,4 +104,4 @@ with tempfile.TemporaryDirectory(prefix='storage-overview-',dir=ROOT/'build') as
     assert updated['files_view']==7 and updated['files_storage_usage'][2]['count']==2
     assert updated['files_storage_usage'][2]['bytes']==700
     assert updated['files_storage_usage'][:2] == state['files_storage_usage'][:2]
-    print('Storage overview: first frame, nested totals, legacy banner, capacity ticks, navigation, media absence and copy refresh passed')
+    print('Storage overview: bilingual typography at four presets, footer rule, first frame, nested totals, capacity ticks, navigation, media absence and copy refresh passed')

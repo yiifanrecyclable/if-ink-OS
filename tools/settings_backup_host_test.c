@@ -84,14 +84,16 @@ esp_err_t book_history_backup_restore(FILE *file) {
 }
 
 static bool card_mounted = true;
+static esp_err_t nvs_erase_result;
+static unsigned nvs_erases, nvs_inits;
 static bool commit_fails;
 static int commit_count;
 static uint8_t test_loaded_system_size, persisted_book_px;
 static reader_input_preferences_t input_saved,input_staged;
 static bool input_present,input_pending;
 esp_err_t read_pico_sd_get_info(read_pico_sd_info_t *info) { info->mounted = card_mounted; return ESP_OK; }
-esp_err_t nvs_flash_init(void) { return ESP_OK; }
-esp_err_t nvs_flash_erase(void) { return ESP_OK; }
+esp_err_t nvs_flash_init(void) { ++nvs_inits; return ESP_OK; }
+esp_err_t nvs_flash_erase(void) { ++nvs_erases; return nvs_erase_result; }
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h) { (void)ns; (void)mode; *h = 1; return ESP_OK; }
 void nvs_close(nvs_handle_t h) { (void)h; input_pending=false; }
 // 按真实类型精确读回，缺失键返回NOT_FOUND。/ Exact typed readback with NOT_FOUND for absent keys.
@@ -114,6 +116,14 @@ esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *n){(void
 esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *in,size_t n){(void)h;assert(!strcmp(key,"preferences")&&n==sizeof(input_staged));memcpy(&input_staged,in,n);input_pending=true;return ESP_OK;}
 
 int main(void) {
+    card_mounted = false;
+    s_nvs_init_error = ESP_FAIL;
+    assert(app_settings_reset_nvs() == ESP_OK);
+    assert(nvs_erases == 1 && nvs_inits == 0);
+    nvs_erase_result = ESP_FAIL;
+    assert(app_settings_reset_nvs() == ESP_FAIL);
+    assert(nvs_erases == 2 && nvs_inits == 1 && s_nvs_init_error == ESP_OK);
+    card_mounted = true;
     assert(app_settings_language()==APP_LANGUAGE_ZH&&!ui_i18n_english());
     assert(app_settings_set_language(APP_LANGUAGE_EN)==ESP_OK&&ui_i18n_english());
     assert(app_settings_set_language((app_language_t)2)==ESP_ERR_INVALID_ARG);

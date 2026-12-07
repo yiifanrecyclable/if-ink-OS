@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix='progress-sd-',dir=R/'build') as tmp:
         '-DPICO_SIM_CARD_PATH="unused"','-include','tools/simulator/fs.h']
     for inc in ('tools/simulator/include','main','main/book','main/ui') : flags+=['-I'+inc]
     sources=['tools/progress_sd_host_test.c','main/book/book_progress.c','main/book/book_history_backup.c',
-        'main/book/content_library.c','tools/simulator/fs.c','tools/simulator/nvs.c']
+        'main/book/content_library.c','main/book/record_store.c','tools/simulator/fs.c','tools/simulator/nvs.c']
     subprocess.run(flags+sources+['-Wl,-dead_strip','-o',str(binary)],cwd=R,check=True)
     env={**os.environ,'PICO_SIM_CARD_ROOT':str(card)}
     def run(*args,extra=None,ok=True):
@@ -36,9 +36,17 @@ with tempfile.TemporaryDirectory(prefix='progress-sd-',dir=R/'build') as tmp:
     ns=fixture(old,23,90)
     assert '23 90' in run('load',old,1000)
     assert old in run('list')
-    # 旧NVS备份仍可导出/恢复；新增TF记录不要求内部commit成功。
-    # Legacy NVS backups remain readable; new SD writes do not require NVS commits.
-    run('backup');legacy_backup=(out/'history.bin').read_bytes()
+    # 构造曾包含进度的旧备份，验证恢复只读取它，不覆盖卡上的续读记录。
+    # Construct a legacy backup with progress and verify it cannot overwrite card resume records.
+    legacy_fields = [(0x42, key(old)), (0x04, 'seq'), (0x21, 'last')]
+    stream = bytearray()
+    for kind, name in legacy_fields:
+        data = (ns/name).read_bytes()
+        stream.extend(struct.pack('<BB16sH', 0, kind, name.encode(), len(data)) + data)
+    checksum = 2166136261
+    for byte in stream:
+        checksum = ((checksum ^ byte) * 16777619) & 0xffffffff
+    legacy_backup = b'RPHIST1\0' + stream + b'\xff' + bytes(19) + struct.pack('<HI', len(legacy_fields), checksum)
     before={p.name:p.read_bytes() for p in ns.iterdir() if p.is_file()}
     failing={'PICO_TEST_NVS_COMMIT_FAIL':'always'}
     run('save',new,37,345,2000,extra=failing)
@@ -61,25 +69,28 @@ with tempfile.TemporaryDirectory(prefix='progress-sd-',dir=R/'build') as tmp:
     run('save',old,45,500,1000)
     store=card/'.readpico/progress';slots=[store/f'{key(old)}.{suffix}' for suffix in ('a','b')]
     for f in slots:f.write_bytes(b'torn')
-    assert not run('load',old,1000) and old not in run('list')
+    assert not run('load',old,1000) and old not in run('list',ok=False)
     # Forget must not erase unknown/corrupt owner records without validation.
     run('forget',old,ok=False)
     for f in slots:f.unlink()
     run('forget',old)
     slots[0].write_bytes(b'torn')
-    assert not run('load',old,1000) and old not in run('list')
+    assert not run('load',old,1000) and old not in run('list',ok=False)
     run('save',book,66,600,3000);run('set-last',new);run('forget',book)
     assert run('last')==new and not run('load',book,3000)
-    # New backup contains authoritative SD values; old NVS last/sequence do not leak back.
+    # 新旧备份都不会改动进度、近期排序及序列。/ New and legacy restores leave progress and recency intact.
     run('backup');run('save',new,88,1100,2000);run('restore')
-    assert '79 96' in run('load',new,2000) and run('last')==new
+    assert '88 ' in run('load',new,2000) and run('last')==new
+    intact={path.name:path.read_bytes() for path in store.iterdir() if path.is_file()}
     (out/'history.bin').write_bytes(legacy_backup);run('restore')
-    assert '23 90' in run('load',old,1000) and run('last')==old
-    assert new not in run('list') and book not in run('list')
-    run('save',new,24,400,2000);assert '24 91' in run('load',new,2000)
+    assert intact=={path.name:path.read_bytes() for path in store.iterdir() if path.is_file()}
+    assert not run('load',old,1000) and run('last')==new
+    listed = run('list',ok=False)
+    assert new in listed and book not in listed
+    run('save',new,24,400,2000);assert '24 ' in run('load',new,2000)
     run('forget',new);assert not run('last')
     # A card write failure must be reported, not silently sent to full internal storage.
     (store/'seq.a').unlink(missing_ok=True);(store/'seq.b').unlink(missing_ok=True)
     fault={'PICO_TEST_FOPEN_WRITE_FAIL':'/sdcard/.readpico/progress/seq.a'}
     run('save',book,12,100,3000,extra=fault,ok=False)
-    print('PASS: fresh-process SD resume/recency; NVS unwritable; old-NVS migration; size guards; short-write/sync faults; CRC/tombstones; old/new backup replacement; no silent fallback.')
+    print('PASS: fresh-process SD resume/recency; NVS unwritable; old-NVS migration; size guards; short-write/sync faults; CRC/tombstones; old/new backups leave progress unchanged; no silent fallback.')

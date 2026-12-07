@@ -2,12 +2,11 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：把阅读进度、时长、书签、收藏、自定义书名和移出书架状态流式备份到 TF 卡。
- * English: Stream progress, reading time, bookmarks, favorites, titles and shelf removals to TF.
+ * 中文：流式备份书签、收藏、书名和内容偏好；跳过续读进度和阅读统计。
+ * English: Stream bookmarks, favorites, titles and content preferences, excluding progress and statistics.
  */
 #include "book_history_backup.h"
 #include "book_policy.h"
-#include "book_progress_kv.h"
 #include "content_library.h"
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +22,7 @@
 static const char *const namespaces[] = {
     "rp_books", "rp_ticket", "rp_marks", "rp_favs", "rp_titles", "rp_shelf", "if_content", "rp_input"
 };
+enum { BACKUP_FIRST_NON_PROGRESS_NS = 2 };
 
 static uint32_t hash_bytes(uint32_t hash, const void *data, size_t len) {
     const uint8_t *bytes = data;
@@ -169,17 +169,14 @@ static bool backup_emit(backup_writer_t *writer, unsigned ns, uint8_t type, cons
     writer->hash=hash_bytes(writer->hash,head,sizeof(head));
     writer->hash=hash_bytes(writer->hash,value,len); ++writer->count; return true;
 }
-static bool backup_progress(const char *key,nvs_type_t type,const void *value,size_t len,void *ctx) {
-    return backup_emit(ctx,0,(uint8_t)type,key,value,len);
-}
 static esp_err_t impl_book_history_backup_write(FILE *file) {
     if(!file) return ESP_ERR_INVALID_ARG;
-    static const char magic[8]={'R','P','H','I','S','T','1',0};
+    // 新旧格式分开，旧固件不能把未导出的进度误当成空记录并清除。
+    // Older firmware must reject the new format instead of treating excluded progress as empty.
+    static const char magic[8]={'R','P','H','I','S','T','2',0};
     if(fwrite(magic,1,8,file)!=8) return ESP_FAIL;
     backup_writer_t writer={file,UINT32_C(2166136261),0,ESP_OK};
-    esp_err_t result=progress_kv_list(backup_progress,&writer);
-    if(result!=ESP_OK || writer.error!=ESP_OK) return result!=ESP_OK?result:writer.error;
-    for(unsigned ns=1;ns<sizeof(namespaces)/sizeof(namespaces[0]);++ns) {
+    for(unsigned ns=BACKUP_FIRST_NON_PROGRESS_NS;ns<sizeof(namespaces)/sizeof(namespaces[0]);++ns) {
         records_handle_t h; esp_err_t err=records_open(namespaces[ns],NVS_READONLY,&h);
         if(err==ESP_ERR_NVS_NOT_FOUND) continue;
         if(err!=ESP_OK) return err;
@@ -206,8 +203,10 @@ static esp_err_t impl_book_history_backup_write(FILE *file) {
 
 static esp_err_t read_stream(FILE *file, bool restore,uint32_t *seen) {
     char magic[8];
-    if (fread(magic, 1, sizeof(magic), file) != sizeof(magic) || memcmp(magic, "RPHIST1", 8))
+    if (fread(magic, 1, sizeof(magic), file) != sizeof(magic))
         return ESP_ERR_INVALID_RESPONSE;
+    bool legacy = memcmp(magic, "RPHIST1", 8) == 0;
+    if (!legacy && memcmp(magic, "RPHIST2", 8) != 0) return ESP_ERR_INVALID_RESPONSE;
     uint32_t hash = UINT32_C(2166136261);
     uint16_t count = 0;
     records_handle_t h = 0;
@@ -227,6 +226,7 @@ static esp_err_t read_stream(FILE *file, bool restore,uint32_t *seen) {
         char key[16]; memcpy(key, head + 2, sizeof(key));
         size_t len = (size_t)head[18] | ((size_t)head[19] << 8);
         if (result != ESP_OK || ns >= sizeof(namespaces) / sizeof(namespaces[0]) ||
+            (!legacy && ns < BACKUP_FIRST_NON_PROGRESS_NS) ||
             strnlen(key, sizeof(key)) == sizeof(key) || !len || len > HISTORY_MAX_VALUE ||
             count == HISTORY_MAX_RECORDS) { result = ESP_ERR_INVALID_RESPONSE; break; }
         uint8_t *value = malloc(len);
@@ -237,17 +237,7 @@ static esp_err_t read_stream(FILE *file, bool restore,uint32_t *seen) {
         hash = hash_bytes(hash, head, sizeof(head));
         hash = hash_bytes(hash, value, len);
         ++count;
-        if (restore && ns==0) {
-            progress_kv_handle_t progress;
-            result=progress_kv_open(NVS_READWRITE,&progress);
-            if(result==ESP_OK) {
-                if(type==NVS_TYPE_U32) { uint32_t v; memcpy(&v,value,4); result=progress_kv_set_u32(progress,key,v); }
-                else if(type==NVS_TYPE_STR) result=progress_kv_set_str(progress,key,(const char*)value);
-                else result=progress_kv_set_blob(progress,key,value,len);
-                if(result==ESP_OK) result=progress_kv_commit(progress);
-                progress_kv_close(progress);
-            }
-        } else if (restore) {
+        if (restore && ns >= BACKUP_FIRST_NON_PROGRESS_NS) {
             if (open_ns != (int)ns) {
                 if (open_ns >= 0) { result = records_commit(h); records_close(h); }
                 open_ns = -1;
@@ -286,12 +276,10 @@ static esp_err_t impl_book_history_backup_restore(FILE *file) {
     uint32_t seen=0;
     if (start < 0 || read_stream(file,false,&seen)!=ESP_OK || fseek(file, start, SEEK_SET))
         return ESP_ERR_INVALID_RESPONSE;
-    // Recovery replaces the old reading library. Merging leaves stale "last"
-    // and per-book records behind, so the restored shelf can appear unchanged.
-    // 恢复应替换旧阅读资料；合并会留下备份外的旧书进度与最近阅读排序。
-    for (unsigned ns = 0; ns < sizeof(namespaces) / sizeof(namespaces[0]); ++ns) {
+    // 仅替换纳入备份的命名空间；旧备份中的进度与打卡统计都跳过。
+    // Replace only included namespaces. Skip progress and statistics even in legacy backups.
+    for (unsigned ns = BACKUP_FIRST_NON_PROGRESS_NS; ns < sizeof(namespaces) / sizeof(namespaces[0]); ++ns) {
         if(ns==7&&!(seen&(1u<<7)))continue;
-        if(ns==0) { esp_err_t err=progress_kv_reset(); if(err!=ESP_OK) return err; continue; }
         records_handle_t h;
         esp_err_t err = records_open(namespaces[ns], NVS_READWRITE, &h);
         if (err != ESP_OK) return err;

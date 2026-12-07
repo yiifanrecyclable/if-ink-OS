@@ -17,9 +17,22 @@ enum {
     READER_LAYOUT_MODES_TOP = 1084 - READER_LAYOUT_MODES_HEIGHT,
 };
 
+static int reader_binding_count(void) {
+    return book_kind() == BOOK_KIND_MARKDOWN ? READER_ACTION_ORIENTATION : READER_ACTION_COUNT;
+}
+
+static reader_action_t reader_effective_action(unsigned slot) {
+    reader_action_t action = reader_input_action(slot);
+    return (int)action < reader_binding_count() ? action : READER_ACTION_NONE;
+}
+
+static const char *reader_shortcut_display_value(unsigned slot) {
+    return slot == READER_HOLD ? reader_shortcut_value(slot) : reader_action_name(reader_effective_action(slot));
+}
+
 static int reader_row_height(void) {
     if (s_reader_panel == READER_PANEL_SHORTCUTS) return 790 / READER_SHORTCUT_COUNT;
-    if (s_reader_panel == READER_PANEL_BINDING) return 790 / READER_ACTION_COUNT;
+    if (s_reader_panel == READER_PANEL_BINDING) return 790 / reader_binding_count();
     int text_height = reader_px(UI_TEXT_BODY);
     if (s_reader_panel == READER_PANEL_FONT_PICKER) return reader_font_row_height();
     if (s_reader_panel == READER_PANEL_LAYOUT_SETTINGS) {
@@ -37,7 +50,7 @@ static int reader_layout_rows(void) { return book_kind() == BOOK_KIND_MARKDOWN ?
 static int reader_control_rows(void) {
     if (s_reader_panel == READER_PANEL_LAYOUT_SETTINGS) return reader_layout_rows();
     if (s_reader_panel == READER_PANEL_SHORTCUTS) return READER_SHORTCUT_COUNT;
-    if (s_reader_panel == READER_PANEL_BINDING) return READER_ACTION_COUNT;
+    if (s_reader_panel == READER_PANEL_BINDING) return reader_binding_count();
     int count = (1010 - UI_PAGE_Y(220)) / reader_row_height();
     return count < 1 ? 1 : count;
 }
@@ -132,6 +145,10 @@ static int reader_panel_tab(void){
     return s_reader_panel==READER_PANEL_TOOLS?-1:4;
 }
 static void reader_control_text(uint8_t *fb,int x,int y,int role,const char *text,int align,bool inverse){ui_text_fixed_vc(fb,x,y,reader_px(role),text,align,inverse);}
+static const char *reader_exit_subject(void) {
+    if (book_kind() != BOOK_KIND_MARKDOWN) return UI_MSG("书籍");
+    return ui_i18n_english() ? "doc" : UI_MSG("文档");
+}
 static void reader_control_label(uint8_t *fb,EpdRect r,const char *text,const char *value){
     epd_fill_rect((EpdRect){r.x,r.y+r.height-1,r.width,1},UI_GRAY_ITEM_LINE,fb);
     char label[192];copy_text(label,sizeof(label),text);int width=value&&*value?320:570;
@@ -224,7 +241,7 @@ static int reader_control_count(void){
     case READER_PANEL_BOOKMARKS:return (int)bookmark_count()+2;
     case READER_PANEL_LAYOUT_SETTINGS:return reader_layout_rows();
     case READER_PANEL_SHORTCUTS:return READER_SHORTCUT_COUNT;
-    case READER_PANEL_BINDING:return READER_ACTION_COUNT;
+    case READER_PANEL_BINDING:return reader_binding_count();
     case READER_PANEL_REFRESH_SETTINGS:return 6;
     case READER_PANEL_RULE_SETTINGS:return 5;
     default:return 0;
@@ -283,7 +300,7 @@ static void draw_reader_tools(uint8_t *fb){
     reader_control_progress(fb);
     int ay=reader_actions_y(),h=reader_actions_height(),body=reader_px(UI_TEXT_BODY);
     const char *first[]={UI_MSG("退出"),!s_reader_fullscreen?UI_MSG("常规"):s_reader_immersive?UI_MSG("沉浸"):UI_MSG("普通"),bookmark_is_current()?UI_MSG("取消"):UI_MSG("添加"),UI_MSG("立刻")};
-    const char *second[]={UI_MSG("书籍"),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("刷新")};
+    const char *second[]={reader_exit_subject(),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("刷新")};
     if(ui_i18n_english()){first[2]=bookmark_is_current()?"Remove":"Add";second[2]="bookmark";}
     int above=0,below=0;ui_text_fixed_measure_px(body,UI_MSG("退出全屏阅读书签列表立刻刷新"),&above,&below);int text_step=(body+6+above+below+1)/2;
     for(int i=0;i<4;++i){int cx=(2*i+1)*684/8;if(i)epd_fill_rect((EpdRect){i*684/4,ay+12,1,h-24},UI_GRAY_ITEM_LINE,fb);reader_control_text(fb,cx,ay+h/2-text_step/2,UI_TEXT_BODY,first[i],EPD_DRAW_ALIGN_CENTER,false);reader_control_text(fb,cx,ay+h/2+(text_step+1)/2,UI_TEXT_BODY,second[i],EPD_DRAW_ALIGN_CENTER,false);}
@@ -485,6 +502,9 @@ static EpdRect reader_control_preview(uint8_t *fb,int slider){
     if(slider==0||(slider==5&&reader_markdown_font_panel())){EpdRect sample=reader_font_sample_rect();epd_fill_rect(sample,UI_GRAY_WHITE,fb);reader_control_font_sample(fb);dirty=ui_rect_union(dirty,sample);}
     return dirty;
 }
+static const char *reader_panel_notice(void) {
+    return s_reader_notice[0] ? s_reader_notice : s_bookmark_feedback;
+}
 static void draw_reader_panel(uint8_t *fb){
     if(s_reader_panel==READER_PANEL_NONE)return;
     copy_text(s_reader_face_label,sizeof(s_reader_face_label),ttf_font_localized_name(ttf_font_display_name()));
@@ -579,7 +599,7 @@ static void draw_reader_panel(uint8_t *fb){
                 unsigned slot=binding?0:reader_shortcut_list_slot(i);
                 const char *name=binding?reader_action_name(i):reader_shortcut_name(slot);
                 int owner=binding?reader_binding_owner(i):-1;
-                const char *value=!binding?reader_shortcut_value(slot):owner>=0?reader_shortcut_name(owner):reader_input_action(s_shortcut_slot)==i?UI_MSG("已选择"):"";
+                const char *value=!binding?reader_shortcut_display_value(slot):owner>=0?reader_shortcut_name(owner):reader_effective_action(s_shortcut_slot)==i?UI_MSG("已选择"):"";
                 ui_hairline(fb,r.y+r.height-1,r.x,r.width,UI_GRAY_ITEM_LINE);
                 int detail_width=*value?ui_text_fixed_width_px(reader_px(UI_TEXT_CAPTION),value):0;
                 char label[128];copy_text(label,sizeof(label),name);fit_fixed_text(label,reader_px(UI_TEXT_BODY),r.width-24-(detail_width?detail_width+20:0));
@@ -593,7 +613,8 @@ static void draw_reader_panel(uint8_t *fb){
         reader_control_pager(fb,reader_control_count(),s_control_page);
     }
     if(s_reader_panel!=READER_PANEL_HELP)reader_control_footer(fb);
-    if(s_reader_notice[0]){char notice[96];copy_text(notice,sizeof(notice),s_reader_notice);fit_fixed_text(notice,reader_px(UI_TEXT_CAPTION),600);reader_control_text(fb,342,s_reader_panel==READER_PANEL_TOOLS?reader_control_top()-24:198,UI_TEXT_CAPTION,notice,EPD_DRAW_ALIGN_CENTER,false);}
+    const char *feedback = reader_panel_notice();
+    if(feedback){char notice[96];copy_text(notice,sizeof(notice),feedback);fit_fixed_text(notice,reader_px(UI_TEXT_CAPTION),600);reader_control_text(fb,342,s_reader_panel==READER_PANEL_TOOLS?reader_control_top()-24:198,UI_TEXT_CAPTION,notice,EPD_DRAW_ALIGN_CENTER,false);}
     if(system_controls)app_font_restore_reading(reader_face);
     ui_text_set_system_scale(false);
     if(s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel())reader_control_font_sample(fb);

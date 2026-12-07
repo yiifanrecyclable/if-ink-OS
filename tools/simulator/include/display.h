@@ -21,3 +21,6 @@ static inline int update_display_natural_area(void *hl,EpdRect area){(void)hl;(v
 
 static inline int update_display_navigation_page(void *hl,EpdRect art,EpdRect nav){(void)hl;(void)art;(void)nav;return 0;}
 static inline int update_display_shelf_entry(void *hl,EpdRect art,EpdRect nav,const EpdRect *covers,unsigned count){(void)hl;(void)art;(void)nav;(void)covers;(void)count;return 0;}
+#define DISPLAY_CONTENT_REGION_MAX 4
+static inline void display_content_cleanup_next(const EpdRect *regions,unsigned count){(void)regions;(void)count;}
+static inline int update_display_content_turn(void *hl,EpdRect area,const EpdRect *regions,unsigned count){(void)hl;(void)area;(void)regions;(void)count;return 0;}

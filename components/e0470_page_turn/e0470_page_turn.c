@@ -403,16 +403,17 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     EpdRect strong_area, EpdRect navigation, const EpdWaveform* soft_waveform,
     const EpdWaveform* strong_waveform, enum EpdDrawMode strong_mode,
     const EpdWaveform *navigation_waveform, bool clean_navigation,
-    const EpdRect* covers, unsigned cover_count) {
+    const EpdRect* covers, unsigned cover_count, bool departure) {
     const int w = epd_width(), h = epd_height();
+    const int align_mask = departure ? 15 : 31;
     if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb ||
         !hl->dirty_lines || !hl->dirty_columns) return EPD_DRAW_NO_PHASES_AVAILABLE;
     if (epd_get_rotation() != EPD_ROT_INVERTED_PORTRAIT || area.x || area.width != h ||
         area.y < 0 || area.height <= 0 || area.y > w || area.height > w - area.y ||
-        (area.y & 31) || (area.height & 31) || strong_area.x || strong_area.width != h ||
+        (area.y & align_mask) || (area.height & align_mask) || strong_area.x || strong_area.width != h ||
         strong_area.y < area.y || strong_area.height <= 0 || strong_area.y > area.y + area.height ||
         strong_area.height > area.y + area.height - strong_area.y ||
-        (strong_area.y & 31) || (strong_area.height & 31)) return EPD_DRAW_INVALID_CROP;
+        (strong_area.y & align_mask) || (strong_area.height & align_mask)) return EPD_DRAW_INVALID_CROP;
     const bool has_navigation = navigation.height > 0;
     // 底栏只需16像素列对齐，正好覆盖1136..1216，不扩大到正文。/ A 16-pixel column boundary covers1136..1216 exactly without touching body pixels.
     if (has_navigation && (navigation.x || navigation.width != h ||
@@ -436,13 +437,15 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     if (cover_count > REGION_COVER_MAX || (cover_count && !covers)) return EPD_DRAW_INVALID_CROP;
     for (unsigned i = 0; i < cover_count; ++i) {
         EpdRect r = covers[i];
-        if (r.x < 0 || r.y < strong_area.y || r.width <= 0 || r.height <= 0 ||
-            r.x + r.width > h || r.y + r.height > strong_area.y + strong_area.height ||
+        EpdRect allowed = departure ? area : strong_area;
+        if (r.x < 0 || r.y < allowed.y || r.width <= 0 || r.height <= 0 ||
+            r.x + r.width > h || r.y + r.height > allowed.y + allowed.height ||
             (has_navigation && r.y + r.height > navigation.y)) return EPD_DRAW_INVALID_CROP;
         r = rotate_to_fb(r);
-        // 向内对齐，避免清到封面旁边。/ Align inward so cleanup cannot spill into adjacent content.
-        int left = (r.x + 15) & ~15;
-        int right = (r.x + r.width) & ~15;
+        // 新封面向内对齐；旧内容向外对齐以覆盖擦除边缘。/ Align incoming covers inward and departing content outward to erase its edges.
+        int left = (r.x + (departure ? 0 : 15)) & ~15;
+        int right = (r.x + r.width + (departure ? 15 : 0)) & ~15;
+        if (has_navigation && right > navigation.y) right = navigation.y;
         if (right > left) cover_rects[cover_rect_count++] = (EpdRect){left,r.y,right-left,r.height};
     }
     const EpdWaveformPhases* cover = cover_rect_count ?
@@ -513,9 +516,17 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
         if (cover) {
             if (tick < cover->phases) epd_build_1ppB_lut_1k(luts[cover_table], cover, tick);
             else memset(luts[cover_table], 0, 1024);
-            // 封面内仅目标 0–7 灰阶用完整序列；亮部沿用图片区波形。
-            // Use the complete sequence only for target grays 0–7; keep the art waveform for lighter tones.
-            memcpy(luts[cover_table] + 512, luts[1] + 512, 512);
+            if (departure) {
+                // 原为白底处沿用轻刷，新页面的线条与旧墨迹在同一相位内定稿。
+                // Keep white source pixels on the ordinary profile; settle new lines and old ink in the same scan.
+                for (int to = 0; to < 16; ++to) {
+                    int white_source = (to * 16 + 15) * 4;
+                    memcpy(luts[cover_table] + white_source, luts[1] + white_source, 4);
+                }
+            } else {
+                // 新封面仅目标 0–7 灰阶用完整序列。/ Use the complete sequence only for incoming target grays 0–7.
+                memcpy(luts[cover_table] + 512, luts[1] + 512, 512);
+            }
         }
         epd_set_col_phase_luts(lut_ptrs, starts, ends, profiles, bands);
         if (cover) epd_set_col_phase_rects(cover_rects, cover_rect_count, cover_table);
@@ -533,25 +544,32 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
 // 保持既有分区调用与阅读水波纹路径独立。/ Keep existing region callers independent of reader ripple.
 enum EpdDrawError e0470_update_regions(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
     const EpdWaveform* soft, const EpdWaveform* strong, enum EpdDrawMode mode) {
-    return update_regions(hl, area, art, (EpdRect){0}, soft, strong, mode, NULL, false, NULL, 0);
+    return update_regions(hl, area, art, (EpdRect){0}, soft, strong, mode, NULL, false, NULL, 0, false);
 }
 
 enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState* hl, EpdRect area,
     EpdRect art, EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
     const EpdWaveform *nav, bool clean_navigation) {
     if (navigation.height <= 0) return EPD_DRAW_INVALID_CROP;
-    return update_regions(hl, area, art, navigation, soft, strong, MODE_GL16, nav, clean_navigation, NULL, 0);
+    return update_regions(hl, area, art, navigation, soft, strong, MODE_GL16, nav, clean_navigation, NULL, 0, false);
 }
 
 enum EpdDrawError e0470_update_cover_regions(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
     EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
     const EpdWaveform* nav, bool clean_navigation, const EpdRect* covers, unsigned cover_count) {
     return update_regions(hl, area, art, navigation, soft, strong, MODE_GL16, nav, clean_navigation,
-                          covers, cover_count);
+                          covers, cover_count, false);
+}
+
+enum EpdDrawError e0470_update_content_departure(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
+    EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
+    const EpdWaveform* nav, bool clean_navigation, const EpdRect* old_regions, unsigned region_count) {
+    return update_regions(hl, area, art, navigation, soft, strong, MODE_GL16, nav, clean_navigation,
+                          old_regions, region_count, true);
 }
 
 enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState* hl, EpdRect area, EpdRect navigation) {
     if (navigation.height <= 0) return EPD_DRAW_INVALID_CROP;
     return update_regions(hl, area, area, navigation, &E0470_FULL_WAVEFORM,
-        &E0470_FULL_WAVEFORM, MODE_GC16, NULL, true, NULL, 0);
+        &E0470_FULL_WAVEFORM, MODE_GC16, NULL, true, NULL, 0, false);
 }

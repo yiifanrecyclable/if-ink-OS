@@ -47,12 +47,20 @@ static const char* TAG = "read_pico";
 static bool s_bulk_io;
 static bool s_resume_clean;
 static bool s_navigation_clean;
+static EpdRect s_old_content[DISPLAY_CONTENT_REGION_MAX];
+static unsigned s_old_content_count;
 static bool s_landscape_water_interrupted;
 static int s_pclk_mhz = DISPLAY_PCLK_DEFAULT_MHZ;
 
 void display_resume_clean_next(void) { DISPLAY_GUARD; s_resume_clean=true; }
 bool display_resume_clean_pending(void) { DISPLAY_GUARD; return s_resume_clean; }
 void display_navigation_clean_next(void) { DISPLAY_GUARD; s_navigation_clean = true; }
+void display_content_cleanup_next(const EpdRect* old_regions, unsigned count) {
+    DISPLAY_GUARD;
+    if (!old_regions || count > DISPLAY_CONTENT_REGION_MAX) return;
+    for (unsigned i = 0; i < count; ++i) s_old_content[i] = old_regions[i];
+    s_old_content_count = count;
+}
 
 void display_set_bulk_io(bool active) {
     DISPLAY_GUARD;
@@ -140,7 +148,7 @@ static enum EpdDrawError resume_clean(EpdiyHighlevelState *hl) {
         retry.b = result;
 #endif
     }
-    if(result==EPD_DRAW_SUCCESS){s_resume_clean=false;s_navigation_clean=false;}
+    if(result==EPD_DRAW_SUCCESS){s_resume_clean=false;s_navigation_clean=false;s_old_content_count=0;}
     s_page_refreshes=0;
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return result;
 }
@@ -268,7 +276,7 @@ enum EpdDrawError update_display_full(EpdiyHighlevelState* hl) {
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
     epd_poweron();
     enum EpdDrawError result = hl_update(hl, &E0470_WAVEFORM, MODE_GC16, true, NULL, false);
-    if (result == EPD_DRAW_SUCCESS) s_navigation_clean = false;
+    if (result == EPD_DRAW_SUCCESS) {s_navigation_clean = false; s_old_content_count = 0;}
     rails_keepalive();
     return result;
 }
@@ -306,7 +314,7 @@ enum EpdDrawError update_display_home_clean(EpdiyHighlevelState* hl){
         result=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
     }
     s_page_refreshes=0;
-    if (result == EPD_DRAW_SUCCESS) s_navigation_clean = false;
+    if (result == EPD_DRAW_SUCCESS) {s_navigation_clean = false; s_old_content_count = 0;}
     ESP_LOGI(TAG, "navigation and body cleanup result=%d", result);
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return result;
 }
@@ -444,19 +452,27 @@ enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect ar
 }
 
 static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRect art,
-    EpdRect navigation, bool shelf_entry, const EpdRect* covers, unsigned cover_count) {
+    EpdRect navigation, bool shelf_entry, const EpdRect* covers, unsigned cover_count, bool content_turn) {
     DISPLAY_GUARD;
     if(s_resume_clean)return resume_clean(hl);
     const bool page = navigation.height > 0;
+    const bool departing_page = page && s_old_content_count > 0;
+    const bool departure = departing_page || content_turn;
+    if (departing_page) {
+        covers = s_old_content;
+        cover_count = s_old_content_count;
+    }
     if (page && APP_UI_FAST_GC16_EVERY > 0) {
         if (s_page_refreshes < APP_UI_FAST_GC16_EVERY) ++s_page_refreshes;
-        if (!shelf_entry && s_page_refreshes >= APP_UI_FAST_GC16_EVERY)
+        if (!shelf_entry && !departure && s_page_refreshes >= APP_UI_FAST_GC16_EVERY)
             return update_display_home_clean(hl);
     }
     EpdRect area = {0,0,684,1216};
     if (!page) {
-        int top = art.y & ~31;
-        int bottom = (art.y + art.height + 31) & ~31;
+        // 书架翻页按16列对齐，底栏从1136开始，留在刷新区域外。/ Align shelf turns to 16 columns to keep the footer at 1136 out of the update.
+        int mask = content_turn ? 15 : 31;
+        int top = art.y & ~mask;
+        int bottom = (art.y + art.height + mask) & ~mask;
         area = art = (EpdRect){0,top,684,bottom-top};
     }
     bool no_art=art.height<=0;
@@ -470,11 +486,13 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
     const EpdWaveform* soft = display_natural_waveform();
     const EpdWaveform* art_wave = display_art_waveform();
     const EpdWaveform* strong = no_art ? soft : art_wave;
-    enum EpdDrawError err = cover_count || !page
+    enum EpdDrawError err = departure
+        ? e0470_update_content_departure(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count)
+        : cover_count || !page
         ? e0470_update_cover_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count)
         : e0470_update_navigation_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation);
-    if(err==EPD_DRAW_NO_PHASES_AVAILABLE || (shelf_entry && err==EPD_DRAW_INVALID_CROP)){
-        bool fallback_full = clean_navigation && !shelf_entry;
+    if(err==EPD_DRAW_NO_PHASES_AVAILABLE || ((shelf_entry || departure) && err==EPD_DRAW_INVALID_CROP)){
+        bool fallback_full = clean_navigation && !shelf_entry && !departure;
         epd_hl_waveform(hl,fallback_full?&E0470_FULL_WAVEFORM:&E0470_WAVEFORM);
         err = page ? epd_hl_update_screen_full(hl,fallback_full?MODE_GC16:MODE_GL16,25)
                    : epd_hl_update_area(hl,MODE_GL16,25,area);
@@ -487,18 +505,26 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
         err=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
         s_page_refreshes=0;
     }
-    if (page && err == EPD_DRAW_SUCCESS) s_navigation_clean = false;
+    if (page && err == EPD_DRAW_SUCCESS) {
+        s_navigation_clean = false;
+        s_old_content_count = 0;
+    }
     if (clean_navigation) ESP_LOGI(TAG, "navigation reentry cleanup result=%d", err);
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return err;
 }
 
 enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation) {
-    return display_navigation_page(hl,art,navigation,false,NULL,0);
+    return display_navigation_page(hl,art,navigation,false,NULL,0,false);
 }
 
 enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
                                             const EpdRect* covers, unsigned cover_count) {
-    return display_navigation_page(hl,art,navigation,true,covers,cover_count);
+    return display_navigation_page(hl,art,navigation,true,covers,cover_count,false);
+}
+
+enum EpdDrawError update_display_content_turn(EpdiyHighlevelState* hl, EpdRect area,
+                                              const EpdRect* old_regions, unsigned count) {
+    return display_navigation_page(hl,area,(EpdRect){0},false,old_regions,count,true);
 }
 
 enum EpdDrawError update_display_natural_area(EpdiyHighlevelState *hl,EpdRect area){

@@ -117,6 +117,11 @@ enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect
 /// 首页进书架的单轮封面清理；底栏为空时只刷新补图所在的行。/ Clean covers on Home-to-shelf entry; without a footer, update only the batch row.
 enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
                                             const EpdRect* covers, unsigned cover_count);
+/// 旧封面与胶囊在目标页同轮局部清理。/ Clean departing covers and capsule in the target page's scan.
+#define DISPLAY_CONTENT_REGION_MAX 4
+void display_content_cleanup_next(const EpdRect* old_regions, unsigned count);
+enum EpdDrawError update_display_content_turn(EpdiyHighlevelState* hl, EpdRect area,
+                                             const EpdRect* old_regions, unsigned count);
 
 /// 列表滑动仅以柔和序列输出实际变化区域。/ Scrolling uses soft sequences for real differences only.
 enum EpdDrawError update_display_natural_area(EpdiyHighlevelState *hl,EpdRect area);

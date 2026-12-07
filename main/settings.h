@@ -182,9 +182,12 @@ const char* app_settings_fonts_dir(void);
 bool app_settings_set_books_dir(const char* path);
 bool app_settings_set_fonts_dir(const char* path);
 
-/// 将设置、阅读记录、WiFi及坚果云凭据保存到TF卡根目录；备份含明文密码，需妥善保管。
-/// Save settings, reading records, WiFi and Nutstore credentials to TF root; keep the plaintext-secret backup private.
+/// 保存设置、WiFi、坚果云凭据和书签等资料；续读进度与每日统计由 TF 卡保存。
+/// Save settings, WiFi, Nutstore credentials and bookmarks. Progress and daily statistics stay on the card.
 esp_err_t app_settings_backup_save(void);
-/// 校验备份后恢复 NVS；缺失的外部字体或壁纸回退到内建资源。
-/// Validate before restoring NVS; missing external assets fall back safely.
+/// 校验后恢复备份中的配置，不覆盖续读进度和阅读统计。
+/// Validate and restore the backed-up preferences without changing progress or reading statistics.
 esp_err_t app_settings_backup_restore(void);
+/// 仅清除内部 NVS，调用方必须先确认并停止后台写入，成功后立即重启。
+/// Erase internal NVS only. The caller confirms, stops background writes, and restarts on success.
+esp_err_t app_settings_reset_nvs(void);

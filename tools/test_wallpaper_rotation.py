@@ -64,9 +64,9 @@ with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
   s=frame('lock-wallpaper');assert s['wallpaper_last']!=previous and '/Child/' in s['wallpaper_last'];previous=s['wallpaper_last']
  # 无卡/保存失败保留旧选择；设置备份恢复仍保留目录模式。
  # Failed saves preserve the old choice; settings backup/restore retains directory mode.
- frame('settings-11',tap(300,602));assert (card/'Pico-settings.backup').is_file()
+ frame('settings-11',tap(300,263));assert (card/'Pico-settings.backup').is_file()
  assert not frame('settings-30',tap(342,1090))['wallpaper_rotating']
- frame('settings-11',tap(300,720)+';'+tap(300,720));assert frame('settings-9')['wallpaper_path']=='/sdcard/pictures/Albums/'
+ frame('settings-11',tap(300,567)+';'+tap(300,567));assert frame('settings-9')['wallpaper_path']=='/sdcard/pictures/Albums/'
  before=frame('settings-9')['wallpaper_path']
  for n in range(24):
   (card/'pictures'/f'page-{n:02}.png').write_bytes(png(8,8))

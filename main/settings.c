@@ -1108,6 +1108,16 @@ esp_err_t app_settings_backup_save(void) {
     return backup_save_to(BACKUP_FILE, BACKUP_TEMP, BACKUP_PREVIOUS);
 }
 
+esp_err_t app_settings_reset_nvs(void) {
+    esp_err_t err = nvs_flash_erase();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS reset: %s", esp_err_to_name(err));
+        // 擦除失败时驱动可能已卸载，尝试恢复现有分区的访问。/ An erase failure may have deinitialized NVS.
+        s_nvs_init_error = nvs_flash_init();
+    }
+    return err;
+}
+
 static bool backup_path_valid(const char *path, size_t capacity) {
     size_t len = strnlen(path, capacity);
     if (len == capacity) return false;

@@ -55,6 +55,10 @@ enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState *hl,EpdRec
 enum EpdDrawError e0470_update_cover_regions(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
     EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
     const EpdWaveform* nav, bool clean_navigation, const EpdRect* covers, unsigned cover_count);
+/// 旧内容矩形内原为非白色的像素使用完整波形定稿。/ Settle previously nonwhite pixels within old content rectangles.
+enum EpdDrawError e0470_update_content_departure(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
+    EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
+    const EpdWaveform* nav, bool clean_navigation, const EpdRect* old_regions, unsigned region_count);
 
 /// 主体和底栏在同一轮完整清理。/ Clean both the body and footer in the same scan.
 enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect navigation);

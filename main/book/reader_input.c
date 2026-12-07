@@ -19,7 +19,7 @@ const char *reader_shortcut_name(unsigned slot) {
     return slot<READER_SHORTCUT_COUNT?ui_message(names[slot]):"";
 }
 const char *reader_action_name(unsigned action) {
-    static const char *const names[]={UI_MSG("不启用"),UI_MSG("上一页"),UI_MSG("下一页"),UI_MSG("打开目录"),UI_MSG("书签列表"),UI_MSG("阅读面板"),UI_MSG("切换阅读布局"),UI_MSG("缩小字号"),UI_MSG("放大字号"),UI_MSG("添加或移除书签"),UI_MSG("立刻刷新")};
+    static const char *const names[]={UI_MSG("不启用"),UI_MSG("上一页"),UI_MSG("下一页"),UI_MSG("打开目录"),UI_MSG("书签列表"),UI_MSG("阅读面板"),UI_MSG("切换阅读布局"),UI_MSG("缩小字号"),UI_MSG("放大字号"),UI_MSG("添加或移除书签"),UI_MSG("立刻刷新"),UI_MSG("切换横竖屏")};
     return action<READER_ACTION_COUNT?ui_message(names[action]):"";
 }
 bool reader_input_preferences_valid(const reader_input_preferences_t *p) {

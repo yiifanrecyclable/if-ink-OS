@@ -17,7 +17,7 @@ static const struct {
     {UI_MSG("文档"), UI_MSG("%u 篇"), UI_ICON_FILE},
     {UI_MSG("字体"), UI_MSG("%u 个"), UI_ICON_TYPE},
     {UI_MSG("图片"), UI_MSG("%u 张"), UI_ICON_IMAGE},
-    {UI_MSG("离线词典"), UI_MSG("%u 部词典"), UI_ICON_BOOK_A},
+    {UI_MSG("离线词典"), UI_MSG("%u 部"), UI_ICON_BOOK_A},
 };
 
 typedef struct { uint64_t bytes; unsigned files; bool incomplete; } storage_usage_t;
@@ -228,9 +228,9 @@ static void storage_size_label(char *label, size_t cap, uint64_t bytes) {
     else ui_snprintf(label,cap,"%llu B",(unsigned long long)bytes);
 }
 
-static void storage_text(uint8_t *fb, int x, int y, int width, int px,
+static void storage_text(uint8_t *fb, int x, int y, int width, int role,
                          const char *label, int align, uint8_t tone) {
-    while (px > 16 && ui_text_fixed_width_px(px,label) > width) --px;
+    int px = ui_text_fit_px(role, label, width, ui_text_effective_px(role));
     ui_text_fixed_vc_gray(fb,x,y,px,label,align,tone,15);
 }
 
@@ -241,10 +241,10 @@ static void storage_draw_values(uint8_t *fb) {
         uint64_t used = s_storage.total - s_storage.available;
         storage_size_label(used_label,sizeof(used_label),used);
         storage_size_label(free_label,sizeof(free_label),s_storage.available);
-        storage_text(fb,36,180,270,26,UI_MSG("已用"),EPD_DRAW_ALIGN_LEFT,4);
-        storage_text(fb,648,180,270,26,UI_MSG("可用"),EPD_DRAW_ALIGN_RIGHT,4);
-        storage_text(fb,36,224,272,46,used_label,EPD_DRAW_ALIGN_LEFT,0);
-        storage_text(fb,648,224,272,46,free_label,EPD_DRAW_ALIGN_RIGHT,0);
+        storage_text(fb,36,180,270,UI_TEXT_CAPTION,UI_MSG("已用"),EPD_DRAW_ALIGN_LEFT,4);
+        storage_text(fb,648,180,270,UI_TEXT_CAPTION,UI_MSG("可用"),EPD_DRAW_ALIGN_RIGHT,4);
+        storage_text(fb,36,224,272,UI_TEXT_TITLE,used_label,EPD_DRAW_ALIGN_LEFT,0);
+        storage_text(fb,648,224,272,UI_TEXT_TITLE,free_label,EPD_DRAW_ALIGN_RIGHT,0);
         enum { TICKS = 68 };
         int filled = (int)((double)used * TICKS / s_storage.total + 0.5);
         if (used && !filled) filled = 1;
@@ -257,13 +257,13 @@ static void storage_draw_values(uint8_t *fb) {
     } else {
         const char *message = mounted ? UI_MSG("容量未知") :
             s_scan_pending ? UI_MSG("正在读取 TF 卡") : UI_MSG("未挂载");
-        storage_text(fb,342,217,612,32,message,EPD_DRAW_ALIGN_CENTER,4);
+        storage_text(fb,342,217,612,UI_TEXT_BODY,message,EPD_DRAW_ALIGN_CENTER,4);
     }
     for (unsigned i = 0; i < STORAGE_CATEGORY_COUNT; ++i) {
         EpdRect row = storage_row(i);
         uint8_t gray = mounted ? UI_GRAY_BLACK : 0x88;
         ui_draw_icon(fb,59,row.y+61,42,storage_categories[i].icon,gray);
-        storage_text(fb,105,row.y+46,265,34,storage_categories[i].title,EPD_DRAW_ALIGN_LEFT,gray >> 4);
+        storage_text(fb,105,row.y+46,315,UI_TEXT_BODY,storage_categories[i].title,EPD_DRAW_ALIGN_LEFT,gray >> 4);
         char count[48], bytes[32];
         const char *caption = mounted ? UI_MSG("正在统计") : "-";
         if (mounted && (s_storage.valid & (1u << i))) {
@@ -273,23 +273,22 @@ static void storage_draw_values(uint8_t *fb) {
                 ui_snprintf(count,sizeof(count),storage_categories[i].count,usage.files);
                 caption = count;
                 storage_size_label(bytes,sizeof(bytes),usage.bytes);
-                storage_text(fb,598,row.y+61,190,33,bytes,EPD_DRAW_ALIGN_RIGHT,0);
+                storage_text(fb,598,row.y+61,164,UI_TEXT_CAPTION,bytes,EPD_DRAW_ALIGN_RIGHT,0);
             }
         }
-        storage_text(fb,105,row.y+85,289,25,caption,EPD_DRAW_ALIGN_LEFT,4);
+        storage_text(fb,105,row.y+85,315,UI_TEXT_CAPTION,caption,EPD_DRAW_ALIGN_LEFT,4);
         ui_draw_icon(fb,632,row.y+61,28,UI_ICON_CHEVRON_RIGHT,0x55);
         ui_hairline(fb,row.y+row.height-1,36,612,UI_GRAY_ITEM_LINE);
     }
 }
 
 static void storage_draw(uint8_t *fb) {
-    ui_nav_subpage_header(fb,UI_MSG("存储卡管理"),ui_text_effective_px(34));
+    ui_nav_subpage_header(fb,UI_MSG("存储卡管理"),ui_text_effective_px(UI_TEXT_TITLE));
     storage_draw_values(fb);
     EpdRect row = storage_row(STORAGE_CATEGORY_COUNT);
     ui_draw_icon(fb,59,row.y+row.height/2,42,UI_ICON_FOLDER_OPEN,s_sd.mounted ? UI_GRAY_BLACK : 0x88);
-    storage_text(fb,105,row.y+row.height/2,470,33,UI_MSG("浏览全部文件"),EPD_DRAW_ALIGN_LEFT,s_sd.mounted ? 0 : 8);
+    storage_text(fb,105,row.y+row.height/2,470,UI_TEXT_BODY,UI_MSG("浏览全部文件"),EPD_DRAW_ALIGN_LEFT,s_sd.mounted ? 0 : 8);
     ui_draw_icon(fb,632,row.y+row.height/2,28,UI_ICON_CHEVRON_RIGHT,0x55);
-    ui_hairline(fb,row.y+row.height-1,36,612,UI_GRAY_ITEM_LINE);
 }
 
 static app_redraw_t storage_tick(app_ctx_t *ctx) {

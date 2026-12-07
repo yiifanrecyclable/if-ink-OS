@@ -48,6 +48,7 @@ enum EpdDrawMode {MODE_GL16,MODE_DU,MODE_GC16};
 enum EpdDrawError {EPD_DRAW_SUCCESS};
 #define APP_PAGE_REFRESH_MODE MODE_GL16
 #define UI_LOCK_WIDTH 684
+#define DISPLAY_CONTENT_REGION_MAX 4
 #define SHELF_PERF_SCOPE(...) ((void)0)
 #define shelf_perf_begin(...) 0
 #define shelf_perf_end(span) ((void)*(span))
@@ -57,7 +58,7 @@ typedef int shelf_perf_span_t;
 static EpdRect ui_text_input_area(void){return (EpdRect){0,226,684,990};}
 static const int E0470_WAVEFORM=0,E0470_FULL_WAVEFORM=1,E0470_FOLLOW_WAVEFORM=2;
 static const char *TAG="test";
-static int s_view,s_presented_view,s_reader_panel;
+static int s_view,s_presented_view,s_presented_shelf_leaf,s_reader_panel;
 static bool s_reader_cleanup,s_reader_image_refresh_pending,s_toolbar,s_clear_confirm;
 static bool s_reader_fullscreen,s_water_turn_pending,s_reader_footer_pending;
 static enum EpdDrawMode s_mode;
@@ -71,17 +72,22 @@ static int s_visible_count, s_cover_pending_mask;
 #define BOOK_ROWS 9
 static struct { bool ready; const uint8_t* gray; } s_covers[BOOK_ROWS];
 static int shelf_rows(void){return 9;}
+static int shelf_grid_side(void){return 3;}
 static bool s_scan_pending,s_sort_open,s_shelf_entry_clean;
 static unsigned s_shelf_cover_batch,s_shelf_entry_drawn;
-static EpdRect row_rect(int i){return (EpdRect){20+i*50,148,48,250};}
+static EpdRect row_rect(int i){return (EpdRect){20+(i%3)*50,148+(i/3)*280,48,250};}
+static int shelf_cover_top(EpdRect r){return r.y;}
+static int shelf_cover_height(void){return 224;}
+static EpdRect content_tab(int i){return (EpdRect){36+i*152,60,152,64};}
 static EpdRect shelf_image_rect(EpdRect cell,int i){(void)i;return (EpdRect){cell.x+8,cell.y,32,200};}
 static int64_t s_cover_next_ms;
 static unsigned pushes;
 static int route;
 static enum EpdDrawMode pushed_mode;
 static EpdRect pushed_area, last_cover;
-static unsigned pushed_cover_count;
-enum {DIFF=1,AREA,FULL,WHOLE,FAST,WATER,READER,NAV,COVER};
+static unsigned pushed_cover_count, departure_count;
+static int departure_y;
+enum {DIFF=1,AREA,FULL,WHOLE,FAST,WATER,READER,NAV,COVER,CLEAN_TURN};
 static void ui_text_set_system_scale(bool enabled){system_scale=enabled;}
 static void ttf_name_preview_pause(void){}
 static bool reader_landscape(void){return landscape;}
@@ -114,6 +120,16 @@ static enum EpdDrawError update_display_mode_diff(void *hl,enum EpdDrawMode mode
 static enum EpdDrawError update_display_water_turn(void *hl,EpdRect area,int dir,bool wide){(void)hl;(void)dir;assert(wide==landscape);return record(WATER,MODE_GL16,area);}
 static enum EpdDrawError update_display_natural_area(void *hl,EpdRect area){(void)hl;return record(DIFF,MODE_GL16,area);}
 static enum EpdDrawError update_display_navigation_page(void *hl,EpdRect body,EpdRect nav){(void)hl;(void)body;return record(NAV,MODE_GL16,nav);}
+static void display_content_cleanup_next(const EpdRect *regions,unsigned count){
+    departure_count=count;
+    departure_y=regions[0].y;
+}
+static enum EpdDrawError update_display_content_turn(void *hl,EpdRect area,const EpdRect *regions,unsigned count){
+    (void)hl;
+    assert(count==3 && regions[0].x==20 && regions[0].y==148 && regions[0].width==148);
+    assert(regions[2].y==708 && regions[2].height==224);
+    return record(CLEAN_TURN,MODE_GL16,area);
+}
 static enum EpdDrawError update_display_shelf_entry(void *hl,EpdRect body,EpdRect nav,const EpdRect *covers,unsigned count){
  (void)hl;(void)body;pushed_cover_count=count;
  if(count)last_cover=covers[count-1];
@@ -121,6 +137,8 @@ static enum EpdDrawError update_display_shelf_entry(void *hl,EpdRect body,EpdRec
 }
 '''
 shelf += function("main/apps/app_book.c", "paint_control") + "\n"
+shelf += function("main/apps/app_book.c", "shelf_image_band") + "\n"
+shelf += function("main/apps/app_book.c", "content_cleanup_regions") + "\n"
 shelf += function("main/apps/app_book.c", "shelf_entry_present") + "\n"
 shelf += function("main/apps/app_book.c", "present") + r'''
 int main(void){
@@ -151,7 +169,12 @@ int main(void){
  assert(last_cover.x==128 && !s_shelf_entry_clean && !s_shelf_cover_batch);
  assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV);
  s_shelf_entry_clean=true;ctx.leaf=1;
- assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&!s_shelf_entry_clean);
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&!s_shelf_entry_clean&&departure_count==3&&departure_y==148);
+ ctx.leaf=0;s_area=(EpdRect){0,148,684,988};s_mode=MODE_GL16;
+ assert(present(&ctx,APP_REDRAW_AREA)&&route==CLEAN_TURN&&pushed_area.y==148);
+ s_view=DOCUMENTS;
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&departure_count==4&&departure_y==60);
+ s_view=SHELF;
  assert(present(&ctx,APP_REDRAW_FULL)&&route==FULL&&pushed_mode==MODE_GC16);
  s_view=READING;
  landscape=true;
@@ -196,10 +219,11 @@ static pmu_snapshot_t pmu;
 static int pct;
 static bool wifi,s_system_ttf,charging;
 static int gauge_fills,bolt_triangles,battery_clears,dividers;
+static unsigned minute_digit=4, clock_ink;
 static char s_status_notice[192];
 static const char *ui_message(const char *text){return text;}
 static int ui_text_effective_px(int px){return px;}
-static void app_settings_format_status_clock(time_t now,char *out,size_t n){(void)now;snprintf(out,n,"12:34");}
+static void app_settings_format_status_clock(time_t now,char *out,size_t n){(void)now;snprintf(out,n,"12:3%u",minute_digit);}
 static void app_settings_format_status_clock_with_date(time_t now,char *out,size_t n){(void)now;snprintf(out,n,"2026-11-14 12:34");}
 static char signature[96];
 static const pmu_snapshot_t *read_pico_pmu_get(void){return &pmu;}
@@ -217,6 +241,11 @@ typedef struct {int left,right,center,px,align;char text[96];} text_t;
 static text_t texts[4];static int text_count,network_left,offset;
 static void draw_text(uint8_t *fb,int x,int baseline,int px,const char *s,enum EpdFontFlags align,int fg,int bg){
  (void)fb;(void)fg;(void)bg;assert(text_count<4);
+ if(!text_count&&x==36){
+   char digit=s[strlen(s)-1];
+   assert(digit>='0'&&digit<='9');
+   clock_ink|=1u<<(digit-'0');
+ }
  int above,below,width=s_system_ttf?ttf_text_width_px(px,s):ui_font_text_width_px(px,s);
  if(s_system_ttf)ttf_measure_line_px(px,s,&above,&below);else ui_font_measure_line_px(px,s,&above,&below);
  text_t *t=&texts[text_count++];t->left=x-(align==EPD_DRAW_ALIGN_RIGHT?width:align==EPD_DRAW_ALIGN_CENTER?width/2:0);
@@ -240,7 +269,13 @@ static void epd_fill_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint8_t 
 '''
 status += r"""
 static void epd_fill_rect(EpdRect rect,int gray,uint8_t *fb){
- (void)fb;assert(rect.x==608&&rect.y==UI_STATUS_CENTER_Y-9&&rect.width==1&&rect.height==18);
+ (void)fb;
+ if(rect.x==0&&rect.y==0&&rect.width==UI_LOCK_WIDTH+offset&&rect.height==UI_STATUS_HEIGHT){
+   assert(gray==UI_GRAY_WHITE);
+   clock_ink=0;
+   return;
+ }
+ assert(rect.x==608&&rect.y==UI_STATUS_CENTER_Y-9&&rect.width==1&&rect.height==18);
  assert(gray==UI_GRAY_SECTION_LINE);++dividers;
 }
 """
@@ -280,6 +315,16 @@ int main(void){
    assert(texts[text_count-1].right==595);
  }
  signature[0]=0;text_count=0;ui_nav_status(&fb);assert(text_count==2);
+ // 同一帧先画预渲染时间，下一分钟重画时只保留新字形。/ Repaint the same prefetched frame after the minute changes.
+ for(int font=0;font<2;++font){
+   s_system_ttf=font;
+   minute_digit=4;text_count=0;clock_ink=0;
+   ui_nav_reader_status(&fb,NULL,false);
+   assert(clock_ink==(1u<<4));
+   minute_digit=5;text_count=0;
+   ui_nav_reader_status(&fb,NULL,false);
+   assert(clock_ink==(1u<<5));
+ }
  wifi=true;charging=true;pct=100;offset=UI_LOCK_HEIGHT-UI_LOCK_WIDTH;
  strcpy(signature,"横屏签名");
  text_count=0;network_left=1216;
