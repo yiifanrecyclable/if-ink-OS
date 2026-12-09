@@ -139,6 +139,8 @@ typedef enum {
     APP_BOOK_LANDSCAPE_TWO_COLUMNS,
 } app_book_screen_t;
 app_book_screen_t app_settings_book_screen(void);
+/// 返回上次横屏的分栏模式。/ Return the most recent landscape column mode.
+app_book_screen_t app_settings_book_landscape_screen(void);
 esp_err_t app_settings_set_book_screen(app_book_screen_t screen);
 bool app_settings_book_vertical(void);
 esp_err_t app_settings_set_book_vertical(bool on);

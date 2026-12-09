@@ -9,6 +9,8 @@
 
 The Apps grid uses the approved nut-and-cloud line icon in `nutstore-app-final.png`; its contour strokes were thinned for the 96px display size. The Nutstore brand mark remains the property of its rights holder. Regenerate it with `python3 tools/prepare_nutstore_app_icon.py tools/icons/if/nutstore-app-final.png`. / 应用九宫格使用 `nutstore-app-final.png` 中定稿的坚果与云朵线稿，并为96像素显示尺寸适当减细了轮廓线；坚果云品牌图形仍归其权利人所有。
 
+The OneDrive app mark uses the supplied artwork. The packer removes the checkered background, converts the original color areas to grayscale and fits the original proportions into a 96 px tile. Rebuild with `python3 tools/prepare_onedrive_app_icon.py`. The OneDrive mark is Microsoft property. / OneDrive 图标使用用户提供的原图。打包脚本移除棋盘背景，将原有色块转为灰阶，并等比居中放入 96 像素格。OneDrive 图形归 Microsoft 所有。
+
 The Apps grid uses the approved artwork below. All five app icons share the same bold, rounded black line style. The beads icon uses a 3-by-3 grid with a slightly thinner outer ring and white center holes. Row-major beads 1, 3, 5 and 9 are unfilled; 2, 4, 6 and 8 use 4/16 gray, and 7 uses 8/16 gray. Its artwork is rendered at 90% of the 96px tile's content size. Each PNG is cropped to visible artwork and composited on white in 16-level grayscale. / 应用页使用以下定稿图标。五枚图标统一采用粗实、圆润的黑色线条风格；数字拼豆为3×3排列，外圈线条略细并保留白色中心孔。按从左上到右下编号，第1、3、5、9颗不填色；第2、4、6、8颗为4/16灰度，第7颗为8/16灰度。拼豆图案在96像素图标格内按90%尺寸呈现。PNG 按可见图案裁切，并合成为白底16阶灰度。
 
 | Entry / 入口 | Source / 素材来源 |
@@ -18,6 +20,7 @@ The Apps grid uses the approved artwork below. All five app icons share the same
 | Dictionary / 字典 | [dictionary-app-final.png](dictionary-app-final.png) |
 | Nutstore / 坚果云同步 | [nutstore-app-final.png](nutstore-app-final.png) |
 | Digital Beads / 数字拼豆 | [beads-app-final.png](beads-app-final.png) |
+| OneDrive Sync / OneDrive 同步 | [onedrive-supplied.png](onedrive-supplied.png) |
 
 Regenerate the beads artwork with `python3 tools/redraw_beads_app_icon.py`, then regenerate storage, transfer, dictionary and beads in the packed header with `python3 tools/prepare_file_app_icons.py tools/icons/if/storage-app-final.png tools/icons/if/transfer-app-final.png tools/icons/if/dictionary-app-final.png`. Both generators check input hashes. Regenerate Nutstore with the command above. The app page applies a small optical right shift to the transfer and dictionary tiles. `transfer-app-gray.png` and `beads-app-gray.png` are legacy references and are no longer used in the app grid. / 先运行 `python3 tools/redraw_beads_app_icon.py` 生成拼豆图案，再运行 `python3 tools/prepare_file_app_icons.py tools/icons/if/storage-app-final.png tools/icons/if/transfer-app-final.png tools/icons/if/dictionary-app-final.png` 更新打包资源头文件。生成器会核对输入摘要。坚果云使用上方命令单独生成；应用页对文件传输和字典图标做了少量向右光学补偿。`transfer-app-gray.png` 和 `beads-app-gray.png` 是旧版参考，不再用于应用页。
 

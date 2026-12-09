@@ -46,6 +46,7 @@ int simulator_settings(uint8_t *fb,int page,int unused,const char *events){
 
  if(page==SETTINGS_TEXT_EDIT)profile_editor_open(true);
  s_page=quote?SETTINGS_TEXT_EDIT:(page==SETTINGS_RETIRED_4||page==SETTINGS_RETIRED_7||page==SETTINGS_RETIRED_15||page==SETTINGS_RETIRED_16||page==SETTINGS_RETIRED_17||page==SETTINGS_RETIRED_18)?SETTINGS_MAIN:(settings_page_t)page;
+ if(onedrive_settings_page()){cloud_use_service(CLOUD_ONEDRIVE);if(s_page==SETTINGS_ONEDRIVE_FOLDERS)onedrive_settings_browse();}
  if(s_page==SETTINGS_HOME_QUOTE)quote_preview_prepare(s_quote_px,false);
  s_year=2026;s_month=10;s_day=5;s_hour=12;s_minute=0;
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)if_update_check_all();

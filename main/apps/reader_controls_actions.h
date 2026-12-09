@@ -31,7 +31,7 @@ static app_redraw_t reader_change_size(app_ctx_t *ctx,int direction){
 }
 static app_redraw_t reader_toggle_orientation(void) {
     return apply_book_presentation(reader_book_vertical(),
-                                   reader_landscape() ? APP_BOOK_PORTRAIT : APP_BOOK_LANDSCAPE);
+                                   reader_landscape() ? APP_BOOK_PORTRAIT : app_settings_book_landscape_screen());
 }
 static app_redraw_t reader_execute_shortcut(app_ctx_t *ctx,int slot){
     if(s_view!=READING||s_toolbar||s_clear_confirm||slot<0||slot>=READER_SHORTCUT_COUNT)return APP_REDRAW_NONE;

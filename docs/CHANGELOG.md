@@ -4,6 +4,12 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 0.2.8 Beta 5 / 2026-12-09
+
+- 应用页新增独立的 OneDrive。使用个人 Microsoft 账户授权并选择目录后，可以勾选所需文件下载。书籍、文档、图片和字体自动分类入库。
+- OneDrive 图标使用原图等比转换的灰度标志。设备支持个人 OneDrive 下载域名和较长的临时签名链接，并会重试暂时失败的连接。
+- 书籍切回横屏时恢复上一次的单栏或双栏设置。
+
 ## 0.2.8 Beta 2 / 2026-12-07
 
 - 书架换页和离开书架时会针对旧封面区域刷新，减轻封面轮廓和应用页网格线变淡的问题。

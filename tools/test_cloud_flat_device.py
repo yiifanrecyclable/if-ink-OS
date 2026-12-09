@@ -47,8 +47,8 @@ static const char *content_english_font(bool document){assert(!document);return 
 static esp_err_t content_english_system_font_checked(char *path,size_t capacity){assert(capacity);path[0]=0;return ESP_OK;}
 static const char *content_home_quote_font(void){return "";}
 static esp_err_t fetch(const char *path,bool listing,const char *target,uint64_t limit,uint64_t expected,
- const char *sha,const char *etag,char actual[65],uint64_t *actual_bytes){
- (void)etag;assert(!listing&&path&&*path);++fetched;
+ const char *sha,const char *etag,char actual[65],uint64_t *actual_bytes,const char *id){
+ (void)etag;(void)id;assert(!listing&&path&&*path);++fetched;
  if(fail_verify&&fetched==2)return ESP_FAIL;
  if(body_length>limit||(expected!=UINT64_MAX&&expected!=body_length))return ESP_ERR_INVALID_SIZE;
  FILE *f=fopen(target,"wb");assert(f);assert(fwrite(body,1,body_length,f)==body_length);fclose(f);

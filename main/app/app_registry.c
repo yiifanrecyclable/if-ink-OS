@@ -11,7 +11,7 @@
 
 extern const app_desc_t app_book;
 extern const app_desc_t app_image;
-extern const app_desc_t app_cloud;
+extern const app_desc_t app_cloud, app_onedrive;
 extern const app_desc_t app_dashboard;
 extern const app_desc_t app_files;
 extern const app_desc_t app_pindou;
@@ -29,6 +29,7 @@ static const app_desc_t* const s_apps[] = {
     &app_cloud,
     &app_pindou,
     &app_dictionary,
+    &app_onedrive,
 };
 
 #define APP_COUNT ((int)(sizeof(s_apps) / sizeof(s_apps[0])))

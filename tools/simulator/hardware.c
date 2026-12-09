@@ -45,13 +45,14 @@ const app_desc_t app_device_settings={.title="设置",.detail="个性化设置"}
 const app_desc_t app_image={.title="图片",.detail="图片浏览"};
 const app_desc_t app_dictionary={.title="词典",.detail="离线词典"};
 const app_desc_t app_pindou={.title="数字拼豆",.detail="Cyber Beads"};
+const app_desc_t app_onedrive={.title="OneDrive",.detail="只读下载"};
 const app_desc_t app_cloud={.title="坚果云",.detail="只读下载"};
 const app_desc_t app_transfer={.title="传输",.detail="模拟传输"};
 static const app_desc_t *preview_apps[]={&app_dashboard,&app_book,&app_files,&app_device_settings,&app_image};
 int app_count(void){return 5;}
 const app_desc_t *app_at(int i){return i>=0&&i<5?preview_apps[i]:NULL;}
 const app_desc_t *app_home_page(void){return &app_dashboard;}
-int app_index_of(const app_desc_t *a){if(a==&app_dictionary)return 8;if(a==&app_pindou)return 7;if(a==&app_cloud)return 6;if(a==&app_transfer)return 5;for(int i=0;i<5;++i)if(a==preview_apps[i])return i;return -1;}
+int app_index_of(const app_desc_t *a){if(a==&app_onedrive)return 9;if(a==&app_dictionary)return 8;if(a==&app_pindou)return 7;if(a==&app_cloud)return 6;if(a==&app_transfer)return 5;for(int i=0;i<5;++i)if(a==preview_apps[i])return i;return -1;}
 esp_err_t read_pico_sd_get_info(read_pico_sd_info_t *out){
     if(preview_usb_remount_polls){--preview_usb_remount_polls;*out=(read_pico_sd_info_t){0};return ESP_ERR_NOT_FINISHED;}
     if(preview_usb_remount_failed||getenv("PICO_SIM_CARD_ABSENT")){*out=(read_pico_sd_info_t){0};return ESP_ERR_NOT_FOUND;}

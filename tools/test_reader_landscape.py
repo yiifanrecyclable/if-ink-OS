@@ -23,13 +23,14 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
     (card / "books/Book.txt").write_text(text)
     (card / "markdown/Doc.md").write_text("# 文档\n\n" + text)
     preference = nvs / "book_screen"
+    wide_dual = nvs / "book_wide_dual"
 
     def render(*events, panel=0, reverse=False, document=False, fail_save=False, book="Book.txt"):
         env = {**os.environ, "PICO_SIM_CARD_ROOT": str(card)}
         if reverse:
             env["PICO_SIM_READER_REVERSE"] = "1"
         if fail_save:
-            env["PICO_TEST_NVS_SET_FAIL"] = "book_screen"
+            env["PICO_TEST_NVS_SET_FAIL"] = "book_screen" if fail_save is True else fail_save
         path = "/sdcard/markdown/Doc.md" if document else f"/sdcard/books/{book}"
         args = [str(BINARY), "book-1", path, "-1", "48", "build/simulator/frame.bin",
                 "build/simulator/titles.txt", str(panel), "0", "builtin", ";".join(events), ""]
@@ -342,8 +343,21 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
 
     doc, _ = render(orientation, panel=3, document=True)
     assert doc["reader_controls_geometry"][2] == 6 and preference.read_bytes() == b"\x02"
+    assert not wide_dual.exists()
+    current_anchor = render(panel=3)[0]["reader_offset"]
+    rejected, _ = render(layout_button(301), panel=3, fail_save="book_wide_dual")
+    assert preference.read_bytes() == b"\x02" and not wide_dual.exists()
+    assert rejected["reader_offset"] == current_anchor
+    render(layout_button(301), panel=3, fail_save=True)
+    assert preference.read_bytes() == b"\x02" and wide_dual.read_bytes() == b"\x01"
     render(layout_button(301), panel=3)
-    assert preference.read_bytes() == b"\x00"
+    assert preference.read_bytes() == b"\x00" and wide_dual.read_bytes() == b"\x01"
+    reopened, _ = render(orientation, panel=3)
+    assert preference.read_bytes() == b"\x02" and reopened["reader_offset"] == current_anchor
+    render(layout_button(501), panel=3)
+    assert preference.read_bytes() == b"\x01"
+    render(layout_button(301), panel=3)
+    assert preference.read_bytes() == b"\x00" and wide_dual.read_bytes() == b"\x00"
     render(orientation, panel=3)
     assert preference.read_bytes() == b"\x01"
 
@@ -374,6 +388,14 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-landscape-")
     doc_after, _ = render(swipe, document=True)
     assert preference.read_bytes() == b"\x00" and doc_after["reader_offset"] == doc_before["reader_offset"]
     assert doc_after["reader_shortcuts"][0] == 11
+
+    render(orientation, panel=3)
+    render(layout_button(501, alternate=True), panel=3)
+    render(layout_button(301), panel=3)
+    wide, _ = render(swipe)
+    assert preference.read_bytes() == b"\x02" and wide["reader_offset"] == before["reader_offset"]
+    render(layout_button(501), panel=3)
+    render(layout_button(301), panel=3)
 
     # The last candidate is reachable from the second page of the landscape list.
     render(open_left, tap(250, 196 + step // 2), panel=12)

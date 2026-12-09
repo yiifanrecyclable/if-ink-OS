@@ -1,4 +1,12 @@
-# 坚果云拉取 / Nutstore download
+# 网盘拉取 / Cloud downloads
+
+## OneDrive
+
+在「设置 → OneDrive」点「微软授权」，用手机或电脑按屏幕提示登录个人 Microsoft 账户。选定拉取目录后，从应用页打开 OneDrive，勾选文件并同步。书籍、Markdown 文档、图片和 TTF 字体按文件类型入库。设备保存授权以便再次拉取，可在同页解除。
+
+In **Settings → OneDrive**, choose **Authorize with Microsoft**. Sign in to a personal Microsoft account and enter the code shown on the Pico. Choose a folder, then open OneDrive from Apps to select and download files. Books, Markdown documents, images and TTF fonts are filed by type. The device remembers the authorization until you disconnect it or need to sign in again.
+
+## 坚果云拉取 / Nutstore download
 
 文件页「传输文件 → 坚果云同步」读取同步目录，按创建时间从新到旧排列；勾选需要的内容，再点「同步所选」。标题下直接显示日期和体积，不带“创建/修改”前缀；日期优先使用创建时间，缺失时采用修改时间。体积显示KB，沿用1024字节换算的软件显示约定。一次仅浏览指定文件夹的直接子项，不递归下载整个云盘。目录状态固定显示在刷新按钮左侧，区分读取中、成功项数、账号错误、文件夹不存在和连接失败；刷新失败/取消保留上次完整列表。设备未连接WiFi单独提示，宿主使用电脑网络，连接失败不冒充硬件WiFi状态。离开、锁屏或拔卡会取消并等待当前请求停止；已成功入库的文件保留。
 

@@ -34,12 +34,13 @@ extern bool simulator_cloud_backup_used(void);
 int simulator_settings(uint8_t *fb,int page,int scroll,const char *events);
 void simulator_cloud_load(const char *file);
 extern bool app_device_settings_cloud_requested(void);
+extern bool app_device_settings_onedrive_requested(void);
 extern bool app_device_settings_home_quote_requested(void);
 extern bool app_device_settings_quote_committed(void);
 extern int app_device_settings_quote_size(void);
 int simulator_banner_draft(unsigned part);
 const char *simulator_banner_text(void),*simulator_banner_font(void),*simulator_banner_image(void),*simulator_banner_item(unsigned i);
-void simulator_cloud(uint8_t *fb,const char *file,int page,const char *events);
+void simulator_cloud(uint8_t *fb,const char *file,int page,const char *events,bool onedrive);
 extern int simulator_cloud_command,simulator_cloud_index,simulator_cloud_page;
 void simulator_dashboard(uint8_t *fb,const uint32_t *days,const char *events);
 int simulator_home_geometry(int item);
@@ -313,7 +314,8 @@ int main(int argc, char **argv) {
         uint32_t days[30];parse_reading_days(argv[8],days);
         simulator_dashboard(fb,days,argc>=11?argv[10]:"");
     }
-    else if(!strcmp(argv[1],"cloud-0"))simulator_cloud(fb,argv[2],atoi(argv[3]),argc>=11?argv[10]:"");
+    else if(!strcmp(argv[1],"cloud-0")||!strcmp(argv[1],"onedrive-0"))
+        simulator_cloud(fb,argv[2],atoi(argv[3]),argc>=11?argv[10]:"",!strcmp(argv[1],"onedrive-0"));
     else if(!strncmp(argv[1],"settings",8)){simulator_cloud_load(argv[2]);settings_page=simulator_settings(fb,argv[1][8]=='-'?atoi(argv[1]+9):0,atoi(argv[3]),argc>=11?argv[10]:"");}
     else if(dictionary_app) simulator_dictionary_app(fb,argc>=11?argv[10]:"");
     else if(!strcmp(argv[1],"cyber-beads")) simulator_pindou(fb,argc>=11?argv[10]:"");
@@ -524,6 +526,7 @@ int main(int argc, char **argv) {
     printf("]");
     printf(",\"files_grid\":%d,\"files_grid_available\":%d,\"files_grid_modes\":%d,\"files_grid_geometry\":[",simulator_files_grid(),simulator_files_grid_available(),simulator_files_grid_modes());for(int i=0;i<7;++i){if(i)printf(",");printf("%d",simulator_files_grid_geometry(i));}printf("],\"files_items\":[");
     for(int i=0;i<simulator_files_count();++i){if(i)printf(",");printf("{\"path\":");json_string(simulator_files_item(i));printf(",\"note\":");json_string(simulator_files_note(i));printf(",\"image_folder\":%d}",simulator_files_item_image_folder(i));}printf("],\"files_thumbs\":[");for(int i=0;i<9;++i){if(i)printf(",");printf("%d",simulator_files_thumb_ready(i));}printf("]");
+    printf(",\"onedrive_settings_requested\":%s",app_device_settings_onedrive_requested()?"true":"false");
     printf(",\"cloud_backup_used\":%s",simulator_cloud_backup_used()?"true":"false");
     if(restored){printf(",\"cloud_restore\":{\"folder\":");json_string(restored->folder);printf(",\"account\":");json_string(restored->account);printf(",\"password\":");json_string(restored->password);printf("}");}
     puts("}");

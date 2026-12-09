@@ -39,6 +39,7 @@
 #include "file_thumbnail_ui.h"
 #include "../assets/file_app_icons.h"
 #include "../assets/nutstore_app_icon.h"
+#include "../assets/onedrive_app_icon.h"
 #include "book_cover.h"
 #include "read_pico_sd.h"
 #include "read_pico_search.h"
@@ -244,7 +245,7 @@ typedef enum { APP_TILE_STORAGE, APP_TILE_TRANSFER, APP_TILE_CLOUD, APP_TILE_BEA
 #ifdef IFINK_INKBUDDY
                APP_TILE_TERMINAL,
 #endif
-               APP_TILE_DICTIONARY,
+               APP_TILE_DICTIONARY, APP_TILE_ONEDRIVE,
 } app_tile_t;
 
 static const struct {
@@ -259,6 +260,7 @@ static const struct {
     {APP_TILE_TERMINAL, "终端模式"},
 #endif
     {APP_TILE_DICTIONARY, UI_MSG("词典")},
+    {APP_TILE_ONEDRIVE, "OneDrive"},
 };
 
 enum {
@@ -298,6 +300,9 @@ static void apps_draw_icon(uint8_t *fb, app_tile_t app, int x, int y) {
         break;
     case APP_TILE_BEADS:
         ui_bitmap_draw(fb, file_icon, beads_app_icon);
+        break;
+    case APP_TILE_ONEDRIVE:
+        ui_bitmap_draw(fb, file_icon, onedrive_app_icon);
         break;
     case APP_TILE_DICTIONARY:
         ui_bitmap_draw(fb, (EpdRect){file_icon.x + 5, file_icon.y, file_icon.width, file_icon.height}, dictionary_app_icon);
@@ -1488,7 +1493,7 @@ static app_redraw_t storage_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev
 }
 
 static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
-    extern const app_desc_t app_transfer, app_cloud, app_pindou, app_dictionary;
+    extern const app_desc_t app_transfer, app_cloud, app_pindou, app_dictionary, app_onedrive;
     switch (app) {
     case APP_TILE_STORAGE:
         open_storage_overview();
@@ -1499,6 +1504,9 @@ static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
         break;
     case APP_TILE_CLOUD:
         ctx->request_app = &app_cloud;
+        break;
+    case APP_TILE_ONEDRIVE:
+        ctx->request_app = &app_onedrive;
         break;
     case APP_TILE_BEADS:
         ctx->request_app = &app_pindou;

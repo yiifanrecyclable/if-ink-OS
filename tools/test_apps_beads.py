@@ -19,6 +19,21 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     for i,route in ((1,5),(2,6),(3,7)):
         state=render('files-0',tap(*centers[i]),-1);assert state['route']==route,(i,state)
     assert render('files-0',tap(342,549),-1)['route']==8
+    assert render('files-0',tap(570,549),-1)['route']==9
+    assert render('onedrive-0',tap(342,540))['onedrive_settings_requested']
+    assert render('settings-36',tap(58,90))['settings_page']==0
+    render('settings-36')
+    before_authorizing=(out/'frame.bin').read_bytes()
+    assert render('settings-36',tap(340,347))['settings_page']==36
+    assert (out/'frame.bin').read_bytes()!=before_authorizing
+    env['PICO_SIM_ONEDRIVE_LINKED']='1'
+    assert render('settings-36',tap(340,453))['settings_page']==37
+    root_folders=(out/'frame.bin').read_bytes()
+    pick_folder=tap(340,453)+';'+tap(120,321)
+    assert render('settings-36',pick_folder)['settings_page']==37
+    assert (out/'frame.bin').read_bytes()!=root_folders
+    assert render('settings-36',pick_folder+';'+tap(330,1014))['settings_page']==36
+    del env['PICO_SIM_ONEDRIVE_LINKED']
     state=render('files-0',tap(*centers[0]),-1);assert state['files_view']==7 and state['route']==-1
     assert render('files-0',tap(0,236),-1)['files_view']==7
     assert render('files-0',tap(683,236),-1)['route']==6
@@ -30,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     for x,y in centers:
         assert any(grid_tone(ix,iy)<9 for ix in range(x-38,x+39) for iy in range(y-66,y+8))
         assert grid_tone(x-53,y-32)==grid_tone(x+53,y-32)==15
-    for event in (tap(570,549),tap(114,863),tap(342,863),tap(570,863),tap(64,1092),tap(620,1092),
+    for event in (tap(114,863),tap(342,863),tap(570,863),tap(64,1092),tap(620,1092),
                   'k,0,0,0,0','k,2,0,0,0','a,550,600,110,600','t,114,236,342,236'):
         state=render('files-0',event,-1)
         assert state['route']==-1 and state['files_folder']==-1,event
@@ -231,4 +246,4 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     render('cyber-beads');frame=(out/'frame.bin').read_bytes();assert frame[34*342+22]&15==15
     for slot in slots:slot.write_bytes(b'corrupt')
     render('cyber-beads');frame=(out/'frame.bin').read_bytes();assert frame[34*342+22]&15==15
-print('PASS: restore saved board/palette, discard, no duplicate export, corrupt-slot fallback; four app routes, three transfer methods, USB remount and exit guards, native beads, PNG pixels/CRC/4-bit export, duplicate/collision/FatFs/failure, undo and exit guards')
+print('PASS: restore saved board/palette, discard, no duplicate export, corrupt-slot fallback; app routes, OneDrive settings and folder selection, three transfer methods, USB remount and exit guards, native beads, PNG pixels/CRC/4-bit export, duplicate/collision/FatFs/failure, undo and exit guards')

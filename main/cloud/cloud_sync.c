@@ -11,6 +11,7 @@
 #include "book_store.h"
 #include "book_index_cache.h"
 #include "cloud_dav.h"
+#include "onedrive.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -45,6 +46,8 @@ static cloud_status_t s_status;
 static atomic_bool s_cancel;
 static bool s_owned_network, s_session_fatal, s_notice_error;
 static cloud_config_t s_config;
+static cloud_service_t s_service;
+typedef enum { CLOUD_LIST, CLOUD_DOWNLOAD, CLOUD_AUTHORIZE, CLOUD_FOLDERS } cloud_action_t;
 static char s_base_url[1024], s_folder_path[512], s_scope[65];
 static unsigned s_request_count;
 static time_t s_budget_start;
@@ -248,14 +251,15 @@ static esp_err_t budget(void) {
 }
 typedef struct {
     char etag[129], retry[32], encoding[32];
+    char *location;
 } response_headers_t;
 // 诊断仅包含状态码，不写账号、密码、网址或文章内容。/ Diagnostics contain codes only, never credentials, URLs or article content.
-static void network_diagnostic(bool listing, esp_err_t error, int status, int tls, int mbedtls,
+static void network_diagnostic(const char *phase, esp_err_t error, int status, int tls, int mbedtls,
                                int flags, uint64_t received, uint64_t expected) {
     FILE *f=fopen(CLOUD_CACHE "/last-network-error.txt","w");
     if (!f) return;
     fprintf(f,"time=%llu\nrequest=%s\nerror=%d\nhttp=%d\ntls=%d\nmbedtls=%d\ncert_flags=%d\nreceived=%llu\nexpected=%llu\n",
-            (unsigned long long)time(NULL),listing?"listing":"content",error,status,tls,mbedtls,flags,
+            (unsigned long long)time(NULL),phase,error,status,tls,mbedtls,flags,
             (unsigned long long)received,(unsigned long long)expected);
     fclose(f);
 }
@@ -268,34 +272,48 @@ static esp_err_t http_event(esp_http_client_event_t *event) {
             ui_snprintf(h->etag, sizeof(h->etag), "%s", event->header_value);
         if (!strcasecmp(event->header_key, "Retry-After"))
             ui_snprintf(h->retry, sizeof(h->retry), "%s", event->header_value);
+        if (h->location && !strcasecmp(event->header_key, "Location")) {
+            size_t n = strlen(event->header_value);
+            if (n < ONEDRIVE_URL_MAX) memcpy(h->location, event->header_value, n + 1);
+            else h->location[0] = 0;
+        }
     }
     return ESP_OK;
 }
-static esp_err_t fetch(const char *path, bool listing, const char *target, uint64_t limit, uint64_t expected,
-                       const char *expected_sha, const char *etag, char actual_sha[65],
-                       uint64_t *actual_bytes) {
-    char encoded[724], url[1748];
-    if (*path && !cloud_encode_path(path, encoded, sizeof(encoded)))
-        return ESP_ERR_INVALID_ARG;
-    if (!*path)
-        encoded[0] = 0;
-    if (ui_snprintf(url, sizeof(url), "%s%s", s_base_url, encoded) >= (int)sizeof(url))
-        return ESP_ERR_INVALID_SIZE;
+typedef struct {
+    char *location;
+    int status;
+    bool diagnostic_written;
+} cloud_download_response_t;
+
+static esp_err_t fetch_url(const char *url, bool listing, const char *target, uint64_t limit, uint64_t expected,
+                           const char *expected_sha, const char *etag, char actual_sha[65],
+                           uint64_t *actual_bytes, cloud_download_response_t *download) {
+    const bool nutstore = s_service == CLOUD_NUTSTORE;
+    // 签名 URL 的完整路径和查询串必须容纳在发送缓冲中，接收缓冲是独立的。
+    // The full signed request target must fit in the TX buffer, independently of the RX buffer.
+    const int tx_size = download ? (int)strlen(url) + DEFAULT_HTTP_BUF_SIZE : 0;
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
         if (cancelled())
             return ESP_ERR_INVALID_STATE;
-        esp_err_t e = budget();
+        esp_err_t e = nutstore ? budget() : ESP_OK;
         if (e != ESP_OK)
             return e;
-        response_headers_t headers = {0};
+        response_headers_t headers = {.location = download ? download->location : NULL};
+        if (download) {
+            download->status = 0;
+            download->diagnostic_written = false;
+            download->location[0] = 0;
+        }
         esp_http_client_config_t cfg = {.url = url,
-                                        .username = s_config.account,
-                                        .password = s_config.password,
-                                        .auth_type = HTTP_AUTH_TYPE_BASIC,
+                                        .username = nutstore ? s_config.account : NULL,
+                                        .password = nutstore ? s_config.password : NULL,
+                                        .auth_type = nutstore ? HTTP_AUTH_TYPE_BASIC : HTTP_AUTH_TYPE_NONE,
                                         .crt_bundle_attach = esp_crt_bundle_attach,
                                         .disable_auto_redirect = true,
                                         .timeout_ms = CLOUD_CONNECT_TIMEOUT_MS,
                                         .buffer_size = 4096,
+                                        .buffer_size_tx = tx_size,
                                         .event_handler = http_event,
                                         .user_data = &headers};
         esp_http_client_handle_t http = esp_http_client_init(&cfg);
@@ -315,13 +333,21 @@ static esp_err_t fetch(const char *path, bool listing, const char *target, uint6
             e = ESP_FAIL;
         int64_t declared = e == ESP_OK ? esp_http_client_fetch_headers(http) : -1;
         int status = esp_http_client_get_status_code(http);
+        if (download) download->status = status;
+        if (download && e == ESP_OK &&
+            (status == 301 || status == 302 || status == 303 || status == 307 || status == 308 ||
+             status == 401 || status == 403)) {
+            esp_http_client_cleanup(http);
+            return ESP_ERR_INVALID_RESPONSE;
+        }
         bool retry_transport = false;
         if (e != ESP_OK || declared < 0) {
             int tls_error = 0, tls_flags = 0;
             esp_err_t tls = esp_http_client_get_and_clear_last_tls_error(http, &tls_error, &tls_flags);
             ESP_LOGW("pico_cloud", "%s connection failed: err=%d status=%d tls=%d mbedtls=%d flags=%d attempt=%u",
                      listing ? "listing" : "content", e, status, tls, tls_error, tls_flags, attempt + 1);
-            network_diagnostic(listing,e==ESP_OK?ESP_FAIL:e,status,tls,tls_error,tls_flags,0,expected);
+            network_diagnostic(listing ? "listing" : nutstore ? "content" : "onedrive-body",e==ESP_OK?ESP_FAIL:e,status,tls,tls_error,tls_flags,0,expected);
+            if (download) download->diagnostic_written = true;
             read_pico_transfer_status_t network;
             read_pico_transfer_get_status(&network);
             // 只重试只读请求的短暂连接故障；证书失败不绕过验证。/ Retry transient read-only transport failures without bypassing certificate verification.
@@ -333,7 +359,9 @@ static esp_err_t fetch(const char *path, bool listing, const char *target, uint6
                     vTaskDelay(pdMS_TO_TICKS(100));
                 continue;
             }
-            fail_notice(network.network_ready ? ui_message(UI_MSG("云端连接失败，请检查网络和系统时间"))
+            const char *network_error = !nutstore && !tls_flags ?
+                UI_MSG("OneDrive 下载连接失败，请稍后重试") : UI_MSG("云端连接失败，请检查网络和系统时间");
+            fail_notice(network.network_ready ? ui_message(network_error)
                                               : ui_message(UI_MSG("WiFi未连接，请检查网络配置")),
                         network.network_ready ? ui_message(UI_MSG("云端连接失败")) : ui_message(UI_MSG("未连接WiFi")));
             e = ESP_FAIL;
@@ -346,7 +374,7 @@ static esp_err_t fetch(const char *path, bool listing, const char *target, uint6
             esp_http_client_cleanup(http);
             if (!valid || delay > 10) {
                 s_session_fatal = true;
-                fail_notice(ui_message(UI_MSG("坚果云限制访问，请稍后重试")), ui_message(UI_MSG("访问受限，稍后重试")));
+                fail_notice(ui_message(nutstore ? UI_MSG("坚果云限制访问，请稍后重试") : UI_MSG("OneDrive 限制访问，请稍后重试")), ui_message(UI_MSG("访问受限，稍后重试")));
                 return ESP_ERR_TIMEOUT;
             }
             for (unsigned tick = 0; tick < delay * 10 && !cancelled(); ++tick)
@@ -356,10 +384,11 @@ static esp_err_t fetch(const char *path, bool listing, const char *target, uint6
         if (e == ESP_OK && status != (listing ? 207 : 200)) {
             if (status == 401 || status == 403) {
                 s_session_fatal = true;
-                fail_notice(ui_message(UI_MSG("坚果云账号或应用密码不可用")), ui_message(UI_MSG("账号或应用密码错误")));
+                fail_notice(ui_message(nutstore ? UI_MSG("坚果云账号或应用密码不可用") : UI_MSG("OneDrive 下载链接已失效，请重试")),
+                            ui_message(nutstore ? UI_MSG("账号或应用密码错误") : UI_MSG("同步失败，请重试")));
             } else if (status == 429 || status == 503) {
                 s_session_fatal = true;
-                fail_notice(ui_message(UI_MSG("坚果云限制访问，请稍后重试")), ui_message(UI_MSG("访问受限，稍后重试")));
+                fail_notice(ui_message(nutstore ? UI_MSG("坚果云限制访问，请稍后重试") : UI_MSG("OneDrive 限制访问，请稍后重试")), ui_message(UI_MSG("访问受限，稍后重试")));
             } else if (status == 404) {
                 fail_notice(listing ? ui_message(UI_MSG("同步文件夹不存在，请检查设置")) : ui_message(UI_MSG("云端内容已删除，请刷新目录")),
                             listing ? ui_message(UI_MSG("同步文件夹不存在")) : ui_message(UI_MSG("云端内容已删除")));
@@ -448,8 +477,10 @@ static esp_err_t fetch(const char *path, bool listing, const char *target, uint6
                  listing ? "listing" : "content", e, (unsigned long long)received,
                  (unsigned long long)expected, attempt + 1);
         // 连接错误已保存更详细的TLS诊断，不用普通接收错误覆盖。/ Keep the more detailed TLS record for connection failures.
-        if (declared >= 0)
-            network_diagnostic(listing,e,status,0,0,0,received,expected);
+        if (declared >= 0) {
+            network_diagnostic(listing ? "listing" : nutstore ? "content" : "onedrive-body",e,status,0,0,0,received,expected);
+            if (download) download->diagnostic_written = true;
+        }
         if (retry_transport && !cancelled() && attempt < 2) {
             notice(ui_message(UI_MSG("云端传输中断，正在重新下载…")), ui_message(UI_MSG("正在重试下载…")));
             for (unsigned tick = 0; tick < 5 && !cancelled(); ++tick)
@@ -498,11 +529,127 @@ static int order(const void *a, const void *b) {
         return x->date_ms > y->date_ms ? -1 : 1;
     return strcmp(x->name, y->name);
 }
+static void onedrive_retry_notice(void) {
+    notice(ui_message(UI_MSG("OneDrive 连接暂时失败，正在重试…")), ui_message(UI_MSG("正在重试连接…")));
+}
+
+static esp_err_t fetch_onedrive(const char *path, const char *id, const char *target, uint64_t limit,
+                               uint64_t expected, const char *expected_sha, const char *etag,
+                               char actual_sha[65], uint64_t *actual_bytes) {
+    char *buffers = malloc(2 * ONEDRIVE_URL_MAX);
+    if (!buffers) return ESP_ERR_NO_MEM;
+    char *url = buffers;
+    cloud_download_response_t response = {.location = buffers + ONEDRIVE_URL_MAX};
+    const char *phase = "onedrive-link";
+    int status = 0;
+    esp_err_t e = ESP_FAIL;
+    for (unsigned link_attempt = 0; link_attempt < 2 && !cancelled(); ++link_attempt) {
+        phase = "onedrive-link";
+        e = onedrive_download_url(s_config.folder, path, id, url, &status, cancelled, onedrive_retry_notice);
+        if (e != ESP_OK) {
+            if (status == 302 && e == ESP_ERR_INVALID_RESPONSE) {
+                phase = *url ? "onedrive-link-rejected" : "onedrive-link-missing";
+                fail_notice(ui_message(*url ? UI_MSG("OneDrive 下载地址未通过校验") :
+                            UI_MSG("OneDrive 未返回可用的下载地址")), ui_message(UI_MSG("下载地址无效")));
+            }
+            break;
+        }
+        phase = "onedrive-body";
+        for (unsigned hop = 0; ; ++hop) {
+            e = fetch_url(url, false, target, limit, expected, expected_sha, NULL, actual_sha,
+                          actual_bytes, &response);
+            status = response.status;
+            if (e == ESP_OK || status < 300 || status > 399 || cancelled()) break;
+            if (hop >= 2 || !onedrive_download_url_valid(response.location)) {
+                fail_notice(ui_message(UI_MSG("OneDrive 下载地址无效")), ui_message(UI_MSG("下载地址无效")));
+                break;
+            }
+            char *previous = url;
+            url = response.location;
+            response.location = previous;
+        }
+        if (e == ESP_OK || (status != 401 && status != 403) || cancelled()) break;
+        if (link_attempt == 0) onedrive_retry_notice();
+    }
+    if (e == ESP_OK && etag && *etag) {
+        phase = "onedrive-version";
+        e = onedrive_verify_file(s_config.folder, path, id, etag, expected, &status, cancelled,
+                                 onedrive_retry_notice);
+        if (e == ESP_ERR_INVALID_CRC)
+            fail_notice(ui_message(UI_MSG("云端内容已更新，请刷新目录")), ui_message(UI_MSG("文章已更新，请刷新")));
+    }
+    if (e != ESP_OK && !cancelled()) {
+        if (strcmp(phase, "onedrive-body") || !response.diagnostic_written)
+            network_diagnostic(phase, e, status, 0, 0, 0, 0, expected);
+        if (!s_notice_error) {
+            char detail[160];
+            const char *step = ui_message(UI_MSG("接收 OneDrive 文件"));
+            if (!strcmp(phase, "onedrive-link")) step = ui_message(UI_MSG("获取 OneDrive 下载地址"));
+            if (!strcmp(phase, "onedrive-version")) step = ui_message(UI_MSG("复核文件版本"));
+            if (status) ui_snprintf(detail, sizeof(detail), ui_message(UI_MSG("%s失败（HTTP %d）")), step, status);
+            else ui_snprintf(detail, sizeof(detail), ui_message(UI_MSG("%s失败（%s）")), step, esp_err_to_name(e));
+            fail_notice(detail, ui_message(UI_MSG("同步失败")));
+        }
+    }
+    free(buffers);
+    return cancelled() ? ESP_ERR_INVALID_STATE : e;
+}
+
+static esp_err_t fetch(const char *path, bool listing, const char *target, uint64_t limit, uint64_t expected,
+                       const char *expected_sha, const char *etag, char actual_sha[65],
+                       uint64_t *actual_bytes, const char *id) {
+    if (s_service == CLOUD_ONEDRIVE)
+        return listing ? ESP_ERR_INVALID_ARG : fetch_onedrive(path, id, target, limit, expected, expected_sha,
+                                                             etag, actual_sha, actual_bytes);
+    char encoded[724], url[1748];
+    if (*path && !cloud_encode_path(path, encoded, sizeof(encoded)))
+        return ESP_ERR_INVALID_ARG;
+    if (!*path)
+        encoded[0] = 0;
+    if (ui_snprintf(url, sizeof(url), "%s%s", s_base_url, encoded) >= (int)sizeof(url))
+        return ESP_ERR_INVALID_SIZE;
+    return fetch_url(url, listing, target, limit, expected, expected_sha, etag, actual_sha, actual_bytes, NULL);
+}
+
+static void onedrive_show_code(const char *code, const char *site) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(s_status.auth_code, code, sizeof(s_status.auth_code));
+    strlcpy(s_status.auth_site, site, sizeof(s_status.auth_site));
+    ++s_status.revision;
+    xSemaphoreGive(s_lock);
+}
+
+static esp_err_t list_onedrive(bool folders) {
+    cloud_entry_t *catalog = heap_caps_calloc(CLOUD_ENTRY_MAX, sizeof(*catalog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!catalog) return ESP_ERR_NO_MEM;
+    size_t count = 0;
+    esp_err_t e = onedrive_list(s_config.folder, folders, catalog, &count, cancelled);
+    if (e == ESP_OK) {
+        for (size_t i = 0; i < count && !folders; ++i) {
+            if (catalog[i].bytes > sync_file_limit(sync_file_kind(catalog[i].filename))) {
+                catalog[i].selectable = false;
+                strlcpy(catalog[i].error, ui_message(UI_MSG("文件超过大小上限")), sizeof(catalog[i].error));
+            }
+        }
+        qsort(catalog, count, sizeof(*catalog), order);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (!cancelled()) {
+            memcpy(s_entries, catalog, count * sizeof(*catalog));
+            s_status.count = count;
+            s_status.folders_ready = folders;
+            ++s_status.revision;
+        }
+        xSemaphoreGive(s_lock);
+    }
+    free(catalog);
+    return e;
+}
+
 static esp_err_t list_cloud(void) {
     char file[256];
     ui_snprintf(file, sizeof(file), CLOUD_CACHE "/%s-listing.xml", s_scope);
     notice(ui_message(UI_MSG("正在读取坚果云目录…")), ui_message(UI_MSG("正在读取目录…")));
-    esp_err_t e = fetch("", true, file, CLOUD_XML_MAX, UINT64_MAX, NULL, NULL, NULL, NULL);
+    esp_err_t e = fetch("", true, file, CLOUD_XML_MAX, UINT64_MAX, NULL, NULL, NULL, NULL, NULL);
     if (e != ESP_OK)
         return e;
     cloud_dav_entry_t *rows =
@@ -607,7 +754,7 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
     uint64_t body_bytes = 0;
     phase = ui_message(UI_MSG("下载文件"));
     e = fetch(entry->href, false, DOCUMENT_SYNC_STAGE "/body", sync_file_limit(kind),
-              entry->bytes, NULL, entry->etag, body_sha, &body_bytes);
+              entry->bytes, NULL, entry->etag, body_sha, &body_bytes, entry->remote_id);
     if (e == ESP_OK && md) {
         phase = ui_message(UI_MSG("解析图片链接"));
         e = document_store_sync_collect_assets(assets, &count);
@@ -619,7 +766,7 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
         uint64_t bytes;
         ui_snprintf(relative, sizeof(relative), "attachments/%s", assets[i].name);
         ui_snprintf(path, sizeof(path), DOCUMENT_SYNC_STAGE "/attachments/%s", assets[i].name);
-        e = fetch(relative, false, path, 17 * 1024 * 1024, UINT64_MAX, NULL, NULL, sha, &bytes);
+        e = fetch(relative, false, path, 17 * 1024 * 1024, UINT64_MAX, NULL, NULL, sha, &bytes, NULL);
         if (e == ESP_OK) {
             total += bytes;
             if (total > 32 * 1024 * 1024)
@@ -635,7 +782,7 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
         message(ui_message(UI_MSG("正在复核文件版本…")));
         const char *verification = CLOUD_CACHE "/verify-body.part";
         e = fetch(entry->href, false, verification, sync_file_limit(kind), body_bytes, body_sha, entry->etag, NULL,
-                  NULL);
+                  NULL, entry->remote_id);
         (void)unlink(verification);
     }
     if (e == ESP_OK && cancelled())
@@ -688,7 +835,9 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
     return e;
 }
 static void worker(void *argument) {
-    bool download = argument != NULL;
+    const cloud_action_t action = (cloud_action_t)(uintptr_t)argument;
+    const bool download = action == CLOUD_DOWNLOAD;
+    const bool uses_card = action == CLOUD_LIST || download;
     esp_err_t e = ESP_OK;
     int waits = 0;
     read_pico_transfer_status_t network;
@@ -704,7 +853,7 @@ static void worker(void *argument) {
             fail_notice(ui_message(UI_MSG("WiFi未连接，请检查网络配置后重试")), ui_message(UI_MSG("未连接WiFi")));
     }
     if (e == ESP_OK)
-        notice(download ? ui_message(UI_MSG("准备下载所选内容")) : ui_message(UI_MSG("准备读取坚果云目录")),
+        notice(download ? ui_message(UI_MSG("准备下载所选内容")) : ui_message(s_service == CLOUD_ONEDRIVE ? UI_MSG("正在连接 OneDrive…") : UI_MSG("准备读取坚果云目录")),
                download ? ui_message(UI_MSG("正在同步…")) : ui_message(UI_MSG("正在读取目录…")));
     if (e == ESP_OK && time(NULL) < 1704067200) {
         uint32_t utc;
@@ -712,7 +861,9 @@ static void worker(void *argument) {
         if (e != ESP_OK)
             fail_notice(ui_message(UI_MSG("无法校准系统时间，请检查网络")), ui_message(UI_MSG("网络校时失败")));
     }
-    if (e == ESP_OK) {
+    if (e == ESP_OK && s_service == CLOUD_ONEDRIVE && action == CLOUD_AUTHORIZE && !cancelled())
+        e = onedrive_authorize(cancelled, onedrive_show_code);
+    if (e == ESP_OK && uses_card) {
         // 遗留事务可能来自任何类型，无法按当前选择推断影响范围。
         // A pending transaction can affect a file outside the current selection.
         bool pending = access("/sdcard/.pico-sync/transaction", F_OK) == 0 || errno != ENOENT;
@@ -721,8 +872,8 @@ static void worker(void *argument) {
         if (e != ESP_OK)
             fail_notice(ui_message(UI_MSG("TF卡同步恢复未完成，原文件已保留")), ui_message(UI_MSG("TF卡恢复未完成")));
     }
-    if (e == ESP_OK && !download)
-        e = list_cloud();
+    if (e == ESP_OK && !cancelled() && !download && action != CLOUD_AUTHORIZE)
+        e = s_service == CLOUD_ONEDRIVE ? list_onedrive(action == CLOUD_FOLDERS) : list_cloud();
     if (e == ESP_OK && download) {
         cloud_status_t initial;
         cloud_get_status(&initial);
@@ -757,13 +908,28 @@ static void worker(void *argument) {
             }
             ++s_status.revision;
             xSemaphoreGive(s_lock);
-            if (e != ESP_OK && (s_session_fatal || !access("/sdcard/.pico-sync/transaction", F_OK)))
+            if (e != ESP_OK && (s_session_fatal || (s_service == CLOUD_ONEDRIVE && e == ESP_ERR_NOT_ALLOWED) || !access("/sdcard/.pico-sync/transaction", F_OK)))
                 break;
         }
     }
+    if (s_service == CLOUD_ONEDRIVE && e == ESP_ERR_NOT_ALLOWED && action != CLOUD_AUTHORIZE) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_status.configured = false;
+        s_status.count = 0;
+        xSemaphoreGive(s_lock);
+        fail_notice(ui_message(UI_MSG("请在设置中重新授权 OneDrive")), ui_message(UI_MSG("需要微软授权")));
+    }
     cloud_status_t final;
     cloud_get_status(&final);
-    if (cancelled())
+    if (s_service == CLOUD_ONEDRIVE && e != ESP_OK) onedrive_close();
+    if (action == CLOUD_AUTHORIZE || action == CLOUD_FOLDERS) {
+        if (cancelled()) notice(ui_message(UI_MSG("已取消")), ui_message(UI_MSG("已取消")));
+        else if (e == ESP_OK)
+            notice(ui_message(action == CLOUD_AUTHORIZE ? UI_MSG("微软授权成功") : UI_MSG("请选择拉取目录")), "");
+        else if (!s_notice_error)
+            fail_notice(ui_message(action == CLOUD_AUTHORIZE ? UI_MSG("微软授权未完成，请重试") :
+                e == ESP_ERR_NOT_FOUND ? UI_MSG("同步文件夹不存在，请检查设置") : UI_MSG("读取失败，请重试")), "");
+    } else if (cancelled())
         notice(ui_message(UI_MSG("同步已取消，已入库文件保留")), ui_message(UI_MSG("已取消")));
     else if (!download && e == ESP_OK) {
         char label[96];
@@ -777,13 +943,17 @@ static void worker(void *argument) {
         fail_notice(ui_message(UI_MSG("同步未完成，请检查网络、配置和TF卡")), download ? ui_message(UI_MSG("同步失败，请重试")) : ui_message(UI_MSG("读取失败，请重试")));
     clear_secret(&s_config, sizeof(s_config));
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (action == CLOUD_AUTHORIZE) s_status.configured = onedrive_linked();
+    s_status.auth_code[0] = s_status.auth_site[0] = 0;
     s_status.busy = false;
     ++s_status.revision;
     xSemaphoreGive(s_lock);
     xSemaphoreGive(s_finished);
     vTaskDelete(NULL);
 }
-static esp_err_t begin(bool download) {
+static esp_err_t begin(cloud_action_t action, const char *folder) {
+    const bool download = action == CLOUD_DOWNLOAD;
+    const bool uses_card = action == CLOUD_LIST || download;
     app_time_service_stop();
     if (!init())
         return ESP_ERR_NO_MEM;
@@ -793,16 +963,30 @@ static esp_err_t begin(bool download) {
         else
             return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t config_error = cloud_config_load_checked(&s_config);
+    esp_err_t config_error = ESP_OK;
+    if (s_service == CLOUD_NUTSTORE) config_error = cloud_config_load_checked(&s_config);
+    else {
+        if (!onedrive_available()) {
+            fail_notice(ui_message(UI_MSG("当前固件未配置 OneDrive")), ui_message(UI_MSG("OneDrive 未配置")));
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        if (folder) strlcpy(s_config.folder, folder, sizeof(s_config.folder));
+        else onedrive_folder(s_config.folder);
+    }
     if (config_error != ESP_OK) { clear_secret(&s_config, sizeof(s_config)); return config_error; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_status.configured = cloud_config_valid(&s_config, true);
+    s_status.configured = s_service == CLOUD_ONEDRIVE ? onedrive_linked() : cloud_config_valid(&s_config, true);
+    if (!uses_card) {
+        s_status.count = 0;
+        s_status.folders_ready = false;
+    }
     ui_snprintf(s_status.folder, sizeof(s_status.folder), "%s", s_config.folder);
     s_status.total = 0;
     xSemaphoreGive(s_lock);
     s_session_fatal = s_notice_error = false;
-    if (!s_status.configured) {
-        fail_notice(ui_message(UI_MSG("请在设置中配置坚果云账号和应用密码")), ui_message(UI_MSG("未配置账号")));
+    if (!s_status.configured && action != CLOUD_AUTHORIZE) {
+        fail_notice(ui_message(s_service == CLOUD_ONEDRIVE ? UI_MSG("请在设置中授权 OneDrive") :
+            UI_MSG("请在设置中配置坚果云账号和应用密码")), ui_message(UI_MSG("未配置账号")));
         clear_secret(&s_config, sizeof(s_config));
         return ESP_ERR_NOT_FOUND;
     }
@@ -827,18 +1011,18 @@ static esp_err_t begin(bool download) {
         s_status.total = selected;
         xSemaphoreGive(s_lock);
     }
-    if (!paths()) {
+    if (s_service == CLOUD_NUTSTORE && !paths()) {
         clear_secret(&s_config, sizeof(s_config));
         return ESP_ERR_INVALID_ARG;
     }
     read_pico_sd_info_t sd = {0};
-    if (read_pico_sd_get_info(&sd) != ESP_OK || !sd.mounted) {
+    if (uses_card && (read_pico_sd_get_info(&sd) != ESP_OK || !sd.mounted)) {
         fail_notice(ui_message(UI_MSG("请插入并挂载TF卡后同步")), ui_message(UI_MSG("TF卡未挂载")));
         clear_secret(&s_config, sizeof(s_config));
         return ESP_ERR_INVALID_STATE;
     }
-    (void)mkdir(CLOUD_CACHE, 0700);
-    FILE *budget_file = fopen(CLOUD_CACHE "/budget", "rb");
+    if (uses_card) (void)mkdir(CLOUD_CACHE, 0700);
+    FILE *budget_file = s_service == CLOUD_NUTSTORE ? fopen(CLOUD_CACHE "/budget", "rb") : NULL;
     if (budget_file) {
         unsigned long long start;
         unsigned count;
@@ -874,9 +1058,9 @@ static esp_err_t begin(bool download) {
     s_status.done = s_status.failed = 0;
     s_status.bytes_done = s_status.bytes_total = 0;
     xSemaphoreGive(s_lock);
-    notice(ui_message(UI_MSG("准备连接坚果云…")),
+    notice(ui_message(s_service == CLOUD_ONEDRIVE ? UI_MSG("正在连接 OneDrive…") : UI_MSG("准备连接坚果云…")),
            network.network_ready ? (download ? ui_message(UI_MSG("正在同步…")) : ui_message(UI_MSG("正在读取目录…"))) : ui_message(UI_MSG("正在连接WiFi…")));
-    if (xTaskCreate(worker, "pico_cloud", 16384, (void *)(uintptr_t)download, 4, &s_task) != pdPASS) {
+    if (xTaskCreate(worker, "pico_cloud", 16384, (void *)(uintptr_t)action, 4, &s_task) != pdPASS) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_status.busy = false;
         xSemaphoreGive(s_lock);
@@ -890,11 +1074,34 @@ static esp_err_t begin(bool download) {
     }
     return ESP_OK;
 }
+void cloud_use_service(cloud_service_t service) {
+    cloud_close();
+    if (!init()) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (service != s_service || service == CLOUD_ONEDRIVE) {
+        unsigned revision = s_status.revision + 1u;
+        s_status = (cloud_status_t){.revision = revision};
+    }
+    s_service = service;
+    xSemaphoreGive(s_lock);
+}
+
+esp_err_t cloud_onedrive_authorize(void) {
+    if (s_service != CLOUD_ONEDRIVE) return ESP_ERR_INVALID_STATE;
+    return begin(CLOUD_AUTHORIZE, NULL);
+}
+
+esp_err_t cloud_onedrive_browse(const char *folder) {
+    if (s_service != CLOUD_ONEDRIVE) return ESP_ERR_INVALID_STATE;
+    if (!folder || (*folder && !cloud_relative_path(folder))) return ESP_ERR_INVALID_ARG;
+    return begin(CLOUD_FOLDERS, folder);
+}
+
 esp_err_t cloud_refresh(void) {
-    return begin(false);
+    return begin(CLOUD_LIST, NULL);
 }
 esp_err_t cloud_download_selected(void) {
-    return begin(true);
+    return begin(CLOUD_DOWNLOAD, NULL);
 }
 void cloud_cancel(void) {
     atomic_store(&s_cancel, true);
@@ -913,6 +1120,7 @@ void cloud_close(void) {
         xSemaphoreTake(s_finished, portMAX_DELAY);
         s_task = NULL;
     }
+    if (s_service == CLOUD_ONEDRIVE) onedrive_close();
     if (s_owned_network) {
         read_pico_transfer_stop();
         s_owned_network = false;

@@ -26,7 +26,7 @@ async function run({secure=true,serial=true,alter,corrupt=false,offline=false,co
   return {ok:true,arrayBuffer:async()=>data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)};
  }});
  const module=new vm.SourceTextModule(source,{context,importModuleDynamically:async spec=>{
-  ++imports;assert.match(spec,/^\.\/vendor\/esp-web-tools-if-v1\/install-button(?:-recovery(?:-v[23])?)?\.js$/);if(componentFailure)throw Error('component unavailable');
+  ++imports;assert.match(spec,/^\.\/vendor\/esp-web-tools-if-v1\/install-button(?:-recovery(?:-v[2345])?)?\.js$/);if(componentFailure)throw Error('component unavailable');
   const loaded=new vm.SyntheticModule([],()=>{},{context});await loaded.link(()=>{});await loaded.evaluate();return loaded;
  }});
  await module.link(()=>{throw Error('Unexpected static import');});await module.evaluate();

@@ -72,6 +72,7 @@ static uint8_t s_ime_disabled;
 #define NVS_KEY_IMMERSIVE "rd_immersive"
 #define NVS_KEY_FULLSCREEN "rd_fullscreen"
 #define NVS_KEY_BOOK_SCREEN "book_screen"
+#define NVS_KEY_BOOK_WIDE_DUAL "book_wide_dual"
 #define NVS_KEY_BOOK_VERTICAL "book_vertical"
 #define NVS_KEY_HIDE_IMAGES "rd_no_image"
 #define NVS_KEY_HOLD_REFRESH "rd_hold_full"
@@ -120,6 +121,7 @@ static bool s_reader_immersive;
 static bool s_reader_fullscreen;
 static bool s_book_vertical;
 static app_book_screen_t s_book_screen;
+static bool s_book_wide_dual;
 static bool s_reader_hide_images;
 static bool s_reader_hold_refresh;
 static bool s_reader_vertical_turn;
@@ -157,7 +159,7 @@ static bool settings_u8_valid(const char *key,uint8_t v){
     if (!strcmp(key, NVS_KEY_BOOK_SCREEN)) return v <= APP_BOOK_LANDSCAPE_TWO_COLUMNS;
     const char *flags[]={NVS_KEY_SHUTDOWN_MODE,NVS_KEY_HOME_FULL,NVS_KEY_LOCK_STYLE,NVS_KEY_PICKUP,
         NVS_KEY_FULLSCREEN,NVS_KEY_READER_TURN,NVS_KEY_POWER_TURN,NVS_KEY_IMMERSIVE,NVS_KEY_HOLD_REFRESH,
-        NVS_KEY_VERTICAL_TURN,NVS_KEY_BOOK_VERTICAL,NVS_KEY_HIDE_IMAGES,NVS_KEY_SHELF_RECENT};
+        NVS_KEY_VERTICAL_TURN,NVS_KEY_BOOK_VERTICAL,NVS_KEY_BOOK_WIDE_DUAL,NVS_KEY_HIDE_IMAGES,NVS_KEY_SHELF_RECENT};
     for(unsigned i=0;i<sizeof(flags)/sizeof(flags[0]);++i)if(!strcmp(key,flags[i]))return v<=1;
     return true;
 }
@@ -338,6 +340,8 @@ void app_settings_init(void) {
     uint8_t hide_images = 0, recent_sort = 0;
     uint8_t book_screen = 0;
     if (settings_read_u8(h, NVS_KEY_BOOK_SCREEN, &book_screen) == ESP_OK) s_book_screen = (app_book_screen_t)book_screen;
+    uint8_t book_wide_dual = 0;
+    s_book_wide_dual = settings_read_u8(h, NVS_KEY_BOOK_WIDE_DUAL, &book_wide_dual) == ESP_OK && book_wide_dual != 0;
     uint8_t vertical_book = 0;
     if (settings_read_u8(h, NVS_KEY_BOOK_VERTICAL, &vertical_book) == ESP_OK) s_book_vertical = vertical_book == 1;
     if (settings_read_u8(h, NVS_KEY_HIDE_IMAGES, &hide_images) == ESP_OK) s_reader_hide_images = hide_images == 1;
@@ -710,8 +714,21 @@ esp_err_t app_settings_set_reader_immersive(bool on) {
     return err;
 }
 app_book_screen_t app_settings_book_screen(void) { return s_book_screen; }
+app_book_screen_t app_settings_book_landscape_screen(void) {
+    if (s_book_screen != APP_BOOK_PORTRAIT) return s_book_screen;
+    return s_book_wide_dual ? APP_BOOK_LANDSCAPE_TWO_COLUMNS : APP_BOOK_LANDSCAPE;
+}
 esp_err_t app_settings_set_book_screen(app_book_screen_t screen) {
     if (screen < APP_BOOK_PORTRAIT || screen > APP_BOOK_LANDSCAPE_TWO_COLUMNS) return ESP_ERR_INVALID_ARG;
+    if (screen == APP_BOOK_PORTRAIT && s_book_screen != APP_BOOK_PORTRAIT) {
+        // 先记栏数，失败时仍保留横屏。/ Save the column count before committing portrait.
+        bool dual = s_book_screen == APP_BOOK_LANDSCAPE_TWO_COLUMNS;
+        if (dual != s_book_wide_dual) {
+            esp_err_t err = nvs_put_u8(NVS_KEY_BOOK_WIDE_DUAL, dual);
+            if (err != ESP_OK) return err;
+            s_book_wide_dual = dual;
+        }
+    }
     esp_err_t err = nvs_put_u8(NVS_KEY_BOOK_SCREEN, (uint8_t)screen);
     if (err == ESP_OK) s_book_screen = screen;
     return err;

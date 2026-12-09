@@ -117,6 +117,7 @@ idf_component_register(
         "cloud/cloud_protocol.c"
         "cloud/cloud_dav.c"
         "cloud/cloud_sync.c"
+        "cloud/onedrive.c"
         "book/book_layout.c"
         "book/reader_input.c"
         "book/markdown_table.c"
@@ -140,11 +141,19 @@ idf_component_register(
 # 网络与文档存储逻辑节约程序空间，渲染器和BSP保留原性能选项。
 # Size-optimize network/document storage logic; keep renderer and BSP performance options.
 set_source_files_properties(
-    "cloud/cloud_protocol.c" "cloud/cloud_dav.c" "cloud/cloud_sync.c"
+    "cloud/cloud_protocol.c" "cloud/cloud_dav.c" "cloud/cloud_sync.c" "cloud/onedrive.c"
     "book/document_store.c" "book/markdown_text.c" "book/book_markdown.c"
     "font/standard_font_install.c" "ui/ui_standard_font.c"
     PROPERTIES COMPILE_OPTIONS "-Os"
 )
+
+if(NOT IFINK_ONEDRIVE_CLIENT_ID STREQUAL "")
+    string(REGEX REPLACE "[0-9A-Fa-f]" "x" ifink_onedrive_id_shape "${IFINK_ONEDRIVE_CLIENT_ID}")
+    if(NOT ifink_onedrive_id_shape STREQUAL "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
+        message(FATAL_ERROR "IFINK_ONEDRIVE_CLIENT_ID must be a Microsoft public application GUID")
+    endif()
+    set_property(SOURCE "cloud/onedrive.c" APPEND PROPERTY COMPILE_DEFINITIONS "IFINK_ONEDRIVE_CLIENT_ID=\"${IFINK_ONEDRIVE_CLIENT_ID}\"")
+endif()
 
 if(IFINK_INKBUDDY)
     target_sources(${COMPONENT_LIB} PRIVATE "apps/app_inkbuddy.c" "apps/inkbuddy_wire.c")

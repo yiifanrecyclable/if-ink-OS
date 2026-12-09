@@ -254,11 +254,12 @@ class Preview:
             self.state['firmware_path'] = info['book_path']
         route = info.get('route', -1)
         if route >= 0:
-            target = ('baseline-home', 'book-0', 'files-home', 'settings-0', 'image-list', 'transfer-methods','cloud-sync','cyber-beads','dictionary-app')[route]
+            target = ('baseline-home', 'book-0', 'files-home', 'settings-0', 'image-list', 'transfer-methods','cloud-sync','cyber-beads','dictionary-app','onedrive-sync')[route]
             if native=='cloud-0' and self.cloud.snapshot()['busy']:
                 self.cloud.request_cancel();self.cloud_pending_view=target;self.state.update(events=[],root_view=None);return self.render()
             if route==3 and info.get('cloud_settings_requested'):
                 target='settings-20';self.state['open_cloud_config']=True
+            if route==3 and info.get('onedrive_settings_requested'):target='settings-36'
             if route==3 and info.get('home_quote_requested'):target='home-quote'
             if route==3 and info.get('dictionary_setup',[0,0])[1]:target='settings-34'
             if route==6 and not self.cloud.snapshot()['busy']:self.cloud.start()

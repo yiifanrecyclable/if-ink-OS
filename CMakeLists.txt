@@ -14,7 +14,10 @@ option(IFINK_OTA_MIRROR_TEST "Build the local 0.2.5-beta2t OTA mirror firmware" 
 option(IFINK_BETA_027_3_TEST "Build the local 0.2.7-beta.3t firmware" OFF)
 option(IFINK_BETA_027_4_TEST "Build the local 0.2.7-beta.4t firmware" OFF)
 option(IFINK_BETA_027_5_TEST "Build the local 0.2.7-beta.5t firmware" OFF)
-set(PROJECT_VER "0.2.8-beta.2")
+option(IFINK_ONEDRIVE_TEST "Build the local 0.2.8-beta.5t OneDrive test firmware" OFF)
+set(IFINK_ONEDRIVE_CLIENT_ID "a7bbac81-c0ae-4355-99a0-0b77bfaf46e4" CACHE STRING
+    "Microsoft public client application ID for OneDrive")
+set(PROJECT_VER "0.2.8-beta.5")
 set(IFINK_027_TEST_COUNT 0)
 foreach(beta RANGE 3 5)
     if(IFINK_BETA_027_${beta}_TEST)
@@ -42,7 +45,14 @@ endif()
 if(IFINK_LANDSCAPE_READER_TEST AND (NOT IFINK_INKBUDDY OR IFINK_DOCUMENT_TIMING OR IFINK_VERTICAL_LAYOUT_TEST))
     message(FATAL_ERROR "0.2.3-beta3t requires inkbuddy and excludes other test profiles")
 endif()
-if(IFINK_027_TEST_COUNT GREATER 0)
+if(IFINK_ONEDRIVE_TEST)
+    if(NOT IFINK_INKBUDDY OR NOT IFINK_ONEDRIVE_CLIENT_ID OR
+       IFINK_027_TEST_COUNT GREATER 0 OR IFINK_OTA_MIRROR_TEST OR IFINK_SHELF_TIMING_TEST OR
+       IFINK_DOCUMENT_TIMING OR IFINK_VERTICAL_LAYOUT_TEST OR IFINK_LANDSCAPE_READER_TEST)
+        message(FATAL_ERROR "0.2.8-beta.5t requires OneDrive client ID and inkbuddy and excludes other test profiles")
+    endif()
+    set(PROJECT_VER "0.2.8-beta.5t")
+elseif(IFINK_027_TEST_COUNT GREATER 0)
     # The local version was set and validated above.
 elseif(IFINK_OTA_MIRROR_TEST)
     set(PROJECT_VER "0.2.5-beta2t")

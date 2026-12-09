@@ -3,11 +3,41 @@
  * English: Python owns real read-only networking; production UI consumes snapshots and emits user commands.
  */
 #include "cloud_sync.h"
+#include "onedrive.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static cloud_status_t preview_cloud;
+static cloud_status_t preview_cloud, preview_onedrive;
+static cloud_service_t preview_service;
+static bool preview_onedrive_linked;
+static char preview_onedrive_folder[ONEDRIVE_PATH_MAX];
+static const cloud_entry_t preview_onedrive_folders[] = {
+    {.href = "PicoBox", .name = "PicoBox", .selectable = true},
+    {.href = "Reading", .name = "Reading", .selectable = true},
+};
+bool onedrive_available(void){return true;}
+bool onedrive_linked(void){return preview_onedrive_linked;}
+void onedrive_folder(char folder[ONEDRIVE_PATH_MAX]){strcpy(folder,preview_onedrive_folder);}
+esp_err_t onedrive_save_folder(const char *folder){strcpy(preview_onedrive_folder,folder);return ESP_OK;}
+esp_err_t onedrive_unlink(void){preview_onedrive_linked=false;preview_onedrive_folder[0]=0;return ESP_OK;}
+void cloud_use_service(cloud_service_t service){
+    preview_service=service;
+    if(service==CLOUD_ONEDRIVE)
+        preview_onedrive=(cloud_status_t){.configured=preview_onedrive_linked};
+}
+esp_err_t cloud_onedrive_authorize(void){
+    preview_onedrive.busy=true;
+    strcpy(preview_onedrive.auth_code,"DEMO1234");
+    strcpy(preview_onedrive.auth_site,"microsoft.com/devicelogin");
+    ++preview_onedrive.revision;
+    return ESP_OK;
+}
+esp_err_t cloud_onedrive_browse(const char *folder){
+    preview_onedrive.folders_ready=true;
+    preview_onedrive.count=*folder ? 0 : sizeof(preview_onedrive_folders)/sizeof(preview_onedrive_folders[0]);
+    return ESP_OK;
+}
 static char preview_account[129];
 static cloud_entry_t preview_entries[CLOUD_ENTRY_MAX];
 int simulator_cloud_command,simulator_cloud_index=-1,simulator_cloud_page;
@@ -50,14 +80,21 @@ esp_err_t cloud_config_backup_restore(const cloud_config_t *c){
 const cloud_config_t *simulator_cloud_backup_restored(void){return backup_restored?&backup_output:NULL;}
 bool simulator_cloud_backup_used(void){return backup_read||backup_restored;}
 esp_err_t cloud_config_forget(void){simulator_cloud_command=6;return ESP_ERR_NOT_SUPPORTED;}
-void cloud_get_status(cloud_status_t *out){*out=preview_cloud;}
-bool cloud_get_entry(size_t i,cloud_entry_t *out){if(i>=preview_cloud.count)return false;*out=preview_entries[i];return true;}
+void cloud_get_status(cloud_status_t *out){*out=preview_service==CLOUD_ONEDRIVE?preview_onedrive:preview_cloud;}
+bool cloud_get_entry(size_t i,cloud_entry_t *out){
+    if(preview_service==CLOUD_ONEDRIVE){
+        if(i>=preview_onedrive.count)return false;
+        *out=preview_onedrive_folders[i];
+        return true;
+    }
+    if(i>=preview_cloud.count)return false;*out=preview_entries[i];return true;}
 esp_err_t cloud_refresh(void){if(!initializing)simulator_cloud_command=1;return ESP_OK;}
 esp_err_t cloud_toggle(size_t i){if(i<preview_cloud.count&&preview_entries[i].selectable){preview_entries[i].selected=!preview_entries[i].selected;simulator_cloud_command=2;simulator_cloud_index=i;return ESP_OK;}return ESP_ERR_INVALID_ARG;}
 esp_err_t cloud_download_selected(void){simulator_cloud_command=3;return ESP_OK;}
-void cloud_cancel(void){if(!initializing)simulator_cloud_command=4;}
+void cloud_cancel(void){if(preview_service==CLOUD_ONEDRIVE){preview_onedrive.busy=false;return;}if(!initializing)simulator_cloud_command=4;}
 void cloud_close(void){}
 #define app_cloud simulator_descriptor_cloud
+#define app_onedrive simulator_descriptor_onedrive
 #include "../../main/apps/app_cloud.c"
 #include "replay.h"
 extern int simulator_route;
@@ -65,6 +102,7 @@ static const char *string(const cJSON *o,const char *key){const cJSON *v=cJSON_G
 static uint64_t number(const cJSON *o,const char *key){const cJSON *v=cJSON_GetObjectItemCaseSensitive(o,key);return cJSON_IsNumber(v)&&v->valuedouble>=0?(uint64_t)v->valuedouble:0;}
 static bool boolean(const cJSON *o,const char *key){return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o,key));}
 void simulator_cloud_load(const char *file){
+    preview_onedrive_linked=getenv("PICO_SIM_ONEDRIVE_LINKED")!=NULL;
     preview_account[0]=0;
     memset(&preview_cloud,0,sizeof(preview_cloud));memset(preview_entries,0,sizeof(preview_entries));snprintf(preview_cloud.folder,sizeof(preview_cloud.folder),"%s",CLOUD_DEFAULT_FOLDER);
     FILE *f=fopen(file,"rb");char *data=malloc(256*1024+1);cJSON *snapshot=NULL;if(f&&data){size_t n=fread(data,1,256*1024,f);data[n]=0;snapshot=cJSON_ParseWithLengthOpts(data,n+1,NULL,1);}if(f)fclose(f);free(data);
@@ -72,8 +110,8 @@ void simulator_cloud_load(const char *file){
         if(cJSON_IsArray(entries))for(const cJSON *i=entries->child;i&&preview_cloud.count<CLOUD_ENTRY_MAX;i=i->next){cloud_entry_t *out=&preview_entries[preview_cloud.count++];snprintf(out->name,sizeof(out->name),"%s",string(i,"name"));snprintf(out->filename,sizeof(out->filename),"%s",string(i,"filename"));snprintf(out->error,sizeof(out->error),"%s",string(i,"error"));out->bytes=number(i,"bytes");out->date_ms=number(i,"date_ms");out->selected=boolean(i,"selected");out->selectable=boolean(i,"selectable");out->date_fallback=boolean(i,"date_fallback");}
     }else strcpy(preview_cloud.message,"请配置坚果云账号和应用密码");cJSON_Delete(snapshot);
 }
-void simulator_cloud(uint8_t *fb,const char *file,int page,const char *events){
+void simulator_cloud(uint8_t *fb,const char *file,int page,const char *events,bool onedrive){
     simulator_cloud_load(file);
-    initializing=true;app_ctx_t ctx={.fb=fb,.now_ms=1000};enter(&ctx);initializing=false;simulator_cloud_command=0;simulator_cloud_index=-1;s_cloud_page=page<0?0:(unsigned)page;
+    initializing=true;app_ctx_t ctx={.fb=fb,.now_ms=1000};if(onedrive)enter_onedrive(&ctx);else enter(&ctx);initializing=false;simulator_cloud_command=0;simulator_cloud_index=-1;s_cloud_page=page<0?0:(unsigned)page;
     simulator_replay(&ctx,gesture,key,events);render(&ctx,fb);simulator_cloud_page=s_cloud_page;if(ctx.request_app)simulator_route=app_index_of(ctx.request_app);
 }

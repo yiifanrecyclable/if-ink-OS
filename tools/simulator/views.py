@@ -11,6 +11,8 @@ add('book-0','内容 · 图书','主界面','book-0')
 add('files-home','应用','主界面','files-0',aux=-1)
 add('settings-0','设置','主界面','settings-0')
 add('cloud-sync','坚果云同步','同步','cloud-0')
+add('onedrive-sync','OneDrive','同步','onedrive-0')
+add('settings-36','OneDrive','设置子页','settings-36')
 for n,name in enumerate(('WiFi','日期与时间','手动设置时间',None,'系统文字',None,None,None,'锁屏壁纸','预览壁纸','保存与恢复','本地升级','BOOT刷机','关机与休眠',None,None,None,None,'文字编辑','坚果云同步'),1):
     if name is None:continue
     add(f'settings-{n}',name,'设置子页',f'settings-{n}')

@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+static bool s_cloud_onedrive;
 static unsigned s_cloud_page, s_cloud_seen;
 static int64_t s_cloud_last_draw;
 static int cloud_row_height(void) { return ui_list_row_height(true); }
@@ -34,9 +35,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     cloud_get_status(&status);
     ui_clear_page(fb);
     ui_nav_status(fb);
-    ui_nav_subpage_header(fb, UI_MSG("坚果云同步"), ui_text_effective_px(34));
+    ui_nav_subpage_header(fb, s_cloud_onedrive ? "OneDrive" : UI_MSG("坚果云同步"), ui_text_effective_px(34));
     char folder[241];
-    ui_snprintf(folder, sizeof(folder), "%s", status.folder[0] ? status.folder : CLOUD_DEFAULT_FOLDER);
+    ui_snprintf(folder, sizeof(folder), "%s", status.folder[0] ? status.folder : s_cloud_onedrive ? "/" : CLOUD_DEFAULT_FOLDER);
     cloud_fit(folder, 22, 190);
     ui_text_vc(fb, 36,UI_PAGE_Y(203), 22, folder, EPD_DRAW_ALIGN_LEFT, false);
     char info[96];
@@ -82,8 +83,8 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             cloud_fit(text, 23, 572);
             ui_text_vc(fb, 342,UI_PAGE_Y(378), 23, text, EPD_DRAW_ALIGN_CENTER, false);
             if (!status.configured) {
-                ui_text_vc(fb, 342,UI_PAGE_Y(432), 21, UI_MSG("前往 设置 → 坚果云"), EPD_DRAW_ALIGN_CENTER, false);
-                ui_draw_button(fb, (EpdRect){36,UI_PAGE_Y(505), 612, 78}, UI_MSG("打开坚果云设置"), false);
+                if (!s_cloud_onedrive) ui_text_vc(fb, 342,UI_PAGE_Y(432), 21, UI_MSG("前往 设置 → 坚果云"), EPD_DRAW_ALIGN_CENTER, false);
+                ui_draw_button(fb, (EpdRect){36,UI_PAGE_Y(505), 612, 78}, s_cloud_onedrive ? UI_MSG("打开 OneDrive 设置") : UI_MSG("打开坚果云设置"), false);
             }
         }
         unsigned selected = 0;
@@ -151,11 +152,15 @@ static bool present(app_ctx_t *ctx,app_redraw_t redraw){
     guard_draw_result(ctx->hl,update_display_area_diff_with(ctx->hl,&E0470_WAVEFORM,MODE_GL16,(EpdRect){0,0,UI_LOCK_WIDTH,UI_LOCK_HEIGHT}));
     return true;
 }
-static void enter(app_ctx_t *ctx) {
+static void enter_service(app_ctx_t *ctx, cloud_service_t service) {
+    s_cloud_onedrive = service == CLOUD_ONEDRIVE;
+    cloud_use_service(service);
     s_cloud_page = s_cloud_seen = 0;
     s_cloud_last_draw = ctx->now_ms;
     cloud_refresh();
 }
+static void enter(app_ctx_t *ctx) { enter_service(ctx, CLOUD_NUTSTORE); }
+static void enter_onedrive(app_ctx_t *ctx) { enter_service(ctx, CLOUD_ONEDRIVE); }
 static void close_session(app_ctx_t *ctx) {
     (void)ctx;
     cloud_close();
@@ -212,7 +217,8 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (!status.configured && ev->y0 >= UI_PAGE_Y(505) && ev->y0 < UI_PAGE_Y(583)) {
         extern const app_desc_t app_device_settings;
-        app_device_settings_request_cloud_config();
+        if (s_cloud_onedrive) app_device_settings_request_onedrive_config();
+        else app_device_settings_request_cloud_config();
         ctx->request_app = &app_device_settings;
         return APP_REDRAW_NONE;
     }
@@ -246,6 +252,21 @@ const app_desc_t app_cloud = {.title = UI_MSG("坚果云"),
                               .prevent_idle_sleep = prevent_idle_sleep,
                               .menu_handle_enabled = no_menu,
                               .on_enter = enter,
+                              .on_exit = close_session,
+                              .on_before_lock = close_session,
+                              .on_media_lost = close_session,
+                              .render = render,
+                              .present = present,
+                              .on_tick = tick,
+                              .on_gesture = gesture,
+                              .on_key = key, .defer_middle_short = true};
+
+const app_desc_t app_onedrive = {.title = "OneDrive",
+                              .detail = UI_MSG("勾选下载并离线阅读"),
+                              .owns_keys = true,
+                              .prevent_idle_sleep = prevent_idle_sleep,
+                              .menu_handle_enabled = no_menu,
+                              .on_enter = enter_onedrive,
                               .on_exit = close_session,
                               .on_before_lock = close_session,
                               .on_media_lost = close_session,
