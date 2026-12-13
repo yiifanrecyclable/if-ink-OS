@@ -581,23 +581,26 @@ static char s_query[65], s_search_draft[65];
 static book_view_t s_search_parent;
 typedef struct pending_progress {
     char path[BOOK_STORE_PATH_MAX];
-    book_progress_t value;
-    bool dirty, progress_saved;
+    book_progress_t value, saved;
+    uint64_t card_id;
+    uint32_t media_epoch, source_size;
+    time_t modified;
+    uint64_t content_sample;
+    bool dirty, progress_saved, latest, source_replaced, known_replacement, saved_known;
     book_progress_watch_t* watch;
     struct pending_progress* next;
 } pending_progress_t;
-static pending_progress_t* s_pending;
+static pending_progress_t *s_pending, *s_active_progress;
 typedef struct delete_retry {
     shelf_entry_t entry;
+    uint64_t card_id;
     struct delete_retry* next;
 } delete_retry_t;
 static delete_retry_t* s_delete_retries;
-static char s_latest_path[BOOK_STORE_PATH_MAX];
 static char s_editor_title[121], s_editor_notice[96];
 static ui_text_input_t s_title_input,s_search_input;
 static bool s_editor_document;
 static bool s_save_failed;
-static bool s_pending_invalidated;
 static int64_t s_save_retry_ms;
 static unsigned s_store_revision;
 static bool s_shelf_cache_valid, s_cache_sd_present, s_cache_sd_mounted;
@@ -679,7 +682,12 @@ static uint32_t s_file_size;
 static int s_px, s_margin, s_line_spacing, s_turns, s_unsaved;
 static int64_t s_poll_ms, s_last_turn_ms;
 static int64_t s_stats_last_ms, s_stats_activity_ms;
-static uint32_t s_stats_pending_ms, s_stats_pending_turns;
+typedef struct pending_ticket_stats {
+    uint64_t card_id;
+    uint32_t milliseconds, turns;
+    struct pending_ticket_stats *next;
+} pending_ticket_stats_t;
+static pending_ticket_stats_t *s_pending_stats, *s_active_stats;
 static uint32_t s_session_read_ms, s_session_turns;
 static int s_reader_slider = -1;
 static bool s_reader_slider_endpoint;
@@ -1230,8 +1238,64 @@ static void reader_footer_progress(char *label, size_t capacity, size_t page) {
     ui_snprintf(label, capacity, format, (unsigned)page + 1,
                 (unsigned)book_layout_page_count(), percent(page));
 }
-static pending_progress_t* pending_find(const char* path) {
-    for (pending_progress_t* p = s_pending; p; p = p->next) if (!strcmp(p->path, path)) return p;
+static uint64_t progress_card_id(const char *path) {
+    read_pico_sd_info_t card = {0};
+    if (read_pico_sd_get_info(&card) == ESP_OK && card.mounted) return card.card_id;
+    // Internal books can still open without a card. Their unsaved progress has no TF owner.
+    return strncmp(path, "/sdcard/", 8) ? UINT64_MAX : 0;
+}
+// 小文件可完整核验；大文件在换挂载后保守归档，避免打开时读完整本书。
+// Verify small files in full. Archive uncertain large-file writes after remount without reading the entire book at open.
+static uint64_t progress_content_sample(const char *path, uint32_t size) {
+    if (size > 64u * 1024u) return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint8_t chunk[1024];
+    while (size) {
+        size_t count = size < sizeof(chunk) ? size : sizeof(chunk);
+        if (fread(chunk, 1, count, file) != count) {
+            fclose(file);
+            return 0;
+        }
+        for (size_t i = 0; i < count; ++i) hash = (hash ^ chunk[i]) * UINT64_C(1099511628211);
+        size -= (uint32_t)count;
+    }
+    const bool complete = fgetc(file) == EOF && !ferror(file);
+    return fclose(file) == 0 && complete ? hash : 0;
+}
+typedef enum { PROGRESS_SOURCE_WAIT, PROGRESS_SOURCE_MATCH, PROGRESS_SOURCE_CONFLICT,
+               PROGRESS_SOURCE_UNVERIFIED } progress_source_status_t;
+
+static progress_source_status_t pending_source_status(const pending_progress_t *p, const struct stat *observed) {
+    if (!p->card_id || p->card_id != progress_card_id(p->path)) return PROGRESS_SOURCE_WAIT;
+    if (book_progress_watch_invalidated(p->watch) || p->known_replacement) return PROGRESS_SOURCE_CONFLICT;
+    if (p->source_replaced) return PROGRESS_SOURCE_UNVERIFIED;
+    bool same_mount = p->media_epoch == record_store_media_epoch();
+    if (same_mount && (!observed ||
+        (observed->st_size == p->source_size && observed->st_mtime == p->modified)))
+        return PROGRESS_SOURCE_MATCH;
+    struct stat st;
+    if (!observed) {
+        if (stat(p->path, &st) != 0) {
+            const bool missing = errno == ENOENT || errno == ENOTDIR;
+            return missing && p->card_id == progress_card_id(p->path)
+                ? PROGRESS_SOURCE_CONFLICT : PROGRESS_SOURCE_WAIT;
+        }
+        observed = &st;
+    }
+    if (!S_ISREG(observed->st_mode) || observed->st_size != p->source_size)
+        return p->card_id == progress_card_id(p->path) ? PROGRESS_SOURCE_CONFLICT : PROGRESS_SOURCE_WAIT;
+    if (!p->content_sample)
+        return p->card_id == progress_card_id(p->path) ? PROGRESS_SOURCE_UNVERIFIED : PROGRESS_SOURCE_WAIT;
+    const uint64_t sample = progress_content_sample(p->path, p->source_size);
+    if (!sample || p->card_id != progress_card_id(p->path)) return PROGRESS_SOURCE_WAIT;
+    return sample == p->content_sample ? PROGRESS_SOURCE_MATCH : PROGRESS_SOURCE_CONFLICT;
+}
+static pending_progress_t *pending_find(const char *path) {
+    const uint64_t card_id = progress_card_id(path);
+    for (pending_progress_t *p = s_pending; card_id && p; p = p->next)
+        if (p->card_id == card_id && !p->source_replaced && !strcmp(p->path, path)) return p;
     return NULL;
 }
 static bool document_search_view(book_view_t view) {
@@ -1280,34 +1344,80 @@ static void search_finish(app_ctx_t* ctx, bool apply) {
     ui_text_input_clear(&s_search_input);
 }
 
-static bool pending_reserve(const char* path) {
-    if (pending_find(path)) return true;
+static void pending_remove(pending_progress_t *target);
+
+static esp_err_t pending_reserve(const char* path, const struct stat *source, pending_progress_t **out) {
+    *out = NULL;
+    pending_progress_t *existing = pending_find(path);
+    if (existing) {
+        progress_source_status_t status = pending_source_status(existing, source);
+        if (status == PROGRESS_SOURCE_MATCH) {
+            existing->media_epoch = record_store_media_epoch();
+            existing->modified = source->st_mtime;
+            book_progress_watch_rebind(existing->watch);
+            *out = existing;
+            return ESP_OK;
+        }
+        const bool has_progress = existing->dirty || existing == s_active_progress;
+        if (has_progress && status == PROGRESS_SOURCE_WAIT) return ESP_ERR_NOT_FINISHED;
+        if (has_progress) {
+            existing->source_replaced = true;
+            existing->known_replacement = status == PROGRESS_SOURCE_CONFLICT;
+        }
+        else pending_remove(existing);
+    }
+    const uint64_t card_id = progress_card_id(path);
+    if (!card_id) return ESP_ERR_NOT_FINISHED;
     pending_progress_t* p = heap_caps_malloc(sizeof(*p), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!p) p = malloc(sizeof(*p));
-    if (!p) return false;
+    if (!p) return ESP_ERR_NO_MEM;
     memset(p, 0, sizeof(*p));
     copy_text(p->path, sizeof(p->path), path);
+    p->card_id = card_id;
+    p->media_epoch = record_store_media_epoch();
+    p->source_size = (uint32_t)source->st_size;
+    p->modified = source->st_mtime;
+    p->content_sample = progress_content_sample(path, p->source_size);
     // 阅读页内注册；传书 HTTP 尚未启动，退出后也不注销失败项。
     // Register in reading before transfer HTTP starts; failed records survive page exit.
     p->watch = book_progress_watch_create(path);
-    if (!p->watch) { free(p); return false; }
+    if (!p->watch) { free(p); return ESP_ERR_NO_MEM; }
+    if (p->card_id != progress_card_id(path) || p->media_epoch != record_store_media_epoch()) {
+        book_progress_watch_destroy(p->watch);
+        free(p);
+        return ESP_ERR_NOT_FINISHED;
+    }
     pending_progress_t** tail = &s_pending;
     while (*tail) tail = &(*tail)->next;
     *tail = p;
-    return true;
+    *out = p;
+    return ESP_OK;
 }
 static bool pending_restore(const char* path, uint32_t size, book_progress_t* out) {
     pending_progress_t* pending = pending_find(path);
-    if (!pending || !pending->dirty || pending->value.file_size != size) return false;
+    if (!pending || !pending->dirty || pending->value.file_size != size ||
+        pending_source_status(pending, NULL) != PROGRESS_SOURCE_MATCH) return false;
     *out = pending->value;
     return true;
 }
-static void pending_discard(const char* path) {
+
+static bool pending_resume_saved(const pending_progress_t *pending, uint32_t size, book_progress_t *out) {
+    if (!book_progress_load(pending->path,size,out)) return false;
+    for (pending_progress_t *old = s_pending; old; old = old->next) {
+        if (old != pending && old->card_id == pending->card_id && old->known_replacement &&
+            old->saved_known && !strcmp(old->path,pending->path) &&
+            book_progress_same_position(&old->saved,out)) return false;
+    }
+    return true;
+}
+static void pending_remove(pending_progress_t *target) {
+    if (!target) return;
     pending_progress_t** p = &s_pending;
     while (*p) {
-        if (!strcmp((*p)->path, path)) {
+        if (*p == target) {
             pending_progress_t* old = *p;
             *p = old->next;
+            if (s_active_progress == old) s_active_progress = NULL;
             book_progress_watch_destroy(old->watch);
             free(old);
             break;
@@ -1317,9 +1427,14 @@ static void pending_discard(const char* path) {
     s_save_failed = false;
     for (pending_progress_t* item = s_pending; item; item = item->next) if (item->dirty) s_save_failed = true;
 }
-static void pending_mark_latest(const char* path) {
+static void pending_discard(const char* path) { pending_remove(pending_find(path)); }
+static void pending_mark_latest(void) {
+    pending_progress_t *latest = s_active_progress;
+    if (!latest) return;
+    for (pending_progress_t *p = s_pending; p; p = p->next)
+        if (p->card_id == latest->card_id) p->latest = p == latest;
     pending_progress_t** item = &s_pending;
-    while (*item && strcmp((*item)->path, path)) item = &(*item)->next;
+    while (*item && *item != latest) item = &(*item)->next;
     if (*item) {
         pending_progress_t* current = *item;
         *item = current->next;
@@ -1328,22 +1443,22 @@ static void pending_mark_latest(const char* path) {
         while (*tail) tail = &(*tail)->next;
         *tail = current;
     }
-    copy_text(s_latest_path, sizeof(s_latest_path), path);
 }
 static void pending_drop_invalidated(void) {
     pending_progress_t* p = s_pending;
     while (p) {
         pending_progress_t* next = p->next;
-        if (book_progress_watch_invalidated(p->watch)) {
-            if (p->dirty) s_pending_invalidated = true;
-            pending_discard(p->path);
+        if (p->media_epoch == record_store_media_epoch() && book_progress_watch_invalidated(p->watch)) {
+            if (p->dirty || p == s_active_progress) p->source_replaced = p->known_replacement = true;
+            else pending_remove(p);
         }
         p = next;
     }
 }
 static delete_retry_t* delete_retry_find(const char* path) {
-    for (delete_retry_t* p = s_delete_retries; p; p = p->next)
-        if (!strcmp(p->entry.path, path)) return p;
+    const uint64_t card_id = progress_card_id(path);
+    for (delete_retry_t* p = s_delete_retries; card_id && p; p = p->next)
+        if (p->card_id == card_id && !strcmp(p->entry.path, path)) return p;
     return NULL;
 }
 static bool pending_flush(pending_progress_t* p) {
@@ -1351,12 +1466,44 @@ static bool pending_flush(pending_progress_t* p) {
     // 对账快照只接纳这一次已确认的写入；并发变更或写失败走全量重查。
     // Extend the shelf snapshot only for a confirmed write, excluding other writers.
     record_store_lock();
+    progress_source_status_t source;
+    if (p->card_id == UINT64_MAX) {
+        // 无卡时只能打开内置书。插卡后可以保留副本，不能覆盖该卡已有的续读位置。
+        // An internal book opened without a card can archive on insertion, preserving the card's existing resume position.
+        source = !strncmp(p->path,"/flash/books/",13) && progress_card_id("/sdcard/")
+            ? PROGRESS_SOURCE_UNVERIFIED : PROGRESS_SOURCE_WAIT;
+    } else {
+        source = pending_source_status(p, NULL);
+    }
+    if (source == PROGRESS_SOURCE_CONFLICT || source == PROGRESS_SOURCE_UNVERIFIED) {
+        p->source_replaced = true;
+        p->known_replacement = source == PROGRESS_SOURCE_CONFLICT;
+        bool archived = book_progress_archive_conflict(p->path, &p->value, p->content_sample,
+                                                       p->modified) == ESP_OK;
+        if (archived && p->known_replacement && p->saved_known)
+            archived = book_progress_retire_conflict(p->path,&p->saved,p->content_sample,p->modified) == ESP_OK;
+        record_store_unlock();
+        if (archived) {
+            p->dirty = false;
+            if (p->known_replacement) s_shelf_progress_valid = false;
+            ui_nav_notice_show(UI_MSG("阅读进度已另存"), esp_timer_get_time() / 1000);
+        }
+        return archived;
+    }
+    if (source != PROGRESS_SOURCE_MATCH) {
+        record_store_unlock();
+        return false;
+    }
+    p->media_epoch = record_store_media_epoch();
+    book_progress_watch_rebind(p->watch);
     const unsigned before = progress_kv_revision();
     const bool already_saved = p->progress_saved;
     bool ok = already_saved || book_progress_save_with_sequence(p->path, &p->value, &p->value.last_open_s) == ESP_OK;
     if (ok) {
         p->progress_saved = true;
-        ok = strcmp(p->path, s_latest_path) || book_progress_set_last_path(p->path) == ESP_OK;
+        p->saved = p->value;
+        p->saved_known = true;
+        ok = !p->latest || book_progress_set_last_path(p->path) == ESP_OK;
     }
     const unsigned after = progress_kv_revision();
     if (ok && !already_saved) {
@@ -1378,22 +1525,21 @@ static bool pending_flush(pending_progress_t* p) {
 }
 static bool retry_progress(void) {
     s_save_failed = false;
-    bool had_dirty = false, documents_changed=false;
+    bool documents_changed=false;
     pending_progress_t* p = s_pending;
     while (p) {
         pending_progress_t* next = p->next;
         bool dirty = p->dirty;
-        had_dirty |= dirty;
-        if (s_text && !strcmp(p->path, s_path)) { p = next; continue; }
+        if (s_text && p == s_active_progress) { p = next; continue; }
         if (!pending_flush(p)) s_save_failed = true;
         else {
-            if(dirty)documents_changed|=update_cached_document_progress(p->path,p->value.file_size);
-            if(strcmp(p->path,s_path))pending_discard(p->path);
+            if(dirty && !p->source_replaced)documents_changed|=update_cached_document_progress(p->path,p->value.file_size);
+            if(p!=s_active_progress)pending_remove(p);
             else if(dirty)s_unsaved=0;
         }
         p = next;
     }
-    if (s_text && (s_unsaved || had_dirty)) save_progress();
+    if (s_text && s_active_progress && (s_unsaved >= 8 || s_active_progress->dirty)) save_progress();
     if(documents_changed)sort_documents();
     s_save_failed = false;
     for (pending_progress_t* item = s_pending; item; item = item->next) if (item->dirty) s_save_failed = true;
@@ -1481,7 +1627,7 @@ static void draw_search(uint8_t *fb){
 static void save_progress(void) {
     if (!s_text || !s_path[0] || !book_layout_page_count()) return;
     bool was_failed = s_save_failed;
-    pending_progress_t* pending = pending_find(s_path);
+    pending_progress_t* pending = s_active_progress;
     if (!pending) { s_save_failed = true; return; }
     book_progress_t p = {
         .file_size = s_file_size, .chapter = (uint16_t)s_chapter,
@@ -2501,13 +2647,39 @@ static bool reader_image_dims(void* ctx, int image, int* width, int* height) {
     if (height) *height = (int)h;
     return true;
 }
-static void flush_ticket_stats(void) {
-    uint32_t seconds = s_stats_pending_ms / 1000;
-    if (!seconds && !s_stats_pending_turns) return;
-    if (book_ticket_record(seconds, s_stats_pending_turns) == ESP_OK) {
-        s_stats_pending_ms -= seconds * 1000;
-        s_stats_pending_turns = 0;
+static pending_ticket_stats_t *ticket_stats_for_card(uint64_t card_id) {
+    if (!card_id) return NULL;
+    for (pending_ticket_stats_t *stats = s_pending_stats; stats; stats = stats->next)
+        if (stats->card_id == card_id) return stats;
+    pending_ticket_stats_t *stats = calloc(1, sizeof(*stats));
+    if (stats) {
+        stats->card_id = card_id;
+        stats->next = s_pending_stats;
+        s_pending_stats = stats;
     }
+    return stats;
+}
+static bool flush_ticket_stats(void) {
+    if (!s_pending_stats) return true;
+    bool saved = true;
+    record_store_lock();
+    const uint64_t card_id = progress_card_id("/sdcard/");
+    for (pending_ticket_stats_t **entry = &s_pending_stats; *entry;) {
+        pending_ticket_stats_t *stats = *entry;
+        uint32_t seconds = stats->milliseconds / 1000;
+        if (seconds || stats->turns) {
+            if (stats->card_id == card_id && book_ticket_record(seconds, stats->turns) == ESP_OK) {
+                stats->milliseconds -= seconds * 1000;
+                stats->turns = 0;
+            } else saved = false;
+        }
+        if (stats != s_active_stats && !stats->milliseconds && !stats->turns) {
+            *entry = stats->next;
+            free(stats);
+        } else entry = &stats->next;
+    }
+    record_store_unlock();
+    return saved;
 }
 static void track_ticket_stats(app_ctx_t* ctx) {
     if (s_view != READING || !s_text) { s_stats_last_ms = ctx->now_ms; return; }
@@ -2518,11 +2690,11 @@ static void track_ticket_stats(app_ctx_t* ctx) {
         ctx->now_ms - s_stats_last_ms <= 5000 &&
         ctx->now_ms - s_stats_activity_ms <= 300000 && !s_toolbar) {
         uint32_t elapsed = (uint32_t)(ctx->now_ms - s_stats_last_ms);
-        s_stats_pending_ms += elapsed;
+        if (s_active_stats) s_active_stats->milliseconds += elapsed;
         s_session_read_ms += elapsed;
     }
     s_stats_last_ms = ctx->now_ms;
-    if (s_stats_pending_ms >= 30000) flush_ticket_stats();
+    if (s_active_stats && s_active_stats->milliseconds >= 30000) flush_ticket_stats();
 }
 static void free_book(void) {
     s_dictionary.open = false;
@@ -2540,8 +2712,10 @@ static void free_book(void) {
     flush_ticket_stats();
     e0470_page_turn_release();
     s_water_turn_pending = false;
-    pending_progress_t* pending = pending_find(s_path);
-    if (pending && !pending->dirty) pending_discard(s_path);
+    pending_progress_t* pending = s_active_progress;
+    if (pending && !pending->dirty) pending_remove(pending);
+    s_active_progress = NULL;
+    s_active_stats = NULL;
     invalidate_prep();
     book_layout_set_image_dims(NULL, NULL);
     s_reader_dims_ctx = (reader_dims_ctx_t){0};
@@ -3067,7 +3241,8 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
         }
         size_t skip_blocks = 0;
         while (skip_blocks < loaded.count && skip_blocks < 2 &&
-               loaded.blocks[skip_blocks].heading && loaded.blocks[skip_blocks].image < 0) {
+               loaded.blocks[skip_blocks].heading && loaded.blocks[skip_blocks].image < 0 &&
+               (!skip_blocks || !loaded.blocks[skip_blocks].page_break_before)) {
             char body_heading[128] = {0};
             size_t len = loaded.blocks[skip_blocks].len;
             if (len >= sizeof(body_heading)) break;
@@ -3080,7 +3255,7 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
             ++skip_blocks;
         }
         // 只重新排版书中已有的起始标题。/ Restyle only a heading already present at the start.
-        if (skip_blocks && skip_blocks < loaded.count &&
+        if (skip_blocks && skip_blocks < loaded.count && !loaded.blocks[skip_blocks].page_break_before &&
             loaded.blocks[skip_blocks].image < 0 && new_body.height > 214) {
             lead_skip = loaded.blocks[skip_blocks].offset;
             lead_height = 214;
@@ -3261,8 +3436,13 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!pending_reserve(path) && !(trim_reader_covers(READER_COVERS_RETRY) && pending_reserve(path))) {
-        copy_text(s_message, sizeof(s_message), UI_MSG("内存不足，无法保留待保存进度"));
+    pending_progress_t *pending;
+    esp_err_t reservation = pending_reserve(path, &st, &pending);
+    if (reservation == ESP_ERR_NO_MEM && trim_reader_covers(READER_COVERS_RETRY))
+        reservation = pending_reserve(path, &st, &pending);
+    if (reservation != ESP_OK) {
+        copy_text(s_message, sizeof(s_message), reservation == ESP_ERR_NO_MEM ?
+                  UI_MSG("内存不足，无法保留待保存进度") : UI_MSG("暂时无法核实原文件，请重试"));
         return false;
     }
     save_progress();
@@ -3279,10 +3459,18 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
             app_font_activate_system();
             return false;
         }
-        if (changed) pending_discard(path);
+        if (changed) {
+            pending_progress_t *previous = pending_find(path);
+            if (previous && previous->dirty) previous->source_replaced = previous->known_replacement = true;
+            else pending_remove(previous);
+        }
     }
-    if (!pending_reserve(path) && !(trim_reader_covers(READER_COVERS_RETRY) && pending_reserve(path))) {
-        copy_text(s_message, sizeof(s_message), UI_MSG("内存不足，无法打开图书"));
+    reservation = pending_reserve(path, &st, &pending);
+    if (reservation == ESP_ERR_NO_MEM && trim_reader_covers(READER_COVERS_RETRY))
+        reservation = pending_reserve(path, &st, &pending);
+    if (reservation != ESP_OK) {
+        copy_text(s_message, sizeof(s_message), reservation == ESP_ERR_NO_MEM ?
+                  UI_MSG("内存不足，无法打开图书") : UI_MSG("暂时无法核实原文件，请重试"));
         app_font_activate_system();
         return false;
     }
@@ -3290,8 +3478,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
     if (err == ESP_ERR_NO_MEM && trim_reader_covers(READER_COVERS_RETRY)) err = book_open(path);
     s_document_mode=is_document;
     if (err != ESP_OK) {
-        pending_progress_t* pending = pending_find(path);
-        if (pending && !pending->dirty) pending_discard(path);
+        if (!pending->dirty) pending_remove(pending);
         copy_text(s_message, sizeof(s_message),
                   err == ESP_ERR_NOT_SUPPORTED ? UI_MSG("文件格式或压缩方式暂不支持") :
                   err == ESP_ERR_NO_MEM ? UI_MSG("内存不足，请重启后重试") :
@@ -3325,13 +3512,20 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
     unlock_draw();
     s_reader_screen = is_document ? APP_BOOK_PORTRAIT : app_settings_book_screen();
     copy_text(s_path, sizeof(s_path), path);
+    s_active_progress = pending;
+    s_active_stats = ticket_stats_for_card(progress_card_id("/sdcard/"));
     const char* filename = strrchr(path, '/');
     filename = filename ? filename + 1 : path;
     if (!book_title_display(path, s_book_title, sizeof(s_book_title)))
         clean_filename(s_book_title, sizeof(s_book_title), filename);
     s_file_size = (uint32_t)st.st_size;
     book_progress_t p = {0};
-    bool resume = pending_restore(path, s_file_size, &p) || book_progress_load(path, s_file_size, &p);
+    bool resume = pending_restore(path, s_file_size, &p);
+    if (!resume && pending_resume_saved(pending,s_file_size,&p)) {
+        pending->saved = p;
+        pending->saved_known = true;
+        resume = true;
+    }
     s_document_completed=is_document&&resume&&p.pct==100;
     s_md_notice[0]=0; s_md_committed=false;
     content_markdown_sizes(s_md_sizes);
@@ -3358,7 +3552,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
     s_reader_notice[0] = 0;
     s_bookmark_feedback = NULL;
     s_turns = s_unsaved = 0;
-    pending_mark_latest(s_path);
+    pending_mark_latest();
     save_progress();
     // 打开即重新上书架：移出书架只隐藏条目，重新读这本书就是它该在架上的信号。
     // Opening puts the book back on the shelf: removal only hides the entry, and reading it
@@ -3424,18 +3618,22 @@ static bool shelf_reserve(void) {
 static delete_retry_t* delete_retry_reserve(const shelf_entry_t* entry) {
     delete_retry_t* existing = delete_retry_find(entry->path);
     if (existing) return existing;
+    const uint64_t card_id = progress_card_id(entry->path);
+    if (!card_id) return NULL;
     delete_retry_t* p = heap_caps_malloc(sizeof(*p), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!p) p = malloc(sizeof(*p));
     if (!p) return NULL;
     p->entry = *entry;
+    p->card_id = card_id;
     p->next = s_delete_retries;
     s_delete_retries = p;
     return p;
 }
 static void delete_retry_discard(const char* path) {
+    const uint64_t card_id = progress_card_id(path);
     delete_retry_t** p = &s_delete_retries;
-    while (*p) {
-        if (!strcmp((*p)->entry.path, path)) {
+    while (card_id && *p) {
+        if ((*p)->card_id == card_id && !strcmp((*p)->entry.path, path)) {
             delete_retry_t* old = *p;
             *p = old->next;
             free(old);
@@ -3654,7 +3852,9 @@ static void scan_shelf(app_ctx_t* ctx) {
     }
     // 同路径重新出现也先完成旧清理，避免新阅读进度被后续重试擦掉。
     // Finish old cleanup even if the path reappears, before new reading can create progress.
+    const uint64_t mounted_card = s_delete_retries ? progress_card_id("/sdcard/") : 0;
     for (delete_retry_t* p = s_delete_retries; p; p = p->next) {
+        if (p->card_id != (mounted_card ? mounted_card : UINT64_MAX)) continue;
         int i = 0;
         while (i < s_count && strcmp(s_shelf[i].path, p->entry.path)) ++i;
         if (i == s_count) {
@@ -3669,20 +3869,9 @@ static void scan_shelf(app_ctx_t* ctx) {
     // Backfill books read outside the roots, minus the ones removed from the shelf.
     shelf_backfill_read_books(&truncated);
     sort_shelf(ctx);
-    s_latest_path[0] = 0;
-    char last_path[BOOK_STORE_PATH_MAX];
-    if (book_progress_last_path(last_path, sizeof(last_path))) {
-        for (int i = 0; i < s_count; ++i) {
-            if (!strcmp(s_shelf[i].path, last_path) && !s_shelf[i].removed) {
-                copy_text(s_latest_path, sizeof(s_latest_path), last_path);
-                break;
-            }
-        }
-    }
     if (truncated) ui_snprintf(s_shelf_warning, sizeof(s_shelf_warning), UI_MSG("内存不足，仅列 %d 本；释放后重扫"), s_count);
     else if (unreadable) copy_text(s_shelf_warning, sizeof(s_shelf_warning), UI_MSG("部分目录或文件不可读，请检查后重扫"));
     else if (skipped) copy_text(s_shelf_warning, sizeof(s_shelf_warning), UI_MSG("部分文件过大或名称过长，未列入"));
-    else if (s_pending_invalidated) copy_text(s_shelf_warning, sizeof(s_shelf_warning), UI_MSG("图书已更新，旧待保存进度已作废"));
     if (!s_count && unreadable) copy_text(s_message, sizeof(s_message), UI_MSG("存储不可用，请检查 TF 卡"));
     else if (!s_count && !truncated) copy_text(s_message, sizeof(s_message), UI_MSG("暂无图书，请传入 TXT 或 EPUB"));
     read_pico_sd_info_t cache_sd = {0};
@@ -3824,7 +4013,6 @@ static bool shelf_try_index(void) {
             s_cache_sd_mounted = sd.mounted;
             s_message[0] = s_shelf_warning[0] = 0;
             if (!s_visible_count) copy_text(s_message, sizeof(s_message), UI_MSG("暂无图书，请传入 TXT 或 EPUB"));
-            s_latest_path[0] = 0;
             perf.b = s_visible_count;
         }
     } else ok = false;
@@ -4051,7 +4239,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     if (!s_text) { s_view = SHELF; return APP_REDRAW_PAGE; }
     s_jump_offset = SIZE_MAX;
     s_last_turn_ms = s_stats_activity_ms = ctx->now_ms;
-    ++s_stats_pending_turns;
+    if (s_active_stats) ++s_active_stats->turns;
     ++s_session_turns;
     uint8_t full_pages = app_settings_reader_full_pages();
     if (full_pages) ++s_turns;
@@ -4059,7 +4247,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     s_reader_cleanup = full_pages > 0 && s_turns >= full_pages;
     if (s_reader_cleanup) s_turns = 0;
     if (s_unsaved < 8) ++s_unsaved;
-    if (s_unsaved >= 8 && !s_save_failed) save_progress();
+    if (s_unsaved >= 8 && (!s_active_progress || !s_active_progress->dirty)) save_progress();
     ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page));
     // 预渲染未命中时也使用 GL16；到达设定页数后在本次翻页整屏全刷。
     // A cache miss still uses GL16; the selected turn count triggers a full-screen refresh on this turn.
@@ -4079,6 +4267,18 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     return redraw;
 }
 
+
+#ifdef IFINK_BLE_PAGER
+bool app_book_bluetooth_page_ready(void) {
+    return app_book_reader_body_visible() && !s_dictionary.open && !s_note_card &&
+           !s_progress_drag && s_reader_slider < 0 && !s_reader_multi.active;
+}
+
+app_redraw_t app_book_bluetooth_turn(app_ctx_t *ctx, int direction) {
+    if ((direction != -1 && direction != 1) || !app_book_bluetooth_page_ready()) return APP_REDRAW_NONE;
+    return turn_page(ctx,direction);
+}
+#endif
 
 static app_redraw_t apply_reader_layout(app_ctx_t* ctx, int next_px, int next_margin,
                                         uint8_t next_line, uint8_t next_para) {
@@ -5118,7 +5318,8 @@ static app_redraw_t reader_toc_target(app_ctx_t *ctx, int target, uint16_t x) {
     if (book_kind() == BOOK_KIND_EPUB && target >= BOOK_TOC_TOGGLE_BASE) {
         size_t parent = (size_t)(target - BOOK_TOC_TOGGLE_BASE);
         if (!book_subtoc_toggle(parent)) return APP_REDRAW_NONE;
-        ctx->leaf = (int)((parent + 1) / (reader_landscape() ? WIDE_TOC_ROWS : BOOK_TOC_ROWS));
+        size_t row = book_toc_epub_position(parent, SIZE_MAX);
+        ctx->leaf = (int)(row / (reader_landscape() ? WIDE_TOC_ROWS : BOOK_TOC_ROWS));
         return APP_REDRAW_PAGE;
     }
     if(target>=0&&book_kind()==BOOK_KIND_MARKDOWN&&x<106+book_markdown_navigation_depth((size_t)target)*24){
@@ -5273,8 +5474,7 @@ static void on_enter(app_ctx_t* ctx) {
     s_recent_sort = s_book_options.mode==CONTENT_RECENT;
     s_margin = reader_layout().margin;
     s_line_spacing = reader_layout().line;
-    // 传书页已停止并 join HTTP，安全注销且只丢弃对应路径的旧进度。
-    // Transfer has stopped and joined HTTP; safely unregister only invalidated paths.
+    // Quarantine invalidated dirty records until their conflict copies are durable.
     pending_drop_invalidated();
     s_reader_panel = READER_PANEL_NONE;
     s_reader_slider = -1;
@@ -5919,20 +6119,17 @@ static void before_lock(app_ctx_t* ctx) {
     shelf_index_checkpoint(ctx, false);
     if (s_count <= 64) shelf_index_publish();
     if(s_text&&s_path[0])sleep_resume_set_target(1,s_path);
-    // 锁屏票根始终以当前正在阅读的书为准；不要依赖书架最近项是否已经同步。
-    if (s_text && s_path[0]) {
-        record_store_lock();
-        unsigned before = progress_kv_revision();
-        if (book_progress_set_last_path(s_path) != ESP_OK) s_save_failed = true;
-        else if (s_shelf_progress_revision == before) s_shelf_progress_revision = progress_kv_revision();
-        record_store_unlock();
-    }
     flush_ticket_stats();
     s_stats_last_ms = 0;
 }
 static esp_err_t prepare_sleep(app_ctx_t *ctx){
     before_lock(ctx);
-    return s_save_failed||s_stats_pending_ms>=1000||s_stats_pending_turns?ESP_FAIL:ESP_OK;
+    return app_book_flush_pending();
+}
+
+esp_err_t app_book_flush_pending(void) {
+    if (s_save_failed) retry_progress();
+    return flush_ticket_stats() && !s_save_failed ? ESP_OK : ESP_FAIL;
 }
 
 static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }

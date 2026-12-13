@@ -17,12 +17,21 @@ def extract(name):
 with tempfile.TemporaryDirectory() as tmp:
     p=Path(tmp);(p/'driver').mkdir()
     (p/'driver/i2c_master.h').write_text('#pragma once\ntypedef void *i2c_master_bus_handle_t;\n')
-    (p/'esp_err.h').write_text('#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n')
+    (p/'esp_err.h').write_text('#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_FAIL -1\n'
+                              '#define ESP_ERR_INVALID_STATE 1\n#define ESP_ERR_NOT_FOUND 2\n#define ESP_ERR_INVALID_RESPONSE 3\n')
     code='''#include "read_pico_pmu.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 static pmu_snapshot_t s_snap;
+static bool s_ready;
+static unsigned s_last_plen;
+static uint8_t s_last_payload[4];
+static int vcom_reply;
+esp_err_t read_pico_pmu_cmd(uint16_t cmd,const uint8_t *payload,uint8_t len){
+ assert(cmd==PMU_CMD_VCOM_GET&&!payload&&!len);
+ return vcom_reply;
+}
 static bool s_key_release_pending,held,fail_poll,fail_ack;
 static int64_t s_key_idle_since_us,now=1000;
 static uint8_t queue[32];static unsigned count,acked;
@@ -41,9 +50,25 @@ esp_err_t read_pico_pmu_event_ack(uint16_t id){
 }
 static void event(uint8_t e){queue[count++]=e;}
 '''
-    code+='\n'.join(extract(f) for f in ['read_pico_pmu_drain_events','read_pico_pmu_suppress_key_until_release','key_release_guard','read_pico_pmu_take_key_action','read_pico_pmu_take_key_short','read_pico_pmu_take_key_wakeup'])
+    code+='\n'.join(extract(f) for f in ['rd16','read_pico_pmu_vcom_get','read_pico_pmu_drain_events','read_pico_pmu_suppress_key_until_release','key_release_guard','read_pico_pmu_take_key_action','read_pico_pmu_take_key_short','read_pico_pmu_take_key_wakeup'])
     code+='''
 int main(void){
+ int vcom=1000;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_ERR_INVALID_STATE && !vcom);
+ s_ready=true;vcom_reply=ESP_ERR_NOT_FOUND;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_ERR_INVALID_RESPONSE && !vcom);
+ vcom_reply=ESP_OK;s_last_plen=3;s_snap.last_op_status=PMU_STATUS_OK;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_ERR_INVALID_RESPONSE && !vcom);
+ s_last_plen=4;s_snap.last_op_status=PMU_STATUS_ACCEPTED;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_ERR_INVALID_RESPONSE && !vcom);
+ s_snap.last_op_status=PMU_STATUS_OK;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_ERR_NOT_FOUND && !vcom);
+ s_last_payload[2]=2;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_ERR_INVALID_RESPONSE && !vcom);
+ s_last_payload[2]=1;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_ERR_INVALID_RESPONSE && !vcom);
+ s_last_payload[0]=0xe8;s_last_payload[1]=0x03;
+ assert(read_pico_pmu_vcom_get(&vcom)==ESP_OK && vcom==1000);
  // Release can arrive well after the previous fixed boot-ignore timeout.
  held=true;event(PMU_EVT_KEY_DOWN);assert(read_pico_pmu_take_key_wakeup());
  assert(s_key_release_pending);now+=5000000;assert(!read_pico_pmu_take_key_action());

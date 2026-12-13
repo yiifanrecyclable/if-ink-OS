@@ -37,6 +37,8 @@ enum EpdDrawError update_display_mode_diff(EpdiyHighlevelState*, int);
 enum EpdDrawError update_display_fast_page(EpdiyHighlevelState*);
 enum EpdDrawError update_display_white(EpdiyHighlevelState*);
 bool display_resume_clean_pending(void);
+void display_resume_clean_next(void);
+void display_poweroff(void);
 void display_navigation_clean_next(void);
 bool display_take_white_exit(void);
 void rails_idle_check(int64_t);
@@ -69,7 +71,7 @@ int epd_rotated_display_width(void);
 void epd_fill_triangle(int,int,int,int,int,int,uint8_t,uint8_t*);
 
 // 中文：电量历史接入仅借用缓存快照。/ Cached battery snapshot for history integration.
-typedef struct { bool present, quick_ok, time_synced; uint32_t unix_sec; uint16_t qb_mv, battery_mv; } pmu_snapshot_t;
+typedef struct { bool present, status_ok, quick_ok, time_synced; uint32_t unix_sec; uint16_t qb_mv, battery_mv; } pmu_snapshot_t;
 const pmu_snapshot_t *read_pico_pmu_get(void);
 static inline int pmu_battery_percent(const pmu_snapshot_t *p) { (void)p; return -1; }
 static inline bool pmu_battery_charging(const pmu_snapshot_t *p) { (void)p; return false; }

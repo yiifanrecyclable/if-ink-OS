@@ -41,7 +41,8 @@ typedef int esp_err_t;
 typedef struct { int max_freq_khz; } sdmmc_host_t;
 typedef struct { int width,clk,cmd,d0,d1,d2,d3,cd,wp,flags; } sdmmc_slot_config_t;
 typedef struct { bool format_if_mount_failed; int max_files,allocation_unit_size; } esp_vfs_fat_sdmmc_mount_config_t;
-typedef struct { struct { char name[8]; } cid; struct { int capacity,sector_size; } csd; } sdmmc_card_t;
+typedef struct { struct { char name[8]; uint8_t mfg_id,revision; uint16_t oem_id; uint32_t serial; } cid;
+                 struct { int capacity,sector_size; } csd; } sdmmc_card_t;
 typedef pthread_mutex_t portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
 #define portENTER_CRITICAL(p) assert(pthread_mutex_lock(p)==0)
@@ -56,7 +57,7 @@ static int mounts, unmounts, formats;
 static bool status_fail;
 static esp_err_t sdmmc_get_status(sdmmc_card_t *card){(void)card;return status_fail?ESP_FAIL:ESP_OK;}
 static bool made_books, made_fonts, made_pictures;
-static sdmmc_card_t mock_card={.cid={"MOCK"},.csd={2048,512}};
+static sdmmc_card_t mock_card={.cid={.name="MOCK",.mfg_id=1,.oem_id=2,.serial=3,.revision=4},.csd={2048,512}};
 static void (*pending)(void*);
 static bool read_pico_sd_present(void) { return present; }
 static esp_err_t read_pico_sd_detect(bool *value) { *value=present;return ESP_OK; }
@@ -102,14 +103,15 @@ int main(void) {
     assert(read_pico_sd_remount()==ESP_ERR_NOT_FINISHED);
     assert(read_pico_sd_sync()==ESP_ERR_NOT_FINISHED);
     finish_probe();
-    assert(read_pico_sd_get_info(&info)==ESP_OK && info.mounted && info.capacity_bytes);
+    assert(read_pico_sd_get_info(&info)==ESP_OK && info.mounted && info.capacity_bytes && info.card_id);
+    uint64_t original_card=info.card_id;
     assert(made_books && made_fonts && made_pictures);
     assert(read_pico_sd_flush()==ESP_OK&&unmounts==0);
     status_fail=true;assert(read_pico_sd_flush()==ESP_FAIL&&unmounts==0);status_fail=false;
     assert(read_pico_sd_get_info(&info)==ESP_OK&&info.mounted);
     present=false;
     assert(read_pico_sd_get_info(&info)==ESP_ERR_NOT_FOUND);
-    assert(!info.mounted && !info.needs_format && !info.capacity_bytes && !info.free_bytes && !info.name[0]);
+    assert(!info.mounted && !info.needs_format && !info.capacity_bytes && !info.free_bytes && !info.name[0] && !info.card_id);
     assert(unmounts==0 && card==&mock_card);
     present=true;
     assert(read_pico_sd_get_info(&info)==ESP_ERR_INVALID_STATE && info.present && !info.mounted);
@@ -118,6 +120,7 @@ int main(void) {
     assert(read_pico_sd_remount()==ESP_ERR_NOT_FINISHED && unmounts==1);
     finish_probe();
     assert(read_pico_sd_get_info(&info)==ESP_OK && info.mounted && mounts==2);
+    assert(info.card_id==original_card);
     assert(read_pico_sd_remount()==ESP_ERR_NOT_FINISHED);
     present=false;
     assert(read_pico_sd_get_info(&info)==ESP_ERR_NOT_FOUND);
@@ -131,9 +134,10 @@ int main(void) {
     present=true;
     assert(read_pico_sd_get_info(&info)==ESP_ERR_INVALID_STATE);
     drop_during_mount=false;
+    ++mock_card.cid.serial;
     assert(read_pico_sd_remount()==ESP_ERR_NOT_FINISHED);
     finish_probe();
-    assert(read_pico_sd_get_info(&info)==ESP_OK);
+    assert(read_pico_sd_get_info(&info)==ESP_OK && info.card_id && info.card_id!=original_card);
     assert(read_pico_sd_sync()==ESP_OK);
     assert(read_pico_sd_get_info(&info)==ESP_ERR_INVALID_STATE && !info.mounted && !info.capacity_bytes);
     assert(read_pico_sd_remount()==ESP_ERR_NOT_FINISHED);

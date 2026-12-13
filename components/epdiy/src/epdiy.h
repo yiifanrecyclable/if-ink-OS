@@ -163,6 +163,7 @@ enum EpdDrawError {
     ///
     /// Reduce the display clock speed.
     EPD_DRAW_EMPTY_LINE_QUEUE = 0x400,
+    EPD_DRAW_POWER_FAILED = 0x800,
 };
 
 /// The default draw mode (non-flashy refresh, whith previously white screen).
@@ -251,19 +252,20 @@ void epd_deinit();
 
 /** Enable display power supply. */
 void epd_poweron();
+bool epd_output_ready(void);
 
 /** Disable display power supply. */
 void epd_poweroff();
 
 /** Clear the whole screen by flashing it. */
-void epd_clear();
+bool epd_clear(void);
 
 /**
  * Clear an area by flashing it.
  *
  * @param area: The area to clear.
  */
-void epd_clear_area(EpdRect area);
+bool epd_clear_area(EpdRect area);
 
 /**
  * Clear an area by flashing it.
@@ -272,7 +274,7 @@ void epd_clear_area(EpdRect area);
  * @param cycles: The number of black-to-white clear cycles.
  * @param cycle_time: Length of a cycle. Default: 50 (us).
  */
-void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time);
+bool epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time);
 
 /**
  * @returns Rectancle representing the whole screen area.
@@ -489,7 +491,7 @@ const EpdGlyph* epd_get_glyph(const EpdFont* font, uint32_t code_point);
  * @param time: The time in us to apply voltage to each pixel.
  * @param color: 1: lighten, 0: darken.
  */
-void epd_push_pixels(EpdRect area, short time, int color);
+bool epd_push_pixels(EpdRect area, short time, int color);
 
 /**
  * Base function for drawing an image on the screen.
@@ -536,6 +538,10 @@ void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, con
                             const int8_t* phase, int nbands);
 /// 覆盖下一次条带扫描内的物理矩形；横边需按 16 像素对齐。/ Override the next band scan inside physical rectangles aligned to 16 pixels horizontally.
 void epd_set_col_phase_rects(const EpdRect* rects, int count, int phase);
+#ifdef IFINK_NAV_HEATMAP_WHITE
+/// Add white drive actions (packed 2 bpp) to one staged scan. Horizontal bounds are multiples of four.
+void epd_set_white_phase_overlay(EpdRect area, const uint8_t *mask);
+#endif
 /// 丢弃未用的错相配置。/ Discard a staged phase configuration that was not consumed.
 void epd_clear_phase_luts(void);
 

@@ -101,17 +101,20 @@ extern const uint8_t loading_4bpp_bin_end[] asm("_binary_loading_4bpp_bin_end");
 // 已标定则开机读一次喂给 epdiy。未标定先用板级默认出开机图，随后拦住进标定页。
 // Load VCOM once when set. Otherwise keep the board default for the splash,
 // then gate into the setup page.
-static bool resolve_vcom_at_boot(void) {
+static esp_err_t resolve_vcom_at_boot(void) {
     int mv = 0;
+    esp_err_t err = ESP_ERR_INVALID_STATE;
     for (int i = 0; i < 3; i++) {
-        if (read_pico_pmu_vcom_get(&mv) == ESP_OK) {
+        err = read_pico_pmu_vcom_get(&mv);
+        if (err == ESP_OK) {
             epd_set_vcom((uint16_t)mv);
             ESP_LOGI(TAG, "panel VCOM loaded from PMU");
-            return true;
+            return ESP_OK;
         }
+        if (err == ESP_ERR_NOT_FOUND) break;
     }
-    ESP_LOGW(TAG, "panel VCOM unset, keeping board default until setup");
-    return false;
+    ESP_LOGW(TAG, "panel VCOM unavailable (%s); keeping board default", esp_err_to_name(err));
+    return err;
 }
 
 // 开机全屏位图须匹配面板 4bpp 帧大小。/ The startup image must match the panel's 4bpp frame size.
@@ -148,11 +151,11 @@ void app_main(void) {
 #ifdef IFINK_WAKE_TONE_TEST
     if (key_wake) mark_key_wake();
 #endif
-    bool vcom_ok;
+    esp_err_t vcom_status;
     {
         WAKE_SCOPE(pmu, SP_WAKE_PMU, hw.pmu_ready, 0);
         if (hw.pmu_ready) restore_time_from_pmu();
-        vcom_ok = resolve_vcom_at_boot();
+        vcom_status = resolve_vcom_at_boot();
     }
     pmu_selftest_bind(hw.sensor);
 
@@ -163,7 +166,7 @@ void app_main(void) {
 
     sleep_resume_target_t resume={0};
     bool restored=false;
-    const bool resume_pending = vcom_ok && sleep_resume_pending();
+    const bool resume_pending = vcom_status == ESP_OK && sleep_resume_pending();
     if(resume_pending){
         read_pico_sd_info_t card={0};
         {
@@ -185,8 +188,15 @@ void app_main(void) {
         display_resume_clean_next();
     } else {
         WAKE_SCOPE(splash, SP_WAKE_SPLASH, 0, 0);
-        epd_poweron();read_pico_i2c_census_take();epd_clear();epd_hl_set_all_white(&hl);
-        ui_draw_full_image(framebuffer,loading_4bpp_bin_start);update_display_from_white(&hl);
+        epd_poweron();
+        read_pico_i2c_census_take();
+        if (epd_clear()) {
+            epd_hl_set_all_white(&hl);
+            ui_draw_full_image(framebuffer, loading_4bpp_bin_start);
+            guard_draw_result(&hl, update_display_from_white(&hl));
+        } else {
+            display_resume_clean_next();
+        }
     }
     const app_desc_t *first=app_home_page();
     bool reader_resume=restored&&resume.path[0];
@@ -203,16 +213,14 @@ void app_main(void) {
 
     if (!hw.touch_ready) {
         ESP_LOGE(TAG, "No touch controller, UI cannot run");
+        display_poweroff();
+        if (pico_ota_needs_boot_check()) (void)pico_ota_reject_running();
         return;
     }
 
-    if (hw.pmu_ready && !vcom_ok) {
+    if (vcom_status == ESP_ERR_NOT_FOUND) {
         vcom_setup_run(&hl, framebuffer, hw.touch);
     }
-
-    // 硬件、显示、触摸与必要的出厂设置均成功后确认新槽。
-    // Confirm a new slot only after hardware, display, touch, and required setup succeed.
-    pico_ota_confirm_running();
 
     app_loop_run(&(app_loop_config_t){
         .hl = &hl,

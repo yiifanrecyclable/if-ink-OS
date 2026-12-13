@@ -32,6 +32,7 @@ typedef struct {
     bool heading; ///< h1–h3 标题块 / h1-h3 heading block
     bool literal; ///< 保留 Markdown 代码/列表缩进 / Preserve Markdown code/list indentation
     uint8_t heading_level; ///< Markdown H1–H6，其他为零 / Markdown H1–H6, otherwise zero
+    bool page_break_before; ///< EPUB 目录起点 / EPUB TOC boundary
     int image; ///< 图片序号，文字为 -1 / Image index, -1 for text
     uint8_t align; ///< 段落对齐方式 / Paragraph alignment from HTML_ALIGN_*
     uint8_t indent_percent; ///< 首行缩进，相对字号百分比 / First-line indent as a percentage of font size
@@ -100,6 +101,14 @@ esp_err_t html_to_blocks_with_css_anchor(const char* html, size_t len,
                                           const char* anchor, size_t* anchor_offset,
                                           html_text_t* out);
 typedef bool (*html_note_image_probe_fn)(void *ctx, const char *path, unsigned max_side);
+typedef struct {
+    const char *anchor;
+    size_t source_offset, text_offset;
+} html_toc_target_t;
+esp_err_t html_to_blocks_with_toc(const char *html, size_t len, const char *css, size_t css_len,
+                                 const char *anchor, size_t source_offset, size_t *anchor_offset,
+                                 html_note_image_probe_fn probe, void *probe_ctx,
+                                 html_toc_target_t *targets, size_t target_count, html_text_t *out);
 /// 目录标题没有 id 时，以原 XHTML 标签位置定位，仍在同一次排版解析中换算正文偏移。
 /// Resolve a source tag position to normalized text during the same parse.
 esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,

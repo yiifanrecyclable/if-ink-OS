@@ -32,11 +32,11 @@
 #define RECORD_CAP (HEADER_SIZE + PATH_CAP)
 static const char* TAG = "book_progress";
 
-// 列表拓扑仅在 HTTP 停止并 join 后修改；HTTP 只原子标记已有节点。
-// Mutate list topology only after HTTP stops and joins; HTTP only atomically marks existing nodes.
+// Serialize watch membership with media changes and transfer-side invalidation.
 struct book_progress_watch {
     char path[PATH_CAP];
     atomic_bool invalidated;
+    atomic_uint media_epoch;
     struct book_progress_watch* next;
 };
 static book_progress_watch_t* s_watches;
@@ -51,8 +51,11 @@ book_progress_watch_t* book_progress_watch_create(const char* path) {
     if (!watch) return NULL;
     strcpy(watch->path, path);
     atomic_init(&watch->invalidated, false);
+    record_store_lock();
+    atomic_init(&watch->media_epoch, record_store_media_epoch());
     watch->next = s_watches;
     s_watches = watch;
+    record_store_unlock();
     return watch;
 }
 
@@ -60,10 +63,16 @@ bool book_progress_watch_invalidated(const book_progress_watch_t* watch) {
     return watch && atomic_load(&watch->invalidated);
 }
 
+void book_progress_watch_rebind(book_progress_watch_t *watch) {
+    if (watch) atomic_store(&watch->media_epoch, record_store_media_epoch());
+}
+
 void book_progress_watch_destroy(book_progress_watch_t* watch) {
+    record_store_lock();
     book_progress_watch_t** p = &s_watches;
     while (*p && *p != watch) p = &(*p)->next;
     if (*p) { *p = watch->next; free(watch); }
+    record_store_unlock();
 }
 
 static void make_key(const char* path, char key[11]) {
@@ -82,6 +91,27 @@ static void put32(uint8_t* p, uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8 * i));
 }
 
+esp_err_t book_progress_archive_conflict(const char *path, const book_progress_t *progress,
+                                         uint64_t sample, int64_t modified) {
+    if (!path_valid(path) || !progress || !book_text_size_valid(progress->px) || progress->pct > 100)
+        return ESP_ERR_INVALID_ARG;
+    // IFPC v1, all integers little-endian. The record-store wrapper adds a CRC.
+    uint8_t data[40 + PATH_CAP] = {'I','F','P','C',1,progress->pct,progress->px,0};
+    put32(data + 8, progress->file_size);
+    put32(data + 12, progress->chapter);
+    put32(data + 16, progress->byte_off);
+    put32(data + 20, progress->last_open_s);
+    put32(data + 24, (uint32_t)sample);
+    put32(data + 28, (uint32_t)(sample >> 32));
+    put32(data + 32, (uint32_t)modified);
+    put32(data + 36, (uint32_t)((uint64_t)modified >> 32));
+    const size_t path_bytes = strlen(path) + 1;
+    memcpy(data + 40, path, path_bytes);
+    char key[11];
+    make_key(path, key);
+    return records_archive_progress_conflict(key, data, 40 + path_bytes);
+}
+
 static bool record_valid(const uint8_t* data, size_t len) {
     if (len < HEADER_SIZE + 2 || len > RECORD_CAP || memcmp(data, "RPB", 3) != 0 ||
         (data[3] != 1 && data[3] != 2)) return false;
@@ -94,6 +124,14 @@ static bool record_valid(const uint8_t* data, size_t len) {
 static esp_err_t warn_error(esp_err_t err) {
     if (err != ESP_OK) ESP_LOGW(TAG, "progress persistence: %s", esp_err_to_name(err));
     return err;
+}
+
+static book_progress_t decode_progress(const uint8_t *data) {
+    return (book_progress_t){
+        .file_size = get32(data + 4), .chapter = (uint16_t)(data[8] | (data[9] << 8)),
+        .byte_off = get32(data + 10), .px = data[14], .pct = data[15],
+        .last_open_s = data[3] == 2 ? get32(data + 16) : 0,
+    };
 }
 
 bool book_progress_load(const char* path, uint32_t size, book_progress_t* out) {
@@ -109,11 +147,7 @@ bool book_progress_load(const char* path, uint32_t size, book_progress_t* out) {
     if (err != ESP_OK || !record_valid(data, len) ||
         strcmp((const char*)data + HEADER_SIZE, path) != 0 || get32(data + 4) != size ||
         !book_text_size_valid(data[14]) || data[15] > 100) return false;
-    *out = (book_progress_t){
-        .file_size = get32(data + 4), .chapter = (uint16_t)(data[8] | (data[9] << 8)),
-        .byte_off = get32(data + 10), .px = data[14], .pct = data[15],
-        .last_open_s = data[3] == 2 ? get32(data + 16) : 0,
-    };
+    *out = decode_progress(data);
     return true;
 }
 
@@ -122,11 +156,7 @@ static bool list_record(const char *key, nvs_type_t type, const void *raw, size_
     (void)key;
     const uint8_t *data=raw;
     if(type!=NVS_TYPE_BLOB || !record_valid(data,len) || !book_text_size_valid(data[14]) || data[15]>100) return true;
-    book_progress_t value={
-        .file_size=get32(data+4), .chapter=(uint16_t)(data[8]|(data[9]<<8)),
-        .byte_off=get32(data+10), .px=data[14], .pct=data[15],
-        .last_open_s=data[3]==2?get32(data+16):0,
-    };
+    book_progress_t value=decode_progress(data);
     list_ctx_t *state=ctx;
     return state->visit((const char*)data+HEADER_SIZE,&value,state->ctx);
 }
@@ -247,10 +277,43 @@ esp_err_t book_progress_clear(const char* path) {
     return warn_error(err);
 }
 
+esp_err_t book_progress_retire_conflict(const char *path, const book_progress_t *known,
+                                       uint64_t sample, int64_t modified) {
+    if (!path_valid(path) || !known) return ESP_ERR_INVALID_ARG;
+    record_store_lock();
+    progress_kv_handle_t h;
+    esp_err_t err = progress_kv_open(NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        char key[11];
+        make_key(path,key);
+        uint8_t data[RECORD_CAP];
+        size_t len = sizeof(data);
+        err = progress_kv_get_blob(h,key,data,&len);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        else if (err == ESP_OK && (!record_valid(data,len) || strcmp((const char*)data+HEADER_SIZE,path)))
+            err = ESP_ERR_INVALID_RESPONSE;
+        else if (err == ESP_OK) {
+            book_progress_t current = decode_progress(data);
+            if (book_progress_same_position(&current,known)) {
+                err = book_progress_archive_conflict(path,&current,sample,modified);
+                if (err == ESP_OK) err = progress_kv_erase_key(h,key);
+                if (err == ESP_OK) err = progress_kv_commit(h);
+            }
+        }
+        progress_kv_close(h);
+    }
+    record_store_unlock();
+    return warn_error(err);
+}
+
 esp_err_t book_progress_forget(const char* path) {
     if (!path_valid(path)) return ESP_ERR_INVALID_ARG;
+    record_store_lock();
+    const uint32_t epoch = record_store_media_epoch();
     for (book_progress_watch_t* watch = s_watches; watch; watch = watch->next)
-        if (!strcmp(watch->path, path)) atomic_store(&watch->invalidated, true);
+        if (atomic_load(&watch->media_epoch) == epoch && !strcmp(watch->path, path))
+            atomic_store(&watch->invalidated, true);
+    record_store_unlock();
     char key[11];
     make_key(path, key);
     progress_kv_handle_t h;

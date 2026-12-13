@@ -64,7 +64,7 @@ def native_chinese_entries(path, cedict):
     from opencc import OpenCC
 
     convert = OpenCC("t2s.json").convert
-    aliases, readings = defaultdict(dict), {}
+    aliases, readings = defaultdict(dict), defaultdict(dict)
     read = gzip.open if cedict.suffix == ".gz" else open
     with read(cedict, "rt", encoding="utf-8-sig") as lines:
         for row in lines:
@@ -77,7 +77,7 @@ def native_chinese_entries(path, cedict):
                 aliases[canonical].update(dict.fromkeys((trad, simp)))
             reading = mark_pinyin(pinyin)
             for spelling in (trad, simp):
-                readings.setdefault(spelling, reading)
+                readings[spelling][reading.lower() if len(spelling) == 1 else reading] = None
 
     def han(word):
         return word and all(0x3400 <= ord(c) <= 0x4dbf or 0x4e00 <= ord(c) <= 0x9fff or
@@ -90,7 +90,7 @@ def native_chinese_entries(path, cedict):
         )
         return bool(match and match[1] == key)
 
-    entries, original_words = defaultdict(dict), defaultdict(dict)
+    entries = defaultdict(dict)
     with gzip.open(path, "rt", encoding="utf-8") as lines:
         for row in lines:
             if row.startswith("#"):
@@ -105,20 +105,18 @@ def native_chinese_entries(path, cedict):
                 definitions = [convert(hint.strip())]
             substantive = [sense for sense in definitions if not self_reference(sense, key)]
             if substantive:
-                original_words[key][word] = None
                 entries[key].update(dict.fromkeys(substantive))
 
     for word, senses in entries.items():
         if not senses:
             continue
         definition = "\n".join(senses)
-        original_readings = dict.fromkeys(readings[key] for key in original_words[word] if key in readings)
-        primary = readings.get(word) or next(iter(original_readings), "")
-        simplified_reading = " / ".join(dict.fromkeys(filter(None, (primary, *original_readings))))
-        for key in dict.fromkeys((word, *aliases[word])):
+        spellings = dict.fromkeys((word, *aliases[word]))
+        all_readings = dict.fromkeys(reading for key in spellings for reading in readings.get(key, ()))
+        for key in spellings:
             if not han(key):
                 continue
-            pinyin = simplified_reading if key == word else readings.get(key) or primary
+            pinyin = " / ".join(all_readings if key == word else readings.get(key) or all_readings)
             yield key, prefix_pronunciation(pinyin, definition)
 
 

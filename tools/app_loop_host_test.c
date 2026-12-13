@@ -15,9 +15,16 @@ esp_err_t bundled_assets_install(void){return ESP_OK;}
 
 const app_desc_t app_book = {.title="book"};
 const app_desc_t app_transfer = {.title="transfer"};
+static int pending_error;
+static unsigned power_dialog_draws, power_dialog_taps, poweroffs;
+esp_err_t app_book_flush_pending(void){return pending_error;}
 EpdRect ui_power_dialog_rect(void) {return (EpdRect){72,240,540,700};}
-void ui_power_dialog_draw(uint8_t* fb) {(void)fb;}
-ui_power_action_t ui_power_dialog_handle(const ui_gesture_event_t* event) {(void)event;return UI_POWER_ACTION_NONE;}
+void ui_power_dialog_draw(uint8_t* fb) {(void)fb;++power_dialog_draws;}
+ui_power_action_t ui_power_dialog_handle(const ui_gesture_event_t* event) {
+    if (event->type != UI_GESTURE_TAP) return UI_POWER_ACTION_NONE;
+    ++power_dialog_taps;
+    return UI_POWER_ACTION_SHUTDOWN;
+}
 void ui_power_final_draw(uint8_t* fb,bool restarting) {(void)fb;(void)restarting;}
 
 static unsigned cache_invalidations;
@@ -36,9 +43,21 @@ static bool home_on_touch, home_on_tick, home_on_key, start_second;
 static int home_enters, home_renders, last_menu_leaf, rendered_leaf;
 static const app_desc_t* menu_background;
 static app_desc_t first, second;
-static bool full_tick, lock_due, font_due;
+static bool full_tick, lock_due, font_due, power_menu;
 static bool resume_pending;
+static bool ota_pending;
+static unsigned accepted_slot, rejected_slot, failed_boot_draws, confirm_attempts, confirm_failures, boot_notices;
+static esp_err_t reject_error;
+bool pico_ota_needs_boot_check(void){return ota_pending;}
+esp_err_t pico_ota_confirm_running(void){
+    assert(!resume_pending);
+    if (++confirm_attempts <= confirm_failures) return ESP_ERR_INVALID_STATE;
+    ++accepted_slot;return ESP_OK;
+}
+esp_err_t pico_ota_reject_running(void){++rejected_slot;return reject_error;}
 bool display_resume_clean_pending(void){return resume_pending;}
+void display_resume_clean_next(void){resume_pending=true;}
+void display_poweroff(void){++poweroffs;}
 void display_navigation_clean_next(void){}
 static uint8_t idle_minutes;
 static int idle_locks,before_locks;
@@ -71,7 +90,7 @@ int64_t esp_timer_get_time(void) {return time_offset+(int64_t)(step+1)*time_step
 void vTaskDelay(int ms) {(void)ms;if (++step>=sample_count) longjmp(done,1);}
 void guard_draw_result(EpdiyHighlevelState* h,enum EpdDrawError e) {(void)h;assert(e==0);}
 enum EpdDrawError update_display_area_with(EpdiyHighlevelState*h,const void*w,int m,EpdRect a) {(void)h;(void)w;(void)a;if(m==MODE_DU)du_areas++;else if(m==MODE_GL16)gl_areas++;return 0;}
-enum EpdDrawError update_display_full(EpdiyHighlevelState*h) {(void)h;fulls++;resume_pending=false;return 0;}
+enum EpdDrawError update_display_full(EpdiyHighlevelState*h) {(void)h;fulls++;if(failed_boot_draws)--failed_boot_draws;else resume_pending=false;return 0;}
 enum EpdDrawError update_display_mode(EpdiyHighlevelState*h,int m) {(void)h;(void)m;mode++;return 0;}
 enum EpdDrawError update_display_mode_diff(EpdiyHighlevelState*h,int m) {(void)h;(void)m;mode++;return 0;}
 enum EpdDrawError update_display_fast_page(EpdiyHighlevelState*h) {(void)h;mode++;return 0;}
@@ -79,8 +98,13 @@ enum EpdDrawError update_display_white(EpdiyHighlevelState*h) {(void)h;return 0;
 bool display_take_white_exit(void) {return false;}
 void rails_idle_check(int64_t n) {(void)n;}
 void read_pico_pmu_suppress_key_until_release(void) {}
-bool read_pico_pmu_ready(void) {return lock_due;}
-read_pico_pmu_key_action_t read_pico_pmu_take_key_action(void) {return READ_PICO_PMU_KEY_SHORT;}
+static bool pmu_available;
+static pmu_snapshot_t pmu_sample;
+bool read_pico_pmu_ready(void) {return pmu_available;}
+read_pico_pmu_key_action_t read_pico_pmu_take_key_action(void) {
+    if (power_menu && step==1) return READ_PICO_PMU_KEY_LONG;
+    return lock_due?READ_PICO_PMU_KEY_SHORT:READ_PICO_PMU_KEY_NONE;
+}
 void enter_lock_and_sleep(EpdiyHighlevelState*h,int64_t*t,void*a,bool reader) {(void)h;(void)t;(void)a;(void)reader;if(idle_minutes)assert(before_locks==idle_locks+1);lock_due=false;++idle_locks;time_offset+=1000000;}
 void app_lock_wait_key_idle(int ms) {(void)ms;}
 esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {(void)mode;longjmp(done,1);}
@@ -142,6 +166,10 @@ static app_redraw_t tick(app_ctx_t*c) {
     return full_tick ? APP_REDRAW_FULL : APP_REDRAW_NONE;
 }
 static void reset(void) {
+    pending_error=0;pmu_available=true;ota_pending=resume_pending=power_menu=false;
+    pmu_sample=(pmu_snapshot_t){.present=true,.status_ok=true};
+    accepted_slot=rejected_slot=failed_boot_draws=power_dialog_draws=power_dialog_taps=poweroffs=0;
+    confirm_attempts=confirm_failures=boot_notices=0;reject_error=ESP_OK;
     cache_invalidations=0;
     navigation_presents=0;
     media_test=sd_font=saved_sd_font=false;media_lost=media_ready=builtin_opens=font_opens=probes=remounts=0;loss_step=-1;
@@ -174,6 +202,34 @@ int main(void) {
         app_present(&wake_ctx,&wake_page,APP_REDRAW_PAGE);assert(!resume_pending&&fulls==1&&!mode);
         app_present(&wake_ctx,&wake_page,APP_REDRAW_PAGE);assert(fulls==1&&mode==1);
     }
+    reset();ota_pending=true;failed_boot_draws=1;time_step=100000;
+    add(0,0,0,ESP_ERR_INVALID_STATE);add(0,0,0,ESP_OK);run();
+    assert(accepted_slot==1 && rejected_slot==0 && fulls==2 && !poweroffs);
+    reset();ota_pending=true;failed_boot_draws=12;time_step=500000;
+    for (int i=0;i<8;++i)add(0,0,0,ESP_OK);
+    run();assert(!accepted_slot && rejected_slot==1 && poweroffs==1 && fulls==3);
+    reset();ota_pending=true;time_step=500000;
+    for (int i=0;i<8;++i)add(0,0,0,ESP_ERR_INVALID_STATE);
+    run();assert(!accepted_slot && rejected_slot==1 && poweroffs==1 && fulls==1);
+    reset();ota_pending=true;time_step=100000;confirm_failures=1;
+    for (int i=0;i<9;++i)add(0,0,0,ESP_OK);
+    run();assert(confirm_attempts==2 && accepted_slot==1 && !rejected_slot && !boot_notices);
+    reset();ota_pending=true;time_step=100000;confirm_failures=12;
+    for (int i=0;i<12;++i)add(0,0,0,ESP_OK);
+    run();assert(confirm_attempts==3 && !accepted_slot && !rejected_slot && boot_notices==1 && !poweroffs);
+    reset();ota_pending=true;time_step=500000;reject_error=ESP_ERR_INVALID_STATE;
+    for (int i=0;i<8;++i)add(0,0,0,ESP_ERR_INVALID_STATE);
+    run();assert(!confirm_attempts && rejected_slot==1 && boot_notices==1);
+
+    reset();power_menu=media_test=true;first.on_media_lost=lost;time_step=2000000;
+    mounted_steps[0]=mounted_steps[1]=present_steps[0]=present_steps[1]=true;
+    add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);add(224,566,1,0);add(0,0,0,0);run();
+    assert(power_dialog_draws==1 && media_lost==1 && !power_dialog_taps && touch_calls==1);
+
+    reset();idle_minutes=1;pmu_available=false;time_step=60000000;first.on_before_lock=before_lock;
+    add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();assert(!idle_locks&&!before_locks);
+    reset();idle_minutes=1;pmu_sample.status_ok=false;time_step=60000000;first.on_before_lock=before_lock;
+    add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();assert(!idle_locks&&!before_locks);
 
     // 切页只输出一次，取消回调不吞掉请求，重复点当前页不额外绘制。/ Present a transition once, retain its request across cancellation and avoid extra same-page rendering.
     reset();request_on_touch=true;second.present=navigation_present;
@@ -349,7 +405,7 @@ int main(void) {
 const app_desc_t app_weread = { .title = "WeRead test" };
 bool pico_online_busy(void) { return false; }
 
-const pmu_snapshot_t *read_pico_pmu_get(void) { return NULL; }
+const pmu_snapshot_t *read_pico_pmu_get(void) { return &pmu_sample; }
 void battery_history_observe(uint32_t at, int percent, unsigned millivolts, bool charging, bool ready) {
     (void)at; (void)percent; (void)millivolts; (void)charging; (void)ready;
 }
@@ -357,7 +413,9 @@ void battery_history_observe(uint32_t at, int percent, unsigned millivolts, bool
 esp_err_t app_settings_take_save_error(void){return ESP_OK;}
 void app_settings_wallpaper_media_ready(void){}
 void app_settings_trace_storage(const char *stage){(void)stage;}
-void ui_nav_notice_show(const char *text,int64_t now){(void)text;(void)now;}
+void ui_nav_notice_show(const char *text,int64_t now){
+    (void)now;if (strstr(text,"固件启动未确认")) ++boot_notices;
+}
 bool ui_nav_notice_tick(int64_t now){(void)now;return false;}
 void ui_nav_status(uint8_t *fb){(void)fb;}
 unsigned ui_nav_draw_revision(void){return 0;}

@@ -42,6 +42,7 @@ typedef struct {
      * Enable power to the display.
      */
     void (*poweron)(epd_ctrl_state_t*);
+    bool (*output_ready)(void);
 
     /**
      * Measure VCOM kick-back. Only in v6 & v7 boards!

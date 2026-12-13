@@ -165,6 +165,15 @@ def main():
                 '<li><a href="../text/combined.xhtml#two">第二章 继续</a></li>'
                 '</ol></nav></body></html>')
         case('good_multianchor_nav', multianchor_nav)
+        def nested_nav(files):
+            multianchor_nav(files)
+            files['OPS/toc/nav.xhtml'] = ('<html><body><nav epub:type="landmarks"><ol>'
+                '<li><a href="../text/combined.xhtml#info">辅助链接</a></li></ol></nav>'
+                '<nav role="doc-toc"><ol><li><a href="../text/combined.xhtml#one">上篇</a><ol>'
+                '<li><a href="../text/missing.xhtml">不存在的父项</a><ol>'
+                '<li><a href="../text/combined.xhtml#two">小节</a></li>'
+                '</ol></li></ol></li></ol></nav></body></html>')
+        case('good_nested_nav', nested_nav)
         def dual_samefile_partial_ncx(files):
             multianchor(files)
             files['OPS/pkg/book.opf'] = files['OPS/pkg/book.opf'].replace(

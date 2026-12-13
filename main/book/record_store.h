@@ -35,6 +35,7 @@ esp_err_t records_sd_state(const char *space,const char *key,bool *exists,bool s
 esp_err_t records_migrate_key(const char *space,const char *key,nvs_type_t type,const void *value,size_t bytes);
 
 esp_err_t records_archive_legacy(const char *space,const char *key,nvs_type_t type,const void *value,size_t bytes);
+esp_err_t records_archive_progress_conflict(const char *key,const void *value,size_t bytes);
 
 /// 严格验证TF当前值的领域格式；删除标记合法，不读NVS。/ Validate the current SD domain payload; tombstones are valid and NVS is never consulted.
 typedef bool (*records_validate_fn)(const char *space,uint8_t type,const char *key,const void *value,size_t bytes);

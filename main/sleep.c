@@ -26,6 +26,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "pager_session.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -310,6 +311,7 @@ app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc) {
 
 esp_err_t app_enter_host_sleep_ex(app_sleep_mode_t mode,bool discard_unsaved) {
     if(mode!=APP_SLEEP_OFF&&mode!=APP_SLEEP_DEEP)return ESP_ERR_INVALID_ARG;
+    if(!pager_radio_idle())return ESP_ERR_INVALID_STATE;
     app_settings_trace_storage(mode==APP_SLEEP_DEEP?"soft_entry":"off_entry");
     if(!read_pico_transfer_pause_for_sleep()){app_settings_trace_storage_result("power_transfer_busy",ESP_ERR_INVALID_STATE);return ESP_ERR_INVALID_STATE;}
     app_settings_trace_storage("power_sd_flush_begin");
@@ -357,6 +359,7 @@ esp_err_t app_sync_time_to_pmu(void) {
 }
 
 esp_err_t app_restart_host_ex(bool discard_unsaved) {
+    if(!pager_radio_idle())return ESP_ERR_INVALID_STATE;
     if(!read_pico_transfer_pause_for_sleep()){app_settings_trace_storage_result("power_transfer_busy",ESP_ERR_INVALID_STATE);return ESP_ERR_INVALID_STATE;}
     esp_err_t err=read_pico_sd_flush();
     if(err!=ESP_OK){app_settings_trace_storage_result("power_sd_flush",err);if(!discard_unsaved){read_pico_transfer_resume_after_sleep();return err;}}
@@ -379,6 +382,11 @@ void enter_lock_and_sleep(
     EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc,
     bool reader_background
 ) {
+    if (!pager_radio_idle()) {
+        ESP_LOGW(TAG,"lock postponed while BLE stops");
+        ui_nav_notice_show(UI_MSG("蓝牙尚未停止，请重试"),esp_timer_get_time()/1000);
+        return;
+    }
     // Refuse to interrupt an active upload. The caller repaints its page when
     // this function returns, and the user can lock again after the transfer.
     bool radio_paused = read_pico_transfer_pause_for_sleep();

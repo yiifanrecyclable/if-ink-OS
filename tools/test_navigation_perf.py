@@ -45,7 +45,7 @@ typedef struct app_desc {
 static int E0470_WAVEFORM;
 static int64_t clock_us=1000000;
 static unsigned request=1,count;
-static bool active=true,s_home_force_full_once;
+static bool active=true,s_home_force_full_once,s_history_open;
 static char order[128];static unsigned used,updates;
 static EpdRect s_area;
 static struct {shelf_perf_span_t span;int64_t end;} records[256];
@@ -70,8 +70,9 @@ static int update_display_area_with(void *h,const int *w,int m,EpdRect a){(void)
 static int update_display_full(void *h){(void)h;return output();}
 static int update_display_mode(void *h,int m){(void)h;(void)m;return output();}
 static int update_display_fast_page(void *h){(void)h;return output();}
-static int update_display_home_clean(void *h){(void)h;return output();}
+static int update_display_home_clean(void *h,bool home_setting){(void)h;(void)home_setting;return output();}
 static int update_display_navigation_page(void *h,EpdRect a,EpdRect b){(void)h;(void)a;(void)b;return output();}
+static int update_display_root_page(void *h,EpdRect a,EpdRect b){return update_display_navigation_page(h,a,b);}
 static void guard_draw_result(void *h,int e){(void)h;assert(!e);step('G',5);}
 static void exited(app_ctx_t *c){(void)c;step('X',7);}
 static bool app_font_activate_system(void){step('F',11);return true;}
@@ -149,3 +150,86 @@ with tempfile.TemporaryDirectory(prefix='nav-perf-',dir=R/'build') as tmp:
  first=m.navigation_summary(rows)[0]
  assert first['banner_prepare_ms']==13 and first['banner_cache_hit'] and first['enter_ms']==13 and first['render_ms']==300
  print('PASS real switch_to/app_present/Home output: exact phase timing and callback/output order; same/null switches and 10000 idle presents emit no records; time-window joins survive request-ID changes and nested renders.')
+
+files=(R/'main/apps/app_files.c').read_text()
+apps_unit=r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define IFINK_NAV_SKIP_UNCHANGED 1
+#define ESP_ERR_NOT_FINISHED 1
+#define UI_LOCK_WIDTH 684
+#define UI_STATUS_HEIGHT 56
+#define UI_GRAY_WHITE 15
+#define UI_MSG(s) (s)
+#define ui_snprintf snprintf
+typedef struct {int x,y,width,height;} EpdRect;
+typedef struct {int64_t now_ms;uint8_t *fb;} app_ctx_t;
+typedef struct {bool mounted,space_valid;uint64_t capacity_bytes,free_bytes;} read_pico_sd_info_t;
+typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE} app_redraw_t;
+enum {FILE_VIEW_LIST,FILE_VIEW_OVERVIEW,FILE_CONFIRM_NONE};
+static bool s_picker,s_image_restore,s_scan_pending;
+static struct {bool valid;int folder,page;char dir[80];} s_image_origin;
+static struct {bool initialized;} s_storage;
+static int64_t s_now_ms;
+static int s_requested_folder=-1,s_folder,s_view,s_confirm,s_image_restore_page,s_page,s_apps_page,s_count;
+static char s_storage_entry[80],s_dir[80],s_message[80],s_editor_notice[80];
+static read_pico_sd_info_t s_sd,card;
+static int sd_result,sd_reads,scans;
+static EpdRect s_status_area;
+static void batch_reset(void){}
+static void ui_nav_notice_clear(void){}
+static bool ui_nav_notice_tick(int64_t ms){(void)ms;return false;}
+static void epd_fill_rect(EpdRect a,int gray,uint8_t *fb){(void)a;(void)gray;(void)fb;}
+static void ui_nav_status(uint8_t *fb){(void)fb;}
+static void read_pico_sd_start_probe(void){}
+static int read_pico_sd_get_info(read_pico_sd_info_t *out){++sd_reads;*out=card;return sd_result;}
+static void scan_folder(int folder){assert(folder==1);++scans;}
+static int visible_rows(void){return 8;}
+static app_redraw_t storage_tick(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_AREA;}
+static void storage_check_revisions(void){}
+'''
+for marker in ('static void apps_storage_caption(', 'static void on_enter(', 'static void on_media_ready(',
+               'static app_redraw_t on_tick('):
+ apps_unit+=function(files,marker)
+apps_unit+=r'''
+int main(void) {
+ app_ctx_t ctx={0};
+ card=(read_pico_sd_info_t){true,true,8ULL<<30,7ULL<<30};
+ on_enter(&ctx);
+ assert(!s_scan_pending && on_tick(&ctx)==APP_REDRAW_NONE && sd_reads==1);
+
+ on_media_ready(&ctx);
+ card.free_bytes-=1024;
+ assert(on_tick(&ctx)==APP_REDRAW_NONE && !s_scan_pending && s_sd.free_bytes==card.free_bytes);
+ on_media_ready(&ctx);
+ card.free_bytes-=1ULL<<30;
+ assert(on_tick(&ctx)==APP_REDRAW_PAGE && !s_scan_pending);
+ assert(on_tick(&ctx)==APP_REDRAW_NONE);
+
+ card=(read_pico_sd_info_t){0};
+ sd_result=ESP_ERR_NOT_FINISHED;
+ on_enter(&ctx);
+ assert(s_scan_pending && on_tick(&ctx)==APP_REDRAW_NONE && s_scan_pending);
+ card=(read_pico_sd_info_t){true,false,0,0};
+ assert(on_tick(&ctx)==APP_REDRAW_NONE && !s_sd.mounted && s_scan_pending);
+ sd_result=0;
+ assert(on_tick(&ctx)==APP_REDRAW_PAGE && s_sd.mounted && !s_scan_pending);
+ on_media_ready(&ctx);
+ assert(on_tick(&ctx)==APP_REDRAW_NONE);
+
+ s_requested_folder=1;
+ on_enter(&ctx);
+ assert(scans==1 && on_tick(&ctx)==APP_REDRAW_PAGE && scans==2);
+ s_view=FILE_VIEW_OVERVIEW;
+ assert(on_tick(&ctx)==APP_REDRAW_AREA);
+}
+'''
+with tempfile.TemporaryDirectory(prefix='nav-apps-',dir=R/'build') as tmp:
+ p=Path(tmp);(p/'test.c').write_text(apps_unit)
+ subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                 str(p/'test.c'),'-o',str(p/'test')],check=True)
+ subprocess.run([str(p/'test')],check=True)
+ print('PASS Apps redraws only when visible TF status changes; asynchronous mount, subfolder refresh and storage ticks still run.')

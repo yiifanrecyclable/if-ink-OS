@@ -51,6 +51,10 @@ size_t book_navigation_source_offset(size_t position) {
     if (book_markdown_active()) return book_markdown_navigation_offset(position);
     return s_epub ? book_epub_navigation_source_offset(s_epub, position) : SIZE_MAX;
 }
+size_t book_outline_count(void) { return book_epub_outline_count(s_epub); }
+size_t book_outline_entry(size_t row) { return book_epub_outline_entry(s_epub, row); }
+size_t book_outline_row(size_t position) { return book_epub_outline_row(s_epub, position); }
+book_outline_item_t book_outline_item(size_t position) { return book_epub_outline_item(s_epub, position); }
 bool book_subtoc_expandable(size_t position) { return book_epub_subtoc_expandable(s_epub,position); }
 book_subtoc_update_t book_subtoc_probe(size_t position) { return book_epub_subtoc_probe(s_epub,position); }
 bool book_subtoc_toggle(size_t position) { return book_epub_subtoc_toggle(s_epub,position); }

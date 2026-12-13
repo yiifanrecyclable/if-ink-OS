@@ -26,6 +26,7 @@
 #include "cloud_sync.h"
 #include "onedrive.h"
 #include "app_content_open.h"
+#include "pager_session.h"
 #include "app_registry.h"
 #include "app_transfer_mode.h"
 #include "usb_storage.h"
@@ -89,7 +90,11 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
                SETTINGS_HOME_QUOTE, SETTINGS_QUOTE_FONT, SETTINGS_BATTERY = 24,
                SETTINGS_STATUS_DATE_FORMAT, SETTINGS_IDLE_SLEEP, SETTINGS_FIRMWARE_INFO,
                SETTINGS_ONLINE_UPDATE, SETTINGS_WALLPAPER_FOLDER, SETTINGS_WALLPAPER_FIXED,
-               SETTINGS_BANNER_IMAGE, SETTINGS_BANNER_BROWSER, SETTINGS_DICTIONARY = 34, SETTINGS_INPUT, SETTINGS_ONEDRIVE, SETTINGS_ONEDRIVE_FOLDERS } settings_page_t;
+               SETTINGS_BANNER_IMAGE, SETTINGS_BANNER_BROWSER, SETTINGS_DICTIONARY = 34, SETTINGS_INPUT, SETTINGS_ONEDRIVE, SETTINGS_ONEDRIVE_FOLDERS
+#ifdef IFINK_BLE_PAGER
+               , SETTINGS_BLE_PAGER
+#endif
+} settings_page_t;
 static settings_page_t s_page;
 static int s_font_page, s_cloud_scroll;
 static bool s_standard_font_entry;
@@ -503,10 +508,19 @@ static void back_header(uint8_t *fb, const char *title) {
     ui_nav_subpage_header(fb, title, ui_text_effective_px(34));
 }
 
+#ifdef IFINK_BLE_PAGER
+static bool settings_tapped(EpdRect rect,const ui_gesture_event_t *ev);
+#include "ble_pager_settings.h"
+bool app_device_settings_bluetooth_visible(void) { return s_page == SETTINGS_BLE_PAGER; }
+#endif
+
 typedef enum {
     SETTING_TEXT, SETTING_LANGUAGE, SETTING_SIGNATURE, SETTING_WALLPAPER,
     SETTING_BANNER, SETTING_WIFI, SETTING_CLOUD, SETTING_TIME, SETTING_HOME_REFRESH,
     SETTING_SLEEP, SETTING_BATTERY, SETTING_FIRMWARE, SETTING_BACKUP, SETTING_BOOT, SETTING_DICTIONARY, SETTING_INPUT, SETTING_ONEDRIVE,
+#ifdef IFINK_BLE_PAGER
+    SETTING_BLE_PAGER,
+#endif
 } setting_id_t;
 
 typedef struct {
@@ -522,6 +536,9 @@ static const setting_item_t personal_settings[] = {
     {SETTING_WALLPAPER, UI_ICON_IMAGE, UI_MSG("锁屏壁纸"), UI_MSG("选择  ›")},
     {SETTING_BANNER, UI_ICON_PANEL_TOP, UI_MSG("首页横幅"), UI_MSG("编辑  ›")},
     {SETTING_WIFI, UI_ICON_WIFI, "WiFi", NULL},
+#ifdef IFINK_BLE_PAGER
+    {SETTING_BLE_PAGER, UI_ICON_KEYBOARD, UI_MSG("蓝牙翻页器"), UI_MSG("设置  ›")},
+#endif
     {SETTING_CLOUD, UI_ICON_NUTSTORE, UI_MSG("坚果云同步"), NULL},
     {SETTING_ONEDRIVE, UI_ICON_FOLDER, "OneDrive", NULL},
 };
@@ -801,13 +818,24 @@ static void firmware_info_draw(uint8_t *fb) {
     back_header(fb,UI_MSG("固件信息"));
     ui_text_vc(fb,342,UI_PAGE_Y(256),UI_TEXT_TITLE,"if-ink OS",EPD_DRAW_ALIGN_CENTER,false);
     ui_text_vc(fb,342,UI_PAGE_Y(322),UI_TEXT_CAPTION,esp_app_get_description()->version,EPD_DRAW_ALIGN_CENTER,false);
-    static const char *const features[]={UI_MSG("为Obsidian用户打造的Pico系统"),UI_MSG("搭配Send to E-ink Reader插件"),UI_MSG("以及坚果云服务"),UI_MSG("实现更自由便携的阅读体验")};
-    int body_px=ui_text_effective_px(UI_TEXT_BODY);
-    for(int i=0;i<4;++i){int px=ui_text_fit_px(UI_TEXT_BODY,features[i],612,ui_text_line_height(UI_TEXT_BODY));if(px<body_px)body_px=px;}
-    for(int i=0;i<4;++i)ui_text_fixed_vc(fb,342,UI_PAGE_Y(424+82*i),body_px,features[i],EPD_DRAW_ALIGN_CENTER,false);
-    settings_divider(fb,UI_PAGE_Y(802),36,612);
-    ui_text_vc(fb,36,UI_PAGE_Y(858),UI_TEXT_CAPTION,UI_MSG("基于 kiikoread"),EPD_DRAW_ALIGN_LEFT,false);
-    if(s_notice[0])ui_text_vc(fb,342,UI_PAGE_Y(950),UI_TEXT_CAPTION,s_notice,EPD_DRAW_ALIGN_CENTER,false);
+    static const char *const features[] = {
+        UI_MSG("极简风格的阅读固件"),
+        UI_MSG("内置多家云端服务拉取内容"),
+        UI_MSG("支持 Markdown 文档格式"),
+        UI_MSG("搭配 Obsidian 插件一键推送笔记长文"),
+        UI_MSG("关注小红书 ifRecyclable 反馈"),
+        UI_MSG("另有极简风格磁吸保护壳在售"),
+    };
+    const int line_count = sizeof(features) / sizeof(features[0]);
+    int body_px = ui_text_effective_px(UI_TEXT_BODY);
+    for (int i = 0; i < line_count; ++i) {
+        int px = ui_text_fit_px(UI_TEXT_BODY, features[i], 612, 64);
+        if (px < body_px) body_px = px;
+    }
+    for (int i = 0; i < line_count; ++i)
+        ui_text_fixed_vc(fb, 342, UI_PAGE_Y(424 + 76 * i), body_px, features[i], EPD_DRAW_ALIGN_CENTER, false);
+    const char *notice = pico_ota_boot_unconfirmed() ? UI_MSG("固件启动未确认") : s_notice;
+    if (notice[0]) ui_text_vc(fb,342,UI_PAGE_Y(950),UI_TEXT_CAPTION,notice,EPD_DRAW_ALIGN_CENTER,false);
     ui_draw_button(fb,firmware_update_rect(0),UI_MSG("在线升级"),false);
     ui_draw_button(fb,firmware_update_rect(1),UI_MSG("本地升级"),false);
     ui_nav_draw(fb,3);
@@ -1247,6 +1275,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
     if (s_page == SETTINGS_MAIN) { settings_main_draw(fb); return; }
+#ifdef IFINK_BLE_PAGER
+    if (s_page == SETTINGS_BLE_PAGER) { ble_pager_draw(fb); return; }
+#endif
     if (s_page == SETTINGS_DICTIONARY) { ui_dictionary_catalog_draw(fb); return; }
     if (s_page == SETTINGS_INPUT) { ui_standard_font_draw(fb); return; }
     if (onedrive_settings_page()) { onedrive_settings_draw(fb); return; }
@@ -1528,6 +1559,9 @@ static void on_enter(app_ctx_t *ctx) {
 }
 
 static app_redraw_t on_tick(app_ctx_t *ctx) {
+#ifdef IFINK_BLE_PAGER
+    if (s_page == SETTINGS_BLE_PAGER) return ble_pager_tick(ctx);
+#endif
     if (onedrive_settings_page()) {
         read_pico_transfer_service_poll();
         cloud_status_t status;
@@ -1600,6 +1634,10 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if (s_boot_pending) {
         s_boot_pending = false;
+        if (app_book_flush_pending() != ESP_OK) {
+            ui_nav_notice_show(UI_MSG("保存失败，请重试"),ctx->now_ms);
+            return APP_REDRAW_PAGE;
+        }
         pmu_selftest_prepare_powerdown();
         uint8_t req[2] = {0, 0};
         esp_err_t error = read_pico_pmu_cmd(PMU_CMD_HOST_REQUEST_RESET, req, sizeof(req));
@@ -1611,6 +1649,18 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     if (s_page == SETTINGS_UPGRADE) {
         if (s_local_pending) {
             s_local_pending = false;
+            if (pico_ota_boot_unconfirmed()) {
+                ui_snprintf(s_upgrade_notice,sizeof(s_upgrade_notice),"%s",UI_MSG("固件启动未确认"));
+                return APP_REDRAW_PAGE;
+            }
+            if (app_book_flush_pending() != ESP_OK) {
+                ui_snprintf(s_upgrade_notice,sizeof(s_upgrade_notice),"%s",UI_MSG("保存失败，请重试"));
+                return APP_REDRAW_PAGE;
+            }
+            if (!pager_radio_idle()) {
+                ui_snprintf(s_upgrade_notice,sizeof(s_upgrade_notice),"%s",UI_MSG("蓝牙尚未停止，请重试"));
+                return APP_REDRAW_PAGE;
+            }
             esp_err_t error = pico_ota_install(PICO_OTA_UPDATE_PATH, s_upgrade_notice, sizeof(s_upgrade_notice));
             s_upgrade_restart = error == ESP_OK;
             return APP_REDRAW_PAGE;
@@ -1761,8 +1811,10 @@ static app_redraw_t settings_reset_gesture(const ui_gesture_event_t *ev) {
         cloud_get_status(&cloud);
         if (usb_storage_active() || cloud.busy || update.busy || update.state == IF_UPDATE_READY ||
             standard_font_status().busy || input_dictionary_status().busy ||
-            !read_pico_transfer_try_stop_if_idle()) {
+            !pager_radio_idle() || !read_pico_transfer_try_stop_if_idle()) {
             ui_snprintf(s_notice, sizeof(s_notice), "%s", UI_MSG("请先结束正在进行的操作"));
+        } else if (app_book_flush_pending() != ESP_OK) {
+            ui_snprintf(s_notice, sizeof(s_notice), "%s", UI_MSG("保存失败，请重试"));
         } else if (app_settings_reset_nvs() == ESP_OK) {
             esp_restart();
         } else {
@@ -1781,6 +1833,14 @@ static app_redraw_t settings_reset_gesture(const ui_gesture_event_t *ev) {
 
 static app_redraw_t settings_item_open(app_ctx_t *ctx, setting_id_t id) {
     switch (id) {
+#ifdef IFINK_BLE_PAGER
+    case SETTING_BLE_PAGER:
+        s_page = SETTINGS_BLE_PAGER;
+        s_ble_page = 0;
+        s_ble_drawn_at = 0;
+        s_ble_action_error = read_pico_ble_pager_init();
+        break;
+#endif
     case SETTING_INPUT:
         s_page = SETTINGS_INPUT;
         ui_standard_font_open(STANDARD_INPUT_SETTINGS);
@@ -1885,6 +1945,9 @@ static app_redraw_t settings_main_tap(app_ctx_t *ctx, const ui_gesture_event_t *
 }
 
 static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+#ifdef IFINK_BLE_PAGER
+    if (s_page == SETTINGS_BLE_PAGER) return ble_pager_gesture(ctx,ev);
+#endif
     if (onedrive_settings_page()) return onedrive_settings_gesture(ctx, ev);
     if (s_page == SETTINGS_CONFIG && s_reset_confirm) return settings_reset_gesture(ev);
     if (s_page == SETTINGS_INPUT) {
@@ -1939,8 +2002,21 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             if(confirm&&status.busy)return APP_REDRAW_NONE;
             if(confirm||ui_rect_hit(online_confirm_rect(false),ev->x0,ev->y0)){
                 s_online_confirm=false;
-                if(confirm&&online_offer_selectable(&status,s_online_channel))
+                if(confirm&&online_offer_selectable(&status,s_online_channel)) {
+                    if (pico_ota_boot_unconfirmed()) {
+                        ui_nav_notice_show(UI_MSG("固件启动未确认"),ctx->now_ms);
+                        return APP_REDRAW_PAGE;
+                    }
+                    if(app_book_flush_pending()!=ESP_OK) {
+                        ui_nav_notice_show(UI_MSG("保存失败，请重试"),ctx->now_ms);
+                        return APP_REDRAW_PAGE;
+                    }
+                    if (!pager_radio_idle()) {
+                        ui_nav_notice_show(UI_MSG("蓝牙尚未停止，请重试"),ctx->now_ms);
+                        return APP_REDRAW_PAGE;
+                    }
                     (void)if_update_install_channel(s_online_channel);
+                }
                 return APP_REDRAW_AREA;
             }
         }else if(!s_online_pending&&!status.busy&&status.state!=IF_UPDATE_READY&&
@@ -2205,6 +2281,13 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     return APP_REDRAW_NONE;
 }
 static app_redraw_t on_key(app_ctx_t *ctx, int key) {
+#ifdef IFINK_BLE_PAGER
+    if (s_page == SETTINGS_BLE_PAGER) {
+        if (key != UI_KEY_2) return ble_pager_turn(key == UI_KEY_1 ? -1 : 1);
+        s_page = SETTINGS_MAIN;
+        return APP_REDRAW_PAGE;
+    }
+#endif
     if (onedrive_settings_page())
         return key == UI_KEY_2 ? onedrive_settings_back() : onedrive_settings_turn(key == UI_KEY_1 ? -1 : 1);
     if (s_page == SETTINGS_INPUT) {
@@ -2366,7 +2449,7 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
     if(redraw==APP_REDRAW_PAGE){render(ctx,ctx->fb);
         SHELF_PERF_SCOPE(nav_output_perf,SP_NAV_OUTPUT,3,redraw);
         guard_draw_result(ctx->hl,
-        s_page==SETTINGS_MAIN?update_display_navigation_page(ctx->hl,(EpdRect){0},ui_nav_rect()):
+        s_page==SETTINGS_MAIN?update_display_root_page(ctx->hl,(EpdRect){0},ui_nav_rect()):
         update_display_natural_page(ctx->hl,(EpdRect){0}));return true;}
     return false;
 }

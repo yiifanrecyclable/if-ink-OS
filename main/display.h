@@ -26,6 +26,11 @@ void display_resume_clean_next(void);
 bool display_resume_clean_pending(void);
 /// 底栏重新出现时清理其整个区域。/ Clean the complete navigation area when it next appears.
 void display_navigation_clean_next(void);
+#ifdef IFINK_NAV_HEATMAP_WHITE
+void display_capture_home_heatmap(EpdiyHighlevelState *hl, EpdRect cell, int x_step, int y_step,
+                                  int columns, int rows);
+void display_discard_home_heatmap(void);
+#endif
 
 // LCD 像素时钟：只决定有效像素段占一行的多少，剩下的由行结束段补足——行周期被锁在
 // 波形标定的帧周期上，所以调 pclk 不会让刷新变快，只影响 DMA 的供数余量。12MHz 是
@@ -72,7 +77,7 @@ enum EpdDrawError update_display_full(EpdiyHighlevelState* hl);
 /// 图片页清除旧光学状态，再驱动完整灰阶。/ Clear the prior optical state and drive the full gray ladder for images.
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl);
 /// 首页单轮完整清理，底栏复用各主页面的变化像素校准。/ Clean Home in one scan with the same changed-pixel footer calibration as other root pages.
-enum EpdDrawError update_display_home_clean(EpdiyHighlevelState* hl);
+enum EpdDrawError update_display_home_clean(EpdiyHighlevelState* hl, bool home_setting);
 enum EpdDrawError update_display_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode
 );
@@ -114,6 +119,7 @@ enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect ar
 /// 主体、封面与底栏同轮输出，必要时在同一轮完整清理底栏。
 /// Present body, covers and navigation together, including requested footer cleanup in the same scan.
 enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect art,EpdRect navigation);
+enum EpdDrawError update_display_root_page(EpdiyHighlevelState *hl, EpdRect art, EpdRect navigation);
 /// 首页进书架的单轮封面清理；底栏为空时只刷新补图所在的行。/ Clean covers on Home-to-shelf entry; without a footer, update only the batch row.
 enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
                                             const EpdRect* covers, unsigned cover_count);

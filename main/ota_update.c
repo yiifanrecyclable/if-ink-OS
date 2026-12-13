@@ -19,12 +19,15 @@
 
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
+#include "esp_flash_partitions.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#include "spi_flash_mmap.h"
 
 static const char *TAG = "pico_ota";
+static bool s_boot_unconfirmed;
 
 static void set_message(char *out, size_t size, const char *text) {
     if (!out || !size) return;
@@ -186,12 +189,67 @@ esp_err_t pico_ota_install(const char *path, char *message, size_t message_size)
     return ESP_OK;
 }
 
-void pico_ota_confirm_running(void) {
+static esp_err_t running_slot_state(esp_ota_img_states_t *state) {
     const esp_partition_t *running = esp_ota_get_running_partition();
+    if (!running) return ESP_ERR_INVALID_STATE;
+    if (running->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) {
+        *state = ESP_OTA_IMG_UNDEFINED;
+        return ESP_OK;
+    }
+    esp_err_t err = esp_ota_get_state_partition(running, state);
+    if (err != ESP_ERR_NOT_FOUND) return err;
+    // IDF 同时用 NOT_FOUND 表示空槽和读失败；只有两条启动记录确实擦空才按初装处理。
+    // IDF reports NOT_FOUND for both an empty slot and a read failure. Accept first boot only if both entries read as erased.
+    const esp_partition_t *data = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    if (!data) return ESP_ERR_NOT_FOUND;
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        uint8_t entry[sizeof(esp_ota_select_entry_t)];
+        err = esp_partition_read(data, slot * SPI_FLASH_SEC_SIZE, entry, sizeof(entry));
+        if (err != ESP_OK) return err;
+        for (size_t i = 0; i < sizeof(entry); ++i) if (entry[i] != 0xff) return ESP_ERR_INVALID_RESPONSE;
+    }
+    *state = ESP_OTA_IMG_UNDEFINED;
+    return ESP_OK;
+}
+
+bool pico_ota_needs_boot_check(void) {
     esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
-    if (!running || esp_ota_get_state_partition(running, &state) != ESP_OK ||
-        state != ESP_OTA_IMG_PENDING_VERIFY) return;
-    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
-    if (err == ESP_OK) ESP_LOGI(TAG, "running OTA slot confirmed: %s", running->label);
-    else ESP_LOGE(TAG, "failed to confirm OTA slot: %s", esp_err_to_name(err));
+    s_boot_unconfirmed = running_slot_state(&state) != ESP_OK ||
+                         (state != ESP_OTA_IMG_VALID && state != ESP_OTA_IMG_UNDEFINED);
+    return s_boot_unconfirmed;
+}
+
+esp_err_t pico_ota_confirm_running(void) {
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    esp_err_t err = running_slot_state(&state);
+    bool pending = err == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
+    if (pending) {
+        err = esp_ota_mark_app_valid_cancel_rollback();
+        if (err == ESP_OK) err = running_slot_state(&state);
+    }
+    if (err == ESP_OK && state != ESP_OTA_IMG_VALID && (pending || state != ESP_OTA_IMG_UNDEFINED))
+        err = ESP_ERR_INVALID_STATE;
+    s_boot_unconfirmed = err != ESP_OK;
+    if (s_boot_unconfirmed) ESP_LOGE(TAG, "failed to confirm OTA slot: %s", esp_err_to_name(err));
+    else ESP_LOGI(TAG, "running OTA slot confirmed");
+    return err;
+}
+
+esp_err_t pico_ota_reject_running(void) {
+    s_boot_unconfirmed = true;
+    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    esp_err_t err = running_slot_state(&state);
+    if (err == ESP_OK && state != ESP_OTA_IMG_PENDING_VERIFY) err = ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK && !esp_ota_check_rollback_is_possible()) err = ESP_ERR_NOT_FOUND;
+    if (err == ESP_OK) {
+        // Successful rollback reboots before returning.
+        err = esp_ota_mark_app_invalid_rollback_and_reboot();
+        if (err == ESP_OK) err = ESP_ERR_INVALID_STATE;
+    }
+    ESP_LOGE(TAG, "failed to roll back OTA slot: %s", esp_err_to_name(err));
+    return err;
+}
+
+bool pico_ota_boot_unconfirmed(void) {
+    return s_boot_unconfirmed;
 }

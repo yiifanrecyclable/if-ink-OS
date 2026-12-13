@@ -21,14 +21,15 @@
 /// Callers serialize progress writes and forget operations; HTTP stops and joins before returning to reading.
 
 typedef struct book_progress_watch book_progress_watch_t;
-/// 为待保存进度创建路径监视；内存不足返回 NULL。注册/注销仅在 HTTP 停止并 join 后调用。
-/// Watch pending progress for one path; return NULL on allocation failure. Register/unregister only while HTTP is stopped and joined.
+/// 监视当前挂载代次内的文件变更；内存不足时返回 NULL。
+/// Watch a path within the current mount epoch; return NULL on allocation failure.
 book_progress_watch_t* book_progress_watch_create(const char* path);
 /// HTTP 可将失效位置位；原子读取，直到注销都不复位。/ HTTP may invalidate; read atomically, never reset before destruction.
 bool book_progress_watch_invalidated(const book_progress_watch_t* watch);
-/// 移除并释放监视；不可与遗忘并发。/ Remove and free a watch; never run concurrently with forget.
+/// Only rebind after checking the original card and source.
+void book_progress_watch_rebind(book_progress_watch_t *watch);
+/// 移除并释放监视。/ Remove and free a watch.
 void book_progress_watch_destroy(book_progress_watch_t* watch);
-
 typedef struct {
     /// 文件原始字节数。/ Original file size in bytes.
     uint32_t file_size;
@@ -43,6 +44,18 @@ typedef struct {
     /// 持久阅读顺序；保留旧字段名，v1 记录读取为 0。/ Persistent reading order; legacy field name, v1 records load as zero.
     uint32_t last_open_s;
 } book_progress_t;
+
+static inline bool book_progress_same_position(const book_progress_t *a, const book_progress_t *b) {
+    return a->file_size == b->file_size && a->last_open_s == b->last_open_s &&
+           a->chapter == b->chapter && a->byte_off == b->byte_off && a->px == b->px && a->pct == b->pct;
+}
+
+/// Keep the unsaved old position separately when a file was replaced. Never changes active progress.
+esp_err_t book_progress_archive_conflict(const char *path, const book_progress_t *progress,
+                                         uint64_t sample, int64_t modified);
+/// 只隔离已知旧文件的确切记录，先归档后写墓碑。/ Archive and retire the exact known old-file record only.
+esp_err_t book_progress_retire_conflict(const char *path, const book_progress_t *known,
+                                       uint64_t sample, int64_t modified);
 
 /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
 bool book_progress_load(const char* path, uint32_t size, book_progress_t* out);

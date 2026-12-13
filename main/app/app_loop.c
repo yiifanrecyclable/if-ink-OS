@@ -34,6 +34,7 @@
 
 #include "app_registry.h"
 #include "app_content_open.h"
+#include "pager_session.h"
 #ifdef IFINK_INKBUDDY
 #include "app_inkbuddy.h"
 #endif
@@ -60,6 +61,7 @@
 #include "ui_menu.h"
 #include "ui_gesture.h"
 #include "operation_log.h"
+#include "ota_update.h"
 #include "shelf_perf.h"
 extern const app_desc_t app_book;
 #include "ui_power_dialog.h"
@@ -317,6 +319,7 @@ static bool poll_media(app_ctx_t* ctx, const app_desc_t* current,
     record_store_media(ready);
     if (gained) {
         book_index_cache_invalidate_all();
+        (void)app_book_flush_pending();
         s_records_maintenance_pending=true;
         maintain_content_records();
         shelf_perf_event(SP_MEDIA,1,(int)book_index_cache_epoch(),0,0);
@@ -343,6 +346,7 @@ static bool prepare_lock_resume(app_ctx_t *ctx,const app_desc_t *current){
     esp_err_t error=ESP_OK;
     if(current->prepare_sleep)error=current->prepare_sleep(ctx);
     else if(current->on_before_lock)current->on_before_lock(ctx);
+    if(error==ESP_OK && current!=&app_book)error=app_book_flush_pending();
     if(error!=ESP_OK){app_settings_trace_storage_result("page_save_failed",error);storage_notice(UI_MSG("保存失败，请重试"));return false;}
     operation_log_event(OPLOG_SLEEP,1,0,0,0,0);operation_log_finish();return true;
 }
@@ -456,6 +460,8 @@ void app_loop_run(const app_loop_config_t* config) {
     // 首帧必须整屏 GC16：fb 里还是 app_main 画的开机图，DU 盖不掉。
     // First frame must be full GC16: fb still holds the splash; DU cannot cover it.
     if(app_settings_load_status()!=ESP_OK)storage_notice(UI_MSG("部分设置读取异常，请检查"));
+    bool boot_verify = pico_ota_needs_boot_check();
+    if (boot_verify) display_resume_clean_next();
 #ifdef IFINK_WAKE_TIMING_TEST
     wake_ui.a = app_index_of(current);
     shelf_perf_end(&wake_ui);
@@ -468,11 +474,44 @@ void app_loop_run(const app_loop_config_t* config) {
     app_present(&ctx, current, APP_REDRAW_FULL);
 #endif
     ESP_LOGI(TAG, "UI ready on %s", current->title);
+    const int64_t boot_verify_deadline = boot_verify ? esp_timer_get_time() + 2000000 : 0;
+    int64_t boot_next_draw = 0;
+    int64_t boot_next_confirm = 0;
+    unsigned boot_draw_retries = 0, boot_confirm_attempts = 0;
+#ifdef IFINK_BLE_PAGER
+    (void)read_pico_ble_pager_init();
+    int64_t next_ble_scope_check = 0;
+#endif
 
     while (true) {
         cst836u_touch_t touch = { 0 };
         int64_t input_start=esp_timer_get_time();
         esp_err_t err = cst836u_read(config->tp, &touch);
+        if (boot_verify) {
+            const int64_t now = esp_timer_get_time();
+            if (err == ESP_OK && !display_resume_clean_pending()) {
+                if (now >= boot_next_confirm) {
+                    ++boot_confirm_attempts;
+                    if (pico_ota_confirm_running() == ESP_OK) {
+                        boot_verify = false;
+                    } else if (boot_confirm_attempts >= 3 || now >= boot_verify_deadline) {
+                        boot_verify = false;
+                        storage_notice(UI_MSG("固件启动未确认"));
+                        app_present(&ctx, current, APP_REDRAW_PAGE);
+                    } else {
+                        boot_next_confirm = now + 250000;
+                    }
+                }
+            } else if (now >= boot_verify_deadline) {
+                display_poweroff();
+                boot_verify = false;
+                if (pico_ota_reject_running() != ESP_OK) storage_notice(UI_MSG("固件启动未确认"));
+            } else if (display_resume_clean_pending() && boot_draw_retries < 2 && now >= boot_next_draw) {
+                ++boot_draw_retries;
+                app_present(&ctx, current, APP_REDRAW_FULL);
+                boot_next_draw = esp_timer_get_time() + 250000;
+            }
+        }
         int input_us=(int)(esp_timer_get_time()-input_start);
         if(err!=ESP_OK||input_us>2000)operation_log_event(OPLOG_READ,err,touch.count,0,0,input_us);
         if (err != ESP_OK) {
@@ -482,6 +521,11 @@ void app_loop_run(const app_loop_config_t* config) {
 
         const bool pressed = touch.touched && !was_touched;
         const bool released = !touch.touched && was_touched;
+#ifdef IFINK_BLE_PAGER
+        if (err != ESP_OK || touch.touched || released || menu_open || power_dialog_open ||
+            current != &app_book || !app_book_bluetooth_page_ready())
+            read_pico_ble_pager_input_enable(false);
+#endif
         shelf_perf_loop(pressed,released,touch.count);
         operation_log_sample(&touch,err,pressed,released,app_book_reader_body_visible());
         debounce_touch(&latest, &touch, released);
@@ -518,6 +562,9 @@ void app_loop_run(const app_loop_config_t* config) {
             if (poll_media(&ctx, current, &media_mounted, &media_invalidated)) {
                 held_key = -1;
                 cancel_gesture(&ctx, current, &gesture);
+                power_dialog_open = false;
+                pending_power_restart = false;
+                ui_gesture_reset(&power_gesture);
                 menu_pressed = UI_MENU_HIT_NONE;
                 ctx.consumed = true;
                 ctx.pressed = ctx.released = false;
@@ -815,6 +862,21 @@ void app_loop_run(const app_loop_config_t* config) {
                 held_key = -1;
             present_page(&ctx, current, &gesture, redraw);
         }
+#ifdef IFINK_BLE_PAGER
+        bool pager_input = current == &app_book && app_book_bluetooth_page_ready() &&
+            err == ESP_OK && !touch.touched && !released && !ctx.consumed && held_key < 0 &&
+            !power_dialog_open && !menu_open && !ctx.request_app && !ctx.request_menu &&
+            !ctx.request_return && !usb_storage_active();
+        read_pico_ble_pager_input_enable(pager_input);
+        if (pager_input) {
+            int direction = read_pico_ble_pager_poll_event();
+            if (direction) {
+                last_activity_ms = ctx.now_ms;
+                present_page(&ctx,current,&gesture,app_book_bluetooth_turn(&ctx,direction));
+                ctx.consumed = true;
+            }
+        }
+#endif
         if (menu_open && feedback.updates > 0
             && ctx.now_ms - feedback.last_ms >= UI_SETTLE_IDLE_MS) {
             guard_draw_result(ctx.hl, update_display_area_with(
@@ -873,11 +935,30 @@ void app_loop_run(const app_loop_config_t* config) {
                 present_menu(&ctx, current, menu_leaf, &feedback);
             }
         }
+#ifdef IFINK_BLE_PAGER
+        if (ctx.now_ms >= next_ble_scope_check) {
+            next_ble_scope_check = ctx.now_ms + 250;
+            read_pico_ble_pager_status_t pager;
+            read_pico_ble_pager_get_status(&pager);
+            bool active = !power_dialog_open && !menu_open && !usb_storage_active() &&
+                ((pager.enabled && current == &app_book && app_book_reader_active()) ||
+                 (current == app_at(3) && app_device_settings_bluetooth_visible()));
+            if (active) {
+                read_pico_transfer_status_t network = {0};
+                read_pico_transfer_get_status(&network);
+                active = network.state == READ_PICO_TRANSFER_STOPPED || network.state == READ_PICO_TRANSFER_ERROR ||
+                         network.mode != READ_PICO_TRANSFER_MODE_AP;
+            }
+            (void)read_pico_ble_pager_set_active(active);
+        }
+#endif
         // 空闲倒计时只由真实输入重置，后台页面刷新不延长阅读亮屏。/ Only input resets idle time; periodic redraws do not keep the reader awake.
         if(ctx.now_ms-last_idle_poll_ms>=1000){
             last_idle_poll_ms=ctx.now_ms;
             unsigned minutes=app_settings_idle_sleep_minutes();
-            bool blocked=power_dialog_open||current->holds_pmu||usb_storage_active()||err!=ESP_OK;
+            const pmu_snapshot_t *pmu = read_pico_pmu_get();
+            bool blocked=power_dialog_open||current->holds_pmu||usb_storage_active()||err!=ESP_OK||
+                !read_pico_pmu_ready()||!pmu||!pmu->present||!pmu->status_ok;
             if(minutes&&current->prevent_idle_sleep)blocked=blocked||current->prevent_idle_sleep(&ctx);
             if(!minutes||blocked){last_activity_ms=ctx.now_ms;idle_suspended=true;}
             else if(idle_suspended){last_activity_ms=ctx.now_ms;idle_suspended=false;}

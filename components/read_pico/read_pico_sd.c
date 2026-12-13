@@ -79,6 +79,9 @@ static void fill_info(read_pico_sd_info_t* info, esp_err_t mount_err) {
     info->mounted = true;
     info->needs_format = false;
     strlcpy(info->name, card->cid.name, sizeof(info->name));
+    info->card_id = (uint64_t)(uint8_t)card->cid.mfg_id << 56 |
+                    (uint64_t)(uint16_t)card->cid.oem_id << 40 |
+                    (uint64_t)(uint32_t)card->cid.serial << 8 | (uint8_t)card->cid.revision;
     info->capacity_bytes = (uint64_t)card->csd.capacity * card->csd.sector_size;
     uint64_t total_bytes=0;
     info->space_error=esp_vfs_fat_info(SD_MOUNT_POINT,&total_bytes,&info->free_bytes);

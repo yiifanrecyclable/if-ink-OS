@@ -9,7 +9,7 @@ ns={'__file__':str(R/'tools/test_navigation_perf.py')};exec(base,ns)
 function=ns['function'];unit=ns['unit'];book=(Path(sys.argv[1]) if len(sys.argv)>1 else R/'main/apps/app_book.c').read_text()
 nav=(R/'main/ui/ui_nav.c').read_text()
 unit=unit.replace("static void ui_text_set_system_scale(bool b){assert(b);step('S',0);}","static bool s_system_text_scale;static void ui_text_set_system_scale(bool b){s_system_text_scale=b;}")
-unit=unit.replace('static bool active=true,s_home_force_full_once;', 'static bool active=true;').replace('static EpdRect s_area;', '')
+unit=unit.replace('static bool active=true,s_home_force_full_once,s_history_open;', 'static bool active=true;').replace('static EpdRect s_area;', '')
 unit=unit.replace("static bool app_font_activate_system(void){step('F',11);return true;}", "")
 unit+=r'''
 #include "book/content_language.h"

@@ -101,6 +101,13 @@ standard_font_file_t input_dictionary_file(void) {
 
 static standard_font_file_t dictionary_file(const resource_t *resource) {
     standard_font_file_t file = resource_file(resource);
+    // 新版资源可先从 TF 手动安装，在线目录更新前也识别其大小与格式。
+    // Recognize the manually installed polyphonic resource before the online catalog switches.
+    if (file == STANDARD_FONT_CONFLICT && resource == &dictionary_packages[DICTIONARY_IF_ZH]) {
+        struct stat st;
+        if (!lstat(resource->path,&st) && S_ISREG(st.st_mode) && st.st_size == 7427934)
+            file = STANDARD_FONT_PRESENT;
+    }
     if (file == STANDARD_FONT_PRESENT && !dictionary_valid(resource->path))
         return STANDARD_FONT_CONFLICT;
     return file;

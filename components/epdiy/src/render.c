@@ -51,6 +51,10 @@ static int s_col_band_n;
 static const EpdRect* s_col_phase_rects;
 static int s_col_phase_rect_count;
 static int s_col_phase_rect_lut;
+#ifdef IFINK_NAV_HEATMAP_WHITE
+static EpdRect s_white_phase_area;
+static const uint8_t *s_white_phase_mask;
+#endif
 
 void epd_clear_phase_luts(void) {
     s_phase_luts = NULL;
@@ -61,6 +65,9 @@ void epd_clear_phase_luts(void) {
     s_col_band_n = 0;
     s_col_phase_rects = NULL;
     s_col_phase_rect_count = 0;
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    s_white_phase_mask = NULL;
+#endif
 }
 
 void epd_set_line_phase_luts(const uint8_t* const* phase_luts, const int8_t* line_phase) {
@@ -85,9 +92,16 @@ void epd_set_col_phase_rects(const EpdRect* rects, int count, int phase) {
     s_col_phase_rect_lut = phase;
 }
 
-void epd_push_pixels(EpdRect area, short time, int color) {
+#ifdef IFINK_NAV_HEATMAP_WHITE
+void epd_set_white_phase_overlay(EpdRect area, const uint8_t *mask) {
+    s_white_phase_area = area;
+    s_white_phase_mask = mask;
+}
+#endif
+
+bool epd_push_pixels(EpdRect area, short time, int color) {
     render_context.area = area;
-    epd_push_pixels_lcd(&render_context, time, color);
+    return epd_push_pixels_lcd(&render_context, time, color);
 }
 
 ///////////////////////////// Coordination ///////////////////////////////
@@ -306,6 +320,10 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.col_phase_rects = s_col_phase_rects;
     render_context.col_phase_rect_count = s_col_phase_rect_count;
     render_context.col_phase_rect_lut = s_col_phase_rect_lut;
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    render_context.white_phase_area = s_white_phase_area;
+    render_context.white_phase_mask = s_white_phase_mask;
+#endif
     epd_clear_phase_luts();
 
     render_context.lines_prepared = 0;
@@ -348,6 +366,9 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.col_band_n = 0;
     render_context.col_phase_rects = NULL;
     render_context.col_phase_rect_count = 0;
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    render_context.white_phase_mask = NULL;
+#endif
 
     if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
         ESP_LOGE("epdiy", "line buffer underrun occurred!");
@@ -371,26 +392,27 @@ static void IRAM_ATTR render_thread(void* arg) {
     }
 }
 
-void epd_clear_area(EpdRect area) {
-    epd_clear_area_cycles(area, 3, clear_cycle_time);     //  3 --->   1  20251124 test
+bool epd_clear_area(EpdRect area) {
+    return epd_clear_area_cycles(area, 3, clear_cycle_time);
 }
 
-void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time) {
+bool epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time) {
     const short white_time = cycle_time;
     const short dark_time = cycle_time;
 
     for (int c = 0; c < cycles; c++) {
-        for (int i = 0; i < 10; i++) {                       //  10 --->   3  20251124 test
-            epd_push_pixels(area, dark_time, 0);                  
+        for (int i = 0; i < 10; i++) {
+            if (!epd_push_pixels(area, dark_time, 0)) return false;
         }
         // 此面板擦白需要比压黑更多相位，否则容易停在浅灰。
         for (int i = 0; i < 13; i++) {
-            epd_push_pixels(area, white_time, 1);
+            if (!epd_push_pixels(area, white_time, 1)) return false;
         }
-        for (int i = 0; i < 3; i++) {                       //  3 --->   1  20251124 test
-            epd_push_pixels(area, white_time, 2);            
+        for (int i = 0; i < 3; i++) {
+            if (!epd_push_pixels(area, white_time, 2)) return false;
         }
     }
+    return true;
 }
 
 void epd_renderer_init(enum EpdInitOptions options) {

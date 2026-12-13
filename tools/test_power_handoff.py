@@ -38,11 +38,14 @@ typedef int app_sleep_mode_t;
 typedef struct {int64_t now_ms;bool pressed,released;unsigned char *fb;void *hl;} app_ctx_t;
 typedef struct {esp_err_t (*prepare_sleep)(app_ctx_t*);void (*on_before_lock)(app_ctx_t*);} app_desc_t;
 static app_desc_t current;
+static app_desc_t app_book;
 static int prepares,pmu_calls,radio_resumes,presents,final_frames,clears;
 static int64_t now;
-static bool radio_ok=true;
-static int flush_error,prepare_error,clear_error,pmu_result;
+static bool radio_ok=true, pager_idle=true;
+static int flush_error,prepare_error,clear_error,pmu_result,pending_error;
+static esp_err_t app_book_flush_pending(void){return pending_error;}
 static jmp_buf cut;
+static bool pager_radio_idle(void){return pager_idle;}
 static bool read_pico_transfer_pause_for_sleep(void){return radio_ok;}
 static void read_pico_transfer_resume_after_sleep(void){radio_resumes++;}
 static esp_err_t read_pico_sd_flush(void){return flush_error;}
@@ -88,7 +91,7 @@ ui_source=(R/'main/ui/ui_power_dialog.c').read_text()
 code+='\n'.join(line for line in ui_source.splitlines() if line.startswith('static const EpdRect k_'))+'\n'
 for name in ['unsaved_button','ui_power_dialog_set_unsaved','ui_power_dialog_handle']:code+=function('main/ui/ui_power_dialog.c',name)
 code+=r'''
-static void reset(void){prepares=pmu_calls=radio_resumes=presents=final_frames=clears=0;now=0;radio_ok=true;flush_error=prepare_error=clear_error=pmu_result=0;current.prepare_sleep=prepare;}
+static void reset(void){prepares=pmu_calls=radio_resumes=presents=final_frames=clears=0;now=0;radio_ok=pager_idle=true;flush_error=prepare_error=clear_error=pmu_result=pending_error=0;current.prepare_sleep=prepare;}
 int main(void){app_ctx_t ctx={0};
  ui_gesture_event_t tap={.type=UI_GESTURE_TAP,.x0=200,.y0=630};
  ui_power_dialog_set_unsaved(false,false);assert(ui_power_dialog_handle(&tap)!=UI_POWER_ACTION_DISCARD);
@@ -99,9 +102,13 @@ int main(void){app_ctx_t ctx={0};
  tap.y0=300;assert(ui_power_dialog_handle(&tap)==UI_POWER_ACTION_CANCEL);
  ui_power_dialog_set_unsaved(false,true);tap.x0=224;tap.y0=566;assert(ui_power_dialog_handle(&tap)==UI_POWER_ACTION_RESTART);
  reset();prepare_error=ESP_FAIL;run_power_action(&ctx,&current,false,false);assert(prepares==1&&!pmu_calls&&!clears&&!final_frames&&!presents);
+ reset();pending_error=ESP_FAIL;assert(!run_power_action(&ctx,&current,true,false));assert(prepares==1&&!pmu_calls&&!clears&&!final_frames);
+ pending_error=ESP_OK;assert(run_power_action(&ctx,&current,true,false));assert(pmu_calls==1);
  reset();clear_error=ESP_FAIL;run_power_action(&ctx,&current,false,false);assert(prepares==1&&clears==1&&!pmu_calls&&!final_frames&&!presents);
  reset();flush_error=ESP_FAIL;run_power_action(&ctx,&current,false,false);assert(!pmu_calls&&!radio_resumes&&!presents);
  reset();radio_ok=false;assert(app_enter_host_sleep(APP_SLEEP_OFF)==ESP_ERR_INVALID_STATE&&!pmu_calls);
+ reset();pager_idle=false;assert(app_enter_host_sleep(APP_SLEEP_DEEP)==ESP_ERR_INVALID_STATE&&!pmu_calls);
+ assert(app_restart_host()==ESP_ERR_INVALID_STATE&&!pmu_calls);
  reset();pmu_result=1;assert(app_enter_host_sleep(APP_SLEEP_OFF)==ESP_FAIL&&pmu_calls==1&&radio_resumes==1);
  reset();assert(app_enter_host_sleep(APP_SLEEP_OFF)==ESP_ERR_TIMEOUT&&now==5000&&pmu_calls==1&&radio_resumes==1);
  reset();pmu_result=1;assert(app_enter_host_sleep(APP_SLEEP_DEEP)==ESP_FAIL&&pmu_calls==3&&now==400);

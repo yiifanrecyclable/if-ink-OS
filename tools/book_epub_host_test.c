@@ -39,6 +39,24 @@ int main(int argc, char **argv) {
             printf("epub rejection passed: %s\n", argv[a]); continue;
         }
         assert(book_epub_open(argv[a], &book) == ESP_OK && book);
+        if (strstr(argv[a], "good_nested_nav")) {
+            assert(book_epub_navigation_count(book) == 2);
+            assert(book_epub_outline_count(book) == 1 && book_epub_outline_row(book, 1) == 0);
+            assert(book_epub_outline_item(book, 0).children && !book_epub_outline_item(book, 0).expanded);
+            assert(book_epub_subtoc_toggle(book, 0));
+            assert(book_epub_outline_count(book) == 2 && book_epub_outline_entry(book, 1) == 1);
+            book_outline_item_t child = book_epub_outline_item(book, 1);
+            assert(child.depth == 1 && child.number == 0 && !child.children);
+            assert(!strcmp(book_epub_navigation_anchor(book, 1), "two"));
+            html_text_t text = {0};
+            assert(book_epub_load(book, 0, &text) == ESP_OK && text.count == 6);
+            assert(!text.blocks[0].page_break_before && text.blocks[2].page_break_before &&
+                   text.blocks[4].page_break_before);
+            html_text_free(&text);
+            book_epub_close(book);
+            puts("epub NAV excludes landmarks and retains children of unresolved entries");
+            continue;
+        }
         if (strstr(argv[a], "good_authored_preface")) {
             const char *labels[] = {"译者序", "第二章 原书标题", "第一章 原书标题"};
             const char *anchors[] = {"preface", "two", "one"};
@@ -144,6 +162,10 @@ int main(int argc, char **argv) {
                     assert(book_epub_load_target(book, chapter, NULL, source, &offset, &text) == ESP_OK);
                     assert(offset < text.len);
                     assert(text.utf8[offset] == (char)0xe7);
+                    bool page_start = false;
+                    for (size_t j = 0; j < text.count; ++j)
+                        if (text.blocks[j].offset == offset) page_start = text.blocks[j].page_break_before;
+                    assert(page_start);
                     html_text_free(&text);
                 }
             }
@@ -173,6 +195,13 @@ int main(int argc, char **argv) {
         size_t chapters = frontmatter ? 5 : 4;
         assert(book_epub_chapter_count(book) == chapters);
         assert(book_epub_navigation_count(book) == 4);
+        if (strstr(argv[a], "good_paths")) {
+            assert(book_epub_outline_count(book) == 3 && book_epub_outline_item(book, 0).children);
+            assert(book_epub_subtoc_toggle(book, 0));
+            assert(book_epub_outline_count(book) == 4 && book_epub_outline_entry(book, 1) == 1);
+            book_outline_item_t item = book_epub_outline_item(book, 1);
+            assert(item.depth == 1 && item.number == 0);
+        }
         for (size_t i = 0; i < 4; ++i)
             assert(book_epub_navigation_chapter(book, i) == i + (frontmatter ? 1 : 0));
         assert(book_epub_navigation_chapter(book, 4) == SIZE_MAX);

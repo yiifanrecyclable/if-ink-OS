@@ -27,6 +27,7 @@ typedef struct {
     uint64_t free_bytes;
     bool space_valid;
     uint64_t filesystem_bytes;
+    uint64_t card_id; // From the SD CID, only valid on a trusted mount.
     esp_err_t space_error;
     esp_err_t error;
 } read_pico_sd_info_t;

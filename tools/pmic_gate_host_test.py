@@ -32,12 +32,12 @@ typedef int esp_err_t;
 typedef struct {bool ep_mode,ep_output_enable;} epd_ctrl_state_t;
 typedef struct {int vcom_mv,temperature_c;} sy7636a_status_t;
 static uint8_t ioe_output,hardware;
-static bool rails_on,vcom_gated,s_drive_release_retry;
+static bool rails_on,vcom_gated,s_drive_release_retry,s_rails_uncertain;
 static epd_ctrl_state_t *active_state;
 static epd_ctrl_state_t *epd_ctrl_state(void){return active_state;}
 static void *s_ioe,*s_sy;
 static unsigned waits,wait_us,writes;
-static bool power_error,commit_error;
+static bool power_error,commit_error,power_off_error;
 static int fca9555_set_output(void *h,int port,uint8_t value){(void)h;assert(!port);++writes;if(commit_error)return -1;hardware=value;return 0;}
 static void esp_rom_delay_us(unsigned us){++waits;wait_us+=us;}
 static void vTaskDelay(int ticks){(void)ticks;}
@@ -45,12 +45,13 @@ static void esp_rom_gpio_connect_out_signal(int pin,int sig,bool invert,bool oen
 static int sy7636a_read(void *h,sy7636a_status_t *status){(void)h;(void)status;return -1;}
 static int sy7636a_power_on(void *h);
 static int sy7636a_power_off(void *h);
+static void board_poweroff(epd_ctrl_state_t *s);
 """
 unit+='\n'.join(re.findall(r'^#define (?:IOE_MODE|IOE_XOE|IOE_SY_VCOM_EN|VCOM_SETTLE_US)\b.*',source,re.M))+'\n'
 for name in ['ioe_commit','ioe_set','board_set_ctrl','board_poweron','board_poweroff','read_pico_epd_release_drive']:unit+=function(name)+'\n'
 unit+=r"""
 static int sy7636a_power_on(void *h){(void)h;if(power_error)return -1;return ioe_set(IOE_SY_VCOM_EN,true);}
-static int sy7636a_power_off(void *h){(void)h;return ioe_set(IOE_SY_VCOM_EN,false);}
+static int sy7636a_power_off(void *h){(void)h;return power_off_error?-1:ioe_set(IOE_SY_VCOM_EN,false);}
 int main(void){
  epd_ctrl_state_t state={0},mode={.ep_mode=true},output={.ep_output_enable=true};
  active_state=&state;
@@ -73,6 +74,10 @@ int main(void){
  commit_error=false;unsigned before=writes;assert(read_pico_epd_release_drive());assert(writes==before+1);
  assert(!state.ep_mode&&!state.ep_output_enable&&!(hardware&(IOE_MODE|IOE_XOE|IOE_SY_VCOM_EN)));
  before=writes;assert(read_pico_epd_release_drive()&&writes==before);board_poweroff(&state);
+ board_poweron(&state);power_off_error=true;
+ for(int i=0;i<3;++i){board_poweroff(&state);assert(!rails_on&&s_rails_uncertain);}
+ board_poweron(&state);assert(!rails_on&&s_rails_uncertain);
+ power_off_error=false;board_poweroff(&state);assert(!rails_on&&!s_rails_uncertain);
  puts("PASS: VCOM follows masked ep_mode only with powered rails, each rising edge settles for 2 ms, failed power-on and power-off retain gating boundaries");
 }
 """

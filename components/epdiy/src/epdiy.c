@@ -34,8 +34,8 @@ EpdRect epd_full_screen() {
     return area;
 }
 
-void epd_clear() {
-    epd_clear_area(epd_full_screen());
+bool epd_clear(void) {
+    return epd_clear_area(epd_full_screen());
 }
 
 void epd_draw_hline(int x, int y, int length, uint8_t color, uint8_t* framebuffer) {
@@ -478,6 +478,11 @@ void epd_draw_rotated_image(EpdRect image_area, const uint8_t* image_buffer, uin
 
 void epd_poweron() {
     epd_current_board()->poweron(epd_ctrl_state());
+}
+
+bool epd_output_ready(void) {
+    const EpdBoardDefinition *board = epd_current_board();
+    return !board->output_ready || board->output_ready();
 }
 
 void epd_poweroff() {

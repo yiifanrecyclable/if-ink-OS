@@ -379,6 +379,13 @@ static css_style_t style_for(writer_t* w, const char* tag, const char* attrs, co
     size_t class_len = 0, inline_len = 0;
     (void)attr_value(attrs, attrs_end, "class", &classes, &class_len);
     (void)attr_value(attrs, attrs_end, "style", &inline_css, &inline_len);
+    const char *align = NULL;
+    size_t align_len = 0;
+    if (attr_value(attrs, attrs_end, "align", &align, &align_len)) {
+        if (align_len == 6 && !strncasecmp(align, "center", 6)) out.align = HTML_ALIGN_CENTER;
+        else if (align_len == 5 && !strncasecmp(align, "right", 5)) out.align = HTML_ALIGN_RIGHT;
+        else if (align_len == 4 && !strncasecmp(align, "left", 4)) out.align = HTML_ALIGN_LEFT;
+    }
     for (size_t i = 0; i < w->rule_count; ++i) {
         const css_rule_t *rule = &w->rules[i];
         bool matches = (!rule->ancestor[0] && !strcmp(rule->selector, "body")) ||
@@ -971,16 +978,35 @@ static void record_note_region(writer_t *w, const char *name, const char *attrs,
         note_has_rich_content(w);
 }
 
-esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
-                                          const char* css, size_t css_len,
-                                          const char* anchor, size_t source_offset,
-                                          size_t* anchor_offset, html_note_image_probe_fn probe, void *probe_ctx,
-                                          html_text_t* out) {
+static void record_toc_targets(html_toc_target_t *targets, size_t count, size_t source,
+                               const char *attrs, const char *end, size_t offset, bool has_source_targets) {
+    const char *id = NULL;
+    size_t id_len = 0;
+    (void)tag_anchor(attrs, end, &id, &id_len);
+    if (!id_len && !has_source_targets) return;
+    for (size_t i = 0; i < count; ++i) {
+        html_toc_target_t *target = &targets[i];
+        if (target->text_offset != SIZE_MAX) continue;
+        if (source == target->source_offset ||
+            (id_len && target->anchor && strlen(target->anchor) == id_len &&
+             !memcmp(id, target->anchor, id_len))) target->text_offset = offset;
+    }
+}
+
+esp_err_t html_to_blocks_with_toc(const char *html, size_t len, const char *css, size_t css_len,
+                                 const char *anchor, size_t source_offset, size_t *anchor_offset,
+                                 html_note_image_probe_fn probe, void *probe_ctx,
+                                 html_toc_target_t *targets, size_t target_count, html_text_t *out) {
     if (!out) return ESP_ERR_INVALID_ARG;
     *out = (html_text_t){0};
     if (anchor_offset) *anchor_offset = anchor || source_offset != SIZE_MAX ? SIZE_MAX : 0;
     if ((!html && len) || (!css && css_len)) return ESP_ERR_INVALID_ARG;
     if (len > HTML_TEXT_MAX_BYTES) return ESP_ERR_INVALID_SIZE;
+    bool has_source_targets = false;
+    for (size_t i = 0; i < target_count; ++i) {
+        targets[i].text_offset = SIZE_MAX;
+        has_source_targets |= targets[i].source_offset != SIZE_MAX;
+    }
     // CSS 规则表放入 PSRAM，避免嵌套阅读回调占满主任务栈。/ Keep CSS rules in PSRAM instead of the nested reader callback stack.
     writer_t *w = heap_caps_calloc(1, sizeof(*w), PSRAM_CAPS);
     if (!w) return ESP_ERR_NO_MEM;
@@ -1051,6 +1077,7 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                                  name_equal(name, "svg:image") || name_equal(name, "object"))) {
                     char path[HTML_IMAGE_PATH_MAX + 1] = {0};
                     bool object = name_equal(name, "object");
+                    size_t previous_images = w->text.image_count;
                     bool has_path = image_attr(html + at, html + end, object, path);
                     size_t stored = SIZE_MAX;
                     if (has_path && w->stored_images < HTML_IMAGE_MAX) {
@@ -1072,6 +1099,18 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                         }
                     }
                     if (err != ESP_OK) goto fail;
+                    if (w->text.image_count > previous_images) {
+                        size_t offset = w->text.blocks[w->text.count - 1].offset;
+                        if (target_count)
+                            record_toc_targets(targets, target_count, tag_offset, html + at, html + end,
+                                               offset, has_source_targets);
+                        const char *id = NULL;
+                        size_t id_len = 0;
+                        if (anchor_offset && (tag_offset == source_offset ||
+                            (anchor && tag_anchor(html + at, html + end, &id, &id_len) &&
+                             strlen(anchor) == id_len && !memcmp(id, anchor, id_len))))
+                            *anchor_offset = offset;
+                    }
                     if (object) css_track_element(w, name, html + at, html + end, false, self_closing);
                     continue;
                 }
@@ -1091,6 +1130,9 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                 }
                 bool matched = false;
                 size_t next_text = w->text.len + (!w->active && w->text.count ? 1 : 0);
+                if (target_count && !closing && !skip[0] && !declaration)
+                    record_toc_targets(targets, target_count, tag_offset, html + at, html + end,
+                                       next_text, has_source_targets);
                 if (!closing && !skip[0] && anchor_offset) {
                     const char *value = NULL; size_t length = 0;
                     matched = tag_offset == source_offset;
@@ -1133,6 +1175,13 @@ fail:
     html_text_free(&w->text);
     free(w);
     return err;
+}
+
+esp_err_t html_to_blocks_with_css_target(const char *html, size_t len, const char *css, size_t css_len,
+                                        const char *anchor, size_t source_offset, size_t *anchor_offset,
+                                        html_note_image_probe_fn probe, void *probe_ctx, html_text_t *out) {
+    return html_to_blocks_with_toc(html, len, css, css_len, anchor, source_offset, anchor_offset,
+                                  probe, probe_ctx, NULL, 0, out);
 }
 
 esp_err_t html_to_blocks_with_css_anchor(const char* html, size_t len,

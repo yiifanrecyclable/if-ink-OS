@@ -333,11 +333,14 @@ esp_err_t read_pico_pmu_cmd(uint16_t code, const uint8_t* payload, uint8_t plen)
 
 esp_err_t read_pico_pmu_vcom_get(int* out_mv) {
     if (out_mv != NULL) *out_mv = 0;
-    if (!s_ready) return ESP_ERR_NOT_FOUND;
-    if (read_pico_pmu_cmd(PMU_CMD_VCOM_GET, NULL, 0) != ESP_OK) return ESP_ERR_NOT_FOUND;
-    if (s_last_plen < 4 || s_last_payload[2] == 0) return ESP_ERR_NOT_FOUND;
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = read_pico_pmu_cmd(PMU_CMD_VCOM_GET, NULL, 0);
+    if (err != ESP_OK) return err == ESP_ERR_NOT_FOUND ? ESP_ERR_INVALID_RESPONSE : err;
+    if (s_snap.last_op_status != PMU_STATUS_OK || s_last_plen < 4 || s_last_payload[2] > 1)
+        return ESP_ERR_INVALID_RESPONSE;
+    if (s_last_payload[2] == 0) return ESP_ERR_NOT_FOUND;
     int mv = (int)rd16(s_last_payload);
-    if (mv < 500 || mv > 2500 || (mv % 10) != 0) return ESP_ERR_NOT_FOUND;
+    if (mv < 500 || mv > 2500 || (mv % 10) != 0) return ESP_ERR_INVALID_RESPONSE;
     if (out_mv != NULL) *out_mv = mv;
     return ESP_OK;
 }

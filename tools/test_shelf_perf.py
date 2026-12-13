@@ -55,6 +55,14 @@ int main(int argc,char **argv){assert(argc==2);unsigned before=logs();
  if(!strcmp(argv[1],"beta9t"))strcpy(descriptor.version,"0.2.4-beta9t");
  if(!strcmp(argv[1],"beta2t"))strcpy(descriptor.version,"0.2.4-beta2t");
  if(!strcmp(argv[1],"formal"))strcpy(descriptor.version,"0.2.1");
+#ifdef IFINK_NAV_REFRESH_TRACE
+ if(!strcmp(argv[1],"nav6"))strcpy(descriptor.version,"0.2.8-beta.6t");
+ if(!strcmp(argv[1],"nav7"))strcpy(descriptor.version,"0.2.8-beta.7t");
+ if(!strcmp(argv[1],"nav8"))strcpy(descriptor.version,"0.2.8-beta.8t");
+ if(!strcmp(argv[1],"nav9"))strcpy(descriptor.version,"0.2.8-beta.9t");
+ if(!strcmp(argv[1],"nav10"))strcpy(descriptor.version,"0.2.8-beta.10t");
+ if(!strcmp(argv[1],"nav11"))strcpy(descriptor.version,"0.2.8-beta.11t");
+#endif
  if(!strcmp(argv[1],"oom"))test_alloc_fail=true;
  shelf_perf_init();shelf_perf_request(0,123);
  if(!strcmp(argv[1],"r1t3")||!strcmp(argv[1],"r1t4")){
@@ -89,6 +97,13 @@ int main(int argc,char **argv){assert(argc==2);unsigned before=logs();
  shelf_perf_poll(true); // Active capture must not create files.
  assert(logs()==before);
  shelf_perf_loop(false,false,0);test_us+=50000;shelf_perf_loop(true,false,1);
+#ifdef IFINK_NAV_REFRESH_TRACE
+ shelf_perf_loop(false,true,0);
+ shelf_perf_request(2,124);
+ shelf_perf_event(SP_REFRESH_PLAN,1,3,64,1072);
+ for(int i=0;i<2500;++i)shelf_perf_event(SP_REFRESH_TIMING,1,1000,420000,500);
+ if(!strcmp(argv[1],"nav11"))shelf_perf_event(SP_REFRESH_HEATMAP_WHITE,4200,23,37,0);
+#endif
  if(!strcmp(argv[1],"expiry")){test_us+=300000000;shelf_perf_poll(false);}else shelf_perf_finish();
  shelf_perf_poll(false);assert(logs()==before);
  mounted=false;shelf_perf_poll(true);assert(logs()==before);mounted=true;
@@ -154,4 +169,18 @@ with tempfile.TemporaryDirectory(prefix='shelf-perf-',dir=R/'build') as tmp:
   assert stages['enter']['b']=='123';assert ("dropped=0" not in raw)==(mode=='full');assert all(int(x['end_us'])>=int(x['start_us']) for x in rows)
   if mode=='normal':
    previous=logs[0].read_bytes();subprocess.run([str(p/'test'),mode],env=env,check=True);assert logs[0].read_bytes()==previous;assert len(list(card.glob('diagnostics/*.csv')))==2
+ subprocess.run([*cmd[:-2],'-DIFINK_NAV_REFRESH_TRACE=1','-o',str(p/'nav-test')],check=True)
+ for version in (6,7,8,9,10,11):
+  card=p/f'nav{version}';card.mkdir()
+  env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'ASAN_OPTIONS':'detect_leaks=0'}
+  subprocess.run([str(p/'nav-test'),f'nav{version}'],env=env,check=True)
+  raw=(card/f'diagnostics/shelf-perf-beta.{version}t-0001.csv').read_text()
+  assert f'version=0.2.8-beta.{version}t' in raw and 'dropped=0' in raw
+  rows=list(csv.DictReader(io.StringIO('\n'.join(line for line in raw.splitlines() if not line.startswith('#')))))
+  interaction=[r for r in rows if r['stage'] in ('input','refresh_plan','refresh_timing')]
+  assert len(interaction)==2503 and all(r['request']=='1' for r in interaction)
+  assert [(r['a'],r['b']) for r in interaction[:2]]==[('1','0'),('0','1')]
+  if version==11:
+   whitened=[r for r in rows if r['stage']=='refresh_heatmap_white']
+   assert len(whitened)==1 and [whitened[0][key] for key in ('a','b','c','d')]==['4200','23','37','0']
  print('PASS local recorder: real module, exact nested durations, UI owner only, 64KiB bound/drop count, no writes during capture, disabled formal builds/OOM, expiry/manual finish, no-card/USB, fsync retry and non-overwriting names.')

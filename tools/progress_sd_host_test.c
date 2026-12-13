@@ -42,6 +42,16 @@ int main(int argc,char **argv) {
             .pct=(uint8_t)atoi(argv[3]),.byte_off=(uint32_t)atoi(argv[4]),.chapter=2};
         err=book_progress_save(argv[2],&p);
         if(err==ESP_OK) err=book_progress_set_last_path(argv[2]);
+    } else if(!strcmp(argv[1],"archive")) {
+        assert(argc==3);
+        const book_progress_t old={.file_size=3001,.px=48,.pct=46,.byte_off=578,.chapter=3};
+        err=book_progress_archive_conflict(argv[2],&old,UINT64_C(0x123456789abcdef0),1700000000);
+    } else if(!strcmp(argv[1],"retire")) {
+        assert(argc==7);
+        const book_progress_t old={.file_size=(uint32_t)strtoul(argv[5],NULL,10),.px=48,
+            .pct=(uint8_t)atoi(argv[3]),.byte_off=(uint32_t)atoi(argv[4]),.chapter=2,
+            .last_open_s=(uint32_t)strtoul(argv[6],NULL,10)};
+        err=book_progress_retire_conflict(argv[2],&old,0,1700000000);
     } else if(!strcmp(argv[1],"load")) {
         assert(argc==4); book_progress_t p={0};
         if(book_progress_load(argv[2],(uint32_t)strtoul(argv[3],NULL,10),&p)) show(argv[2],&p,NULL);

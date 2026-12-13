@@ -21,6 +21,8 @@
 
 索引词头包含可查的简繁或拼写变体。IF简明中文词典使用 OpenCC 将词头及释义转换为简体，保留繁体查询别名，合并同形词义及其读音。下载目录中的 `NOTICE.txt` 和词典尾部附有署名、许可和加工说明。
 
+简体单字会列出 CC-CEDICT 中对应的去重读音。繁体查询优先保留该字形的读音，例如「發」读 fā，「髮」读 fà。若 TF 卡上已有旧词典，退出查词后，将新版同名文件替换到 `dictionaries/IF简明中文词典.ifdict`。
+
 ## 自制词典
 
 在[网页转换器](https://ifink.revcloud.top/dictionary/)选择一组 StarDict 文件或 UTF-8 TSV，生成 `.ifdict` 后放进 TF 卡的 `dictionaries` 目录。转换在浏览器内完成。

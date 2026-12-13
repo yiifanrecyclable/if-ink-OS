@@ -31,6 +31,7 @@
 #include <strings.h>
 
 #include "app.h"
+#include "app_content_open.h"
 #include "book_store.h"
 #include "book_progress.h"
 #include "document_store.h"
@@ -56,6 +57,7 @@
 #include "ui_standard_font.h"
 #include "standard_font_install.h"
 #include "usb_storage.h"
+#include "pager_session.h"
 #include "transfer_appearance.h"
 
 static const char* TAG = "transfer_page";
@@ -808,7 +810,9 @@ static void queue_usb_start(void) {
 static void on_enter(app_ctx_t* ctx) {
     s_font_wifi = s_wifi_setup_requested && s_font_wifi_requested;
     s_font_wifi_requested = s_font_wifi_returned = false;
+#ifndef IFINK_NAV_REFRESH_TRACE
     shelf_perf_finish();shelf_perf_poll(!usb_storage_active());
+#endif
     (void)ctx;
     if(!usb_storage_active())transfer_appearance_cleanup();
     display_set_bulk_io(true);
@@ -988,7 +992,22 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         }
         if (s_usb_retry_ms && ctx->now_ms - s_usb_retry_ms < 250) return APP_REDRAW_NONE;
         s_usb_retry_ms = ctx->now_ms;
+        if (app_book_flush_pending() != ESP_OK) {
+            s_usb_start_pending = false;
+            ui_snprintf(s_usb_message, sizeof(s_usb_message), "%s", UI_MSG("保存失败，请重试"));
+            return APP_REDRAW_PAGE;
+        }
+        if (!pager_radio_idle()) {
+            s_usb_start_pending = false;
+            ui_snprintf(s_usb_message,sizeof(s_usb_message),"%s",UI_MSG("蓝牙尚未停止，请重试"));
+            return APP_REDRAW_PAGE;
+        }
         operation_log_finish();
+#ifdef IFINK_NAV_REFRESH_TRACE
+        // Keep Wi-Fi transfer in the capture and export before handing the card to USB.
+        shelf_perf_finish();
+        shelf_perf_poll(!usb_storage_active());
+#endif
         esp_err_t err = usb_storage_start();
         if (err == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
         s_usb_start_pending = false;
@@ -1014,7 +1033,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         // 传书模式也应在启动无线电前释放可重建字形，避免内部内存不足。
         // Release rebuildable glyphs before starting the radio for uploads too.
         ttf_font_cache_clear();
-        esp_err_t err = book_store_upload_root(&s_root);
+        esp_err_t err = pager_radio_idle() ? book_store_upload_root(&s_root) : ESP_ERR_INVALID_STATE;
         if (err == ESP_OK) {
             s_media_lost = false;
             s_free = book_store_free_bytes(&s_root);

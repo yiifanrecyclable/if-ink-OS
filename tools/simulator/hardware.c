@@ -56,7 +56,7 @@ int app_index_of(const app_desc_t *a){if(a==&app_onedrive)return 9;if(a==&app_di
 esp_err_t read_pico_sd_get_info(read_pico_sd_info_t *out){
     if(preview_usb_remount_polls){--preview_usb_remount_polls;*out=(read_pico_sd_info_t){0};return ESP_ERR_NOT_FINISHED;}
     if(preview_usb_remount_failed||getenv("PICO_SIM_CARD_ABSENT")){*out=(read_pico_sd_info_t){0};return ESP_ERR_NOT_FOUND;}
-    *out=(read_pico_sd_info_t){.present=true,.mounted=true,.space_valid=true,.filesystem_bytes=8ULL<<30,.capacity_bytes=8ULL<<30,.total_bytes=8ULL<<30,.free_bytes=7ULL<<30};return ESP_OK;
+    *out=(read_pico_sd_info_t){.present=true,.mounted=true,.space_valid=true,.filesystem_bytes=8ULL<<30,.capacity_bytes=8ULL<<30,.total_bytes=8ULL<<30,.free_bytes=7ULL<<30,.card_id=1};return ESP_OK;
 }
 esp_err_t read_pico_sd_read_space(uint64_t *total, uint64_t *available){
     read_pico_sd_info_t info;

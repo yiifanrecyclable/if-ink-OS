@@ -148,7 +148,7 @@ static void banner_editor_draw(uint8_t *fb){
     if(s_quote_preview)ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},s_quote_preview);
     else ui_text_vc(fb,342,206,UI_TEXT_BODY,UI_MSG("预览暂不可用"),EPD_DRAW_ALIGN_CENTER,false);
     epd_fill_rect((EpdRect){s_banner_draft.mode?0:36,356,s_banner_draft.mode?UI_LOCK_WIDTH:612,2},UI_GRAY_SECTION_LINE,fb);
-    banner_heading(fb,404,UI_MSG("Banner区域设置"));
+    banner_heading(fb,404,UI_MSG("横幅编辑"));
     banner_heading(fb,476,UI_MSG("背景"));
     const char *name=strrchr(s_banner_draft.image,'/');name=name?name+1:s_banner_draft.image;
     char shown[sizeof(s_banner_draft.image)+8];ui_snprintf(shown,sizeof(shown),"%s  ›",s_banner_draft.mode?name:UI_MSG("无背景图"));fit_value(shown,360);

@@ -25,8 +25,13 @@ static _Thread_local int s_thread;
 static const void *s_owner;
 static bool owner(void){return &s_thread==s_owner;}
 #endif
+#ifdef IFINK_NAV_REFRESH_TRACE
+#define PERF_COUNT 8192u
+#else
 #define PERF_COUNT 2048u
-#define PERF_WINDOW INT64_C(300000000)
+#endif
+#define PERF_WINDOW_MS 300000
+#define PERF_WINDOW (INT64_C(1000) * PERF_WINDOW_MS)
 typedef struct {uint32_t start_us,end_us,request;uint16_t stage,kind;int32_t a,b,c,d;} record_t;
 _Static_assert(sizeof(record_t)==32,"Local timing records must stay 32 bytes");
 static record_t *s_records;
@@ -49,7 +54,8 @@ static const char *const names[]={"unknown","boot","enter","reuse","scan","roots
 #endif
     , "doc_store", "doc_verify_us", "doc_titles", "doc_progress", "doc_order", "doc_reuse",
       "shelf_cover_batch", "home_recents_cache", "home_history_read", "home_history_paint", "shelf_backfill",
-      "home_banner_paint", "home_featured_paint", "home_books_prepare", "shelf_reader_covers", "progress_snapshot", "recent_index", "shelf_index", "cover_verified_hit"
+      "home_banner_paint", "home_featured_paint", "home_books_prepare", "shelf_reader_covers", "progress_snapshot", "recent_index", "shelf_index", "cover_verified_hit",
+      "refresh_plan", "refresh_state", "refresh_timing", "refresh_diff", "refresh_heatmap_white"
 };
 _Static_assert(sizeof(names)/sizeof(names[0])==SP_STAGE_COUNT,"Timing stage names must match the exported stage IDs");
 static bool enabled(void){return owner()&&s_active;}
@@ -60,7 +66,13 @@ static void record(int kind,int stage,int64_t start,int64_t end,uint32_t request
 void shelf_perf_init(void){
     if(s_records)return;
     const char *v=esp_app_get_description()->version;
-    if(strncmp(v,"0.2.0-r9t",9) && strcmp(v,"0.2.1-beta-r1t2") &&
+    if (
+#ifdef IFINK_NAV_REFRESH_TRACE
+       strcmp(v,"0.2.8-beta.6t") && strcmp(v,"0.2.8-beta.7t") &&
+       strcmp(v,"0.2.8-beta.8t") && strcmp(v,"0.2.8-beta.9t") &&
+       strcmp(v,"0.2.8-beta.10t") && strcmp(v,"0.2.8-beta.11t") &&
+#endif
+       strncmp(v,"0.2.0-r9t",9) && strcmp(v,"0.2.1-beta-r1t2") &&
        strcmp(v,"0.2.1-beta-r1t3") && strcmp(v,"0.2.1-beta-r1t4") &&
        strcmp(v,"0.2.1-beta-r1t5") && strcmp(v,"0.2.1-beta-r1t6") &&
        strcmp(v,"0.2.2-beta-r1t1") && strcmp(v,"0.2.4-beta2t") && strcmp(v,"0.2.4-beta3t") &&
@@ -84,7 +96,13 @@ void shelf_perf_event(shelf_perf_stage_t stage,int a,int b,int c,int d){
     if(!enabled())return;
     int64_t now=esp_timer_get_time();record(0,stage,now,now,s_request,a,b,c,d);
 }
-void shelf_perf_request(int view,int epoch){if(enabled()){++s_request;shelf_perf_event(SP_ENTER,view,epoch,0,0);}}
+void shelf_perf_request(int view,int epoch){
+    if(!enabled())return;
+#ifndef IFINK_NAV_REFRESH_TRACE
+    ++s_request;
+#endif
+    shelf_perf_event(SP_ENTER,view,epoch,0,0);
+}
 shelf_perf_span_t shelf_perf_begin(shelf_perf_stage_t stage,int a,int b){
     if(!enabled())return(shelf_perf_span_t){0};
     return(shelf_perf_span_t){esp_timer_get_time(),s_request,stage,a,b};
@@ -95,6 +113,9 @@ void shelf_perf_end(shelf_perf_span_t *span){
 }
 void shelf_perf_loop(bool pressed,bool released,int points){
     if(!enabled())return;
+#ifdef IFINK_NAV_REFRESH_TRACE
+    if(pressed)++s_request;
+#endif
     int64_t now=esp_timer_get_time();
     if(s_last_loop&&now-s_last_loop>20000)record(1,SP_LOOP_GAP,s_last_loop,now,s_request,0,0,0,0);
     s_last_loop=now;
@@ -121,7 +142,7 @@ void shelf_perf_poll(bool safe){
     const uint8_t *elf=esp_app_get_description()->app_elf_sha256;
     for(unsigned i=0;i<32;++i)snprintf(identity+i*2,3,"%02x",elf[i]);
 #endif
-    bool ok=fprintf(f,"# shelf_perf schema=1 version=%s elf_sha256=%s window_ms=300000 elapsed_us=%lld records=%u dropped=%u\n# source=local measurement build; version and ELF identify tested behavior; no text, filenames or credentials; export occurs after capture\n# kind=span uses explicit start/end, nested spans overlap; loop_gap is an observation, not additive work\nstart_us,end_us,duration_us,kind,stage,request,a,b,c,d\n",version,identity,(long long)(esp_timer_get_time()-s_start),s_count,s_dropped)>0;
+    bool ok=fprintf(f,"# shelf_perf schema=1 version=%s elf_sha256=%s window_ms=%d elapsed_us=%lld records=%u dropped=%u\n# source=local measurement build; version and ELF identify tested behavior; no text, filenames or credentials; export occurs after capture\n# kind=span uses explicit start/end, nested spans overlap; loop_gap is an observation, not additive work\nstart_us,end_us,duration_us,kind,stage,request,a,b,c,d\n",version,identity,PERF_WINDOW_MS,(long long)(esp_timer_get_time()-s_start),s_count,s_dropped)>0;
     for(unsigned i=0;i<s_count&&ok;++i){
         const record_t *r=&s_records[i];
         ok=fprintf(f,"%lu,%lu,%lu,%s,%s,%lu,%ld,%ld,%ld,%ld\n",(unsigned long)r->start_us,(unsigned long)r->end_us,(unsigned long)(r->end_us-r->start_us),r->kind?"span":"event",r->stage<sizeof(names)/sizeof(names[0])?names[r->stage]:"unknown",(unsigned long)r->request,(long)r->a,(long)r->b,(long)r->c,(long)r->d)>0;

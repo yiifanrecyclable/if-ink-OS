@@ -19,6 +19,7 @@ harness = r'''
 #define IRAM_ATTR
 #define NUM_RENDER_THREADS 2
 #define EPD_DRAW_EMPTY_LINE_QUEUE 0x400
+#define EPD_DRAW_POWER_FAILED 0x800
 #define pdFALSE 0
 #define portMAX_DELAY -1
 #define portYIELD_FROM_ISR() ((void)0)
@@ -33,6 +34,7 @@ typedef struct {
 static RenderContext_t *active;
 static frame_done_func_t done_cb;
 static int notifications, joins, phases, mode, failure;
+static bool epd_output_ready(void) { return failure != 3; }
 static void epd_lcd_frame_done_cb(frame_done_func_t cb, void *ctx) {
  done_cb=cb; if (ctx) active=ctx;
 }
@@ -62,13 +64,15 @@ static void vTaskDelay(int ticks) {(void)ticks;}
 '''
 tests = r'''
 int main(void) {
- for (failure=0; failure<3; failure++) {
+ for (failure=0; failure<4; failure++) {
   RenderContext_t ctx={.lines_total=688,.cycle_frames=36,.frame_done=10,
    .feed_done_smphr={11,12},.feed_tasks={0,1}};
   notifications=joins=phases=0;
   lcd_do_update(&ctx);
   assert(mode==0 && !done_cb);
-  if (failure) {
+  if (failure==3) {
+   assert(ctx.error == EPD_DRAW_POWER_FAILED && !phases && !notifications && !joins);
+  } else if (failure) {
    assert(ctx.error & EPD_DRAW_EMPTY_LINE_QUEUE);
    assert(phases==1 && notifications==2 && joins==2);
    assert(ctx.line_queues[0].current==ctx.line_queues[0].last);

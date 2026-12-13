@@ -34,7 +34,7 @@
 #define EPUB_TITLE_CAP 160
 #define EPUB_ENTRY_MAX (4u * 1024u * 1024u)
 #define EPUB_COVER_PAGE_MAX (64u * 1024u)
-#define EPUB_CACHE_VERSION 106u // 重新检查旧索引中的越南语标签。/ Recheck Vietnamese tags in older indexes.
+#define EPUB_CACHE_VERSION 107u
 #define EPUB_META_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
 #define EPUB_CSS_FILE_MAX (128u * 1024u)
@@ -57,11 +57,17 @@ typedef struct {
 typedef struct {
     uint16_t chapter;
     bool valid, visible;
+    uint16_t parent; ///< One-based index of the authored parent, or zero.
     uint16_t subtoc_first; ///< 0 未验证，UINT16_MAX 无子项 / 0 unchecked, UINT16_MAX no children
     uint32_t source_offset; ///< XHTML 起始标签偏移；没有时为 UINT32_MAX / Source tag offset or UINT32_MAX
     const char* title;
     const char* anchor;
 } nav_entry_t;
+typedef struct {
+    uint16_t parent, position, row, number, children;
+    uint8_t depth;
+    bool expanded, shown;
+} outline_entry_t;
 struct book_epub {
     zip_reader_t *zip; ///< ZIP 所有权 / ZIP ownership
     chapter_t *chapters; ///< 按实际章节数分配的 PSRAM 表 / PSRAM table sized to actual spine
@@ -75,6 +81,9 @@ struct book_epub {
     size_t navigation_count; ///< 可见目录条数 / Visible navigation entries
     nav_entry_t *navigation; ///< 独立于 spine 的 NCX/NAV 目录 / Authored TOC, independent of spine
     uint16_t *visible_index; ///< 可见目录位置直接映射 / Direct index for visible navigation
+    outline_entry_t *outline;
+    uint16_t *outline_index;
+    size_t outline_count;
     size_t authored_count;
     size_t navigation_capacity;
     bool body_scanned; ///< 正文编号标题已检查并缓存 / Numbered body headings already indexed
@@ -202,7 +211,7 @@ static bool cache_read_text(book_epub_t* book, FILE* cache, const char** out) {
 
 // 磁盘只存固定宽度元数据，不存指针、bool对象表示或宿主结构体布局。/ Persist fixed-width metadata, never pointers, bool representations or host struct layouts.
 typedef struct {int32_t zip_index;uint32_t offset;uint8_t flags,reserved[3];} cache_chapter_t;
-typedef struct {uint32_t source_offset;uint16_t chapter;uint8_t flags,reserved;} cache_nav_t;
+typedef struct {uint32_t source_offset;uint16_t chapter,parent;uint8_t flags,reserved[3];} cache_nav_t;
 static bool epub_cache_load(const char* source, book_epub_t* book) {
     char path[112]; book_index_cache_header_t key;
     if (!book_index_cache_prepare(source, "epub", EPUB_CACHE_VERSION, path, sizeof(path), &key)) return false;
@@ -239,9 +248,9 @@ static bool epub_cache_load(const char* source, book_epub_t* book) {
         cache_nav_t entry;
         ok=fread(&entry,sizeof(entry),1,cache)==1;
         if(!ok)break;
-        if(entry.flags>3){ok=false;break;}
+        if(entry.flags>3 || entry.parent > i){ok=false;break;}
         book->navigation[i]=(nav_entry_t){.chapter=entry.chapter,.source_offset=entry.source_offset,
-            .valid=(entry.flags&1)!=0,.visible=(entry.flags&2)!=0};
+            .parent=entry.parent,.valid=(entry.flags&1)!=0,.visible=(entry.flags&2)!=0};
         ok = cache_read_text(book, cache, &book->navigation[i].title) &&
              cache_read_text(book, cache, &book->navigation[i].anchor);
     }
@@ -298,7 +307,7 @@ static void epub_cache_save(const char* source, const book_epub_t* book) {
     }
     for (size_t i = 0; ok && i < book->authored_count; ++i) {
         const nav_entry_t *n=&book->navigation[i];
-        cache_nav_t entry={.chapter=n->chapter,.source_offset=n->source_offset,
+        cache_nav_t entry={.chapter=n->chapter,.source_offset=n->source_offset,.parent=n->parent,
             .flags=(n->valid?1:0)|(n->visible?2:0)};
         ok = fwrite(&entry, sizeof(entry), 1, cache) == 1 &&
              cache_write_text(cache, book->navigation[i].title) &&
@@ -742,7 +751,8 @@ static void assign_title(book_epub_t *book, const int16_t *chapter_by_zip,
             anchor[used] = 0;
             entry->anchor = text_intern_cap(book, anchor, sizeof(anchor));
         }
-        entry->valid = true;
+        entry->valid = entry->title && entry->anchor;
+        if (!entry->valid) return;
         if (!book->chapters[i].titled ||
             (front_matter_title(book->chapters[i].title) && !front_matter_title(title))) {
             book->chapters[i].title = text_intern_cap(book, title, EPUB_TITLE_CAP);
@@ -760,12 +770,9 @@ typedef struct {
 } nav_node_t;
 static bool nav_is_toc(token_t t) {
     char value[128];
-    if (!attribute(t, "epub:type", value, sizeof(value))) return false;
-    if (word(value, "toc")) return true;
-    if (!attribute(t, "type", value, sizeof(value))) return false;
-    if (word(value, "toc")) return true;
-    if (!attribute(t, "role", value, sizeof(value))) return false;
-    return word(value, "doc-toc");
+    return (attribute(t, "epub:type", value, sizeof(value)) && word(value, "toc")) ||
+           (attribute(t, "type", value, sizeof(value)) && word(value, "toc")) ||
+           (attribute(t, "role", value, sizeof(value)) && word(value, "doc-toc"));
 }
 static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx) {
     char *text; size_t len; esp_err_t err = load_entry(book, zip_find(book->zip, path), &text, &len);
@@ -810,7 +817,9 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
     // Keep the TOC rollback bitmap in PSRAM: this call runs under the UI task.
     // 目录回退位图放在 PSRAM，避免和界面事件栈叠加。
     unsigned char *previously_titled = psram(EPUB_CHAPTER_MAX / 8);
-    if (!previously_titled) {
+    uint16_t *remap = psram(EPUB_NAV_MAX * sizeof(*remap));
+    if (!previously_titled || !remap) {
+        free(remap); free(previously_titled);
         free(chapter_by_zip); free(nodes); free(text);
         return ESP_ERR_NO_MEM;
     }
@@ -818,6 +827,9 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
     for (size_t i = 0; i < book->count; ++i) if (book->chapters[i].titled) previously_titled[i / 8] |= (unsigned char)(1u << (i % 8));
     size_t original_count = book->authored_count;
     size_t count = 0, toc_depth = 0; bool fallback_used = false;
+    uint16_t list_item[EPUB_XML_DEPTH] = {0};
+    uint8_t list_depth[EPUB_XML_DEPTH];
+    size_t list_count = 0;
     xml_t xml; xml_reader(&xml, text, len); token_t t;
     while (xml_next(&xml, &t)) {
         if (!ncx && t.kind == XML_OPEN && local_name(t.name, "nav")) {
@@ -827,6 +839,14 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
             }
         }
         if (!ncx && t.kind == XML_CLOSE && t.depth == toc_depth) toc_depth = 0;
+        if (!ncx && toc_depth && local_name(t.name, "li")) {
+            if (t.kind == XML_OPEN && !t.empty && list_count < EPUB_XML_DEPTH) {
+                list_depth[list_count] = (uint8_t)t.depth;
+                list_item[list_count++] = 0;
+            } else if (t.kind == XML_CLOSE && list_count && t.depth == list_depth[list_count - 1]) {
+                --list_count;
+            }
+        }
         bool node_open = t.kind == XML_OPEN && (ncx ? local_name(t.name, "navPoint") : toc_depth && local_name(t.name, "a"));
         if (node_open) {
             if (count == EPUB_XML_DEPTH || book->authored_count == EPUB_NAV_MAX) { xml.failed = true; break; }
@@ -835,6 +855,15 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
             node->slot = book->authored_count++;
             memset(&book->navigation[node->slot], 0, sizeof(*book->navigation));
             book->navigation[node->slot].source_offset = UINT32_MAX;
+            if (ncx && count > 1) book->navigation[node->slot].parent = (uint16_t)(nodes[count - 2].slot + 1);
+            if (!ncx && list_count) {
+                for (size_t i = list_count - 1; i > 0; --i) {
+                    if (!list_item[i - 1]) continue;
+                    book->navigation[node->slot].parent = list_item[i - 1];
+                    break;
+                }
+                if (!list_item[list_count - 1]) list_item[list_count - 1] = (uint16_t)(node->slot + 1);
+            }
             if (!ncx) { node->label_depth = t.depth; if (!attribute(t, "href", node->href, sizeof(node->href))) { xml.failed = true; break; } }
             if (t.empty) --count;
             continue;
@@ -852,8 +881,8 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
             assign_title(book, chapter_by_zip, path, node->href, node->title, node->slot); --count;
         }
     }
-    if (xml.failed) {
-        err = ESP_ERR_INVALID_ARG;
+    if (xml.failed || err != ESP_OK) {
+        if (xml.failed) err = ESP_ERR_INVALID_ARG;
         book->authored_count = original_count;
         // 损坏目录不留下部分命名，确保备用目录可完整接管。/ A broken TOC leaves no partial labels so fallback navigation can take over fully.
         for (size_t i = 0; i < book->count; ++i) if (!(previously_titled[i / 8] & (1u << (i % 8)))) {
@@ -866,11 +895,17 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
     }
     if (err == ESP_OK) {
         size_t write = original_count;
-        for (size_t i = original_count; i < book->authored_count; ++i)
-            if (book->navigation[i].valid) book->navigation[write++] = book->navigation[i];
+        for (size_t i = original_count; i < book->authored_count; ++i) {
+            nav_entry_t entry = book->navigation[i];
+            if (entry.parent > original_count) entry.parent = remap[entry.parent - 1];
+            remap[i] = entry.parent;
+            if (!entry.valid) continue;
+            remap[i] = (uint16_t)(write + 1);
+            book->navigation[write++] = entry;
+        }
         book->authored_count = write;
     }
-    free(previously_titled); free(chapter_by_zip); free(nodes); free(text); return err;
+    free(remap); free(previously_titled); free(chapter_by_zip); free(nodes); free(text); return err;
 }
 
 // 统计正式目录覆盖的正文文件；不完整 NCX 不能仅凭首条有效项屏蔽更完整的 NAV。
@@ -918,6 +953,8 @@ static bool navigation_same_target(const nav_entry_t *a, const nav_entry_t *b,
 static void navigation_merge(book_epub_t *book, book_epub_t *nav_book) {
     nav_entry_t *ncx = book->navigation;
     size_t ncx_count = book->authored_count;
+    uint16_t *ncx_map = heap_caps_calloc(ncx_count, sizeof(*ncx_map), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!ncx_map) return;
     book->navigation = nav_book->navigation;
     book->authored_count = nav_book->authored_count;
     book->navigation_capacity = nav_book->navigation_capacity;
@@ -926,15 +963,22 @@ static void navigation_merge(book_epub_t *book, book_epub_t *nav_book) {
     for (size_t i = 0; i < ncx_count && book->authored_count < EPUB_NAV_MAX; ++i) {
         const nav_entry_t *candidate = &ncx[i];
         if (!candidate->valid) continue;
+        uint16_t parent = candidate->parent ? ncx_map[candidate->parent - 1] : 0;
         size_t ncx_entries = navigation_entries_for_chapter(ncx, ncx_count, candidate->chapter);
         size_t nav_entries = navigation_entries_for_chapter(book->navigation,
                                                             book->authored_count, candidate->chapter);
         bool duplicate = false;
         for (size_t j = 0; j < book->authored_count; ++j) {
             if (navigation_same_target(candidate, &book->navigation[j], ncx_entries, nav_entries)) {
+                if (!candidate->anchor[0] && !book->navigation[j].anchor[0] &&
+                    ncx_entries > 1 && nav_entries > 1 && strcmp(candidate->title, book->navigation[j].title))
+                    continue;
+                uint16_t nav_parent = book->navigation[j].parent;
                 // 同一文件只有一项时，优先保留带锚点的链接。/ Keep the explicit fragment when only one entry exists per file.
                 if (candidate->anchor[0] || !book->navigation[j].anchor[0])
                     book->navigation[j] = *candidate;
+                book->navigation[j].parent = nav_parent ? nav_parent : parent <= j ? parent : 0;
+                ncx_map[i] = (uint16_t)(j + 1);
                 duplicate = true;
                 break;
             }
@@ -947,15 +991,28 @@ static void navigation_merge(book_epub_t *book, book_epub_t *nav_book) {
             book->navigation = ncx;
             book->authored_count = ncx_count;
             book->navigation_capacity = ncx_count;
+            free(ncx_map);
             return;
         }
-        size_t at = 0;
-        while (at < book->authored_count && book->navigation[at].chapter <= candidate->chapter) ++at;
+        size_t at = parent;
+        for (size_t j = parent; j < book->authored_count; ++j) {
+            uint16_t ancestor = book->navigation[j].parent;
+            while (ancestor && ancestor != parent) ancestor = book->navigation[ancestor - 1].parent;
+            if (parent ? ancestor == parent : book->navigation[j].chapter <= candidate->chapter)
+                at = j + 1;
+        }
+        for (size_t j = 0; j < book->authored_count; ++j)
+            if (book->navigation[j].parent > at) ++book->navigation[j].parent;
+        for (size_t j = 0; j < i; ++j)
+            if (ncx_map[j] > at) ++ncx_map[j];
         memmove(book->navigation + at + 1, book->navigation + at,
                 (book->authored_count - at) * sizeof(*book->navigation));
         book->navigation[at] = *candidate;
+        book->navigation[at].parent = parent;
+        ncx_map[i] = (uint16_t)(at + 1);
         ++book->authored_count;
     }
+    free(ncx_map);
     free(ncx);
 }
 
@@ -1031,6 +1088,7 @@ void book_epub_close(book_epub_t *book) {
         book_index_cache_write_language(book->source_path, book->language);
     zip_close(book->zip); text_pool_free(book); free(book->visible_index); free(book->navigation);
     free(book->subtoc_prefix); free(book->subtoc_items);
+    free(book->outline_index); free(book->outline);
     free(book->manifest_html); free(book->chapters); free(book);
 }
 size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
@@ -1350,6 +1408,51 @@ static void body_headings_prepare(book_epub_t *book) {
     if (book->source_path[0]) epub_cache_save(book->source_path, book);
 }
 
+static void outline_refresh(book_epub_t *book) {
+    book->outline_count = 0;
+    for (size_t i = 0; i < book->authored_count; ++i) {
+        outline_entry_t *entry = &book->outline[i];
+        if (!entry->position) continue;
+        outline_entry_t *parent = entry->parent ? &book->outline[entry->parent - 1] : NULL;
+        entry->shown = !parent || (parent->shown && parent->expanded);
+        if (!entry->shown) {
+            entry->row = parent->row;
+            continue;
+        }
+        book->outline_index[book->outline_count++] = (uint16_t)(entry->position - 1);
+        entry->row = (uint16_t)book->outline_count;
+    }
+}
+
+static void outline_prepare(book_epub_t *book) {
+    bool nested = false;
+    for (size_t i = 0; i < book->authored_count; ++i)
+        if (book->navigation[i].visible && book->navigation[i].parent) { nested = true; break; }
+    if (!nested || !book->visible_index) return;
+    book->outline = heap_caps_calloc(book->authored_count, sizeof(*book->outline), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    book->outline_index = psram(book->navigation_count * sizeof(*book->outline_index));
+    if (!book->outline || !book->outline_index) {
+        free(book->outline); book->outline = NULL;
+        free(book->outline_index); book->outline_index = NULL;
+        return;
+    }
+    uint16_t root_number = 0;
+    for (size_t i = 0; i < book->navigation_count; ++i) {
+        size_t raw = book->visible_index[i];
+        outline_entry_t *entry = &book->outline[raw];
+        entry->position = (uint16_t)(i + 1);
+        uint16_t parent = book->navigation[raw].parent;
+        while (parent && !book->navigation[parent - 1].visible) parent = book->navigation[parent - 1].parent;
+        entry->parent = parent;
+        if (parent) {
+            outline_entry_t *group = &book->outline[parent - 1];
+            entry->number = group->children++;
+            entry->depth = (uint8_t)(group->depth + 1);
+        } else entry->number = ++root_number;
+    }
+    outline_refresh(book);
+}
+
 static void navigation_prepare(book_epub_t *book) {
     if (!book || book->navigation_ready) return;
     body_headings_prepare(book);
@@ -1366,6 +1469,7 @@ static void navigation_prepare(book_epub_t *book) {
             }
         }
         if (book->navigation_count) {
+            outline_prepare(book);
             book->navigation_ready = true;
             return;
         }
@@ -1425,6 +1529,33 @@ static nav_entry_t *navigation_entry(book_epub_t *book, size_t position) {
     return NULL;
 }
 
+static outline_entry_t *outline_entry(book_epub_t *book, size_t position) {
+    navigation_prepare(book);
+    return book && book->outline && position < book->navigation_count ?
+        &book->outline[book->visible_index[position]] : NULL;
+}
+
+size_t book_epub_outline_count(book_epub_t *book) {
+    size_t count = book_epub_navigation_count(book);
+    return book && book->outline ? book->outline_count : count;
+}
+
+size_t book_epub_outline_entry(book_epub_t *book, size_t row) {
+    size_t count = book_epub_outline_count(book);
+    return row >= count ? SIZE_MAX : book->outline ? book->outline_index[row] : row;
+}
+
+size_t book_epub_outline_row(book_epub_t *book, size_t position) {
+    const outline_entry_t *entry = outline_entry(book, position);
+    return entry ? (size_t)entry->row - 1 : position;
+}
+
+book_outline_item_t book_epub_outline_item(book_epub_t *book, size_t position) {
+    const outline_entry_t *entry = outline_entry(book, position);
+    return entry ? (book_outline_item_t){entry->depth, entry->number, entry->children != 0, entry->expanded} :
+        (book_outline_item_t){.number = (unsigned)(position + 1)};
+}
+
 // 只补正式分部之间独立 XHTML 的开头题头；原目录及内部坐标不变。
 // Supplement leading headings in separate XHTML files between authored section boundaries.
 static size_t subtoc_end(book_epub_t *book, const nav_entry_t *parent) {
@@ -1446,6 +1577,12 @@ bool book_epub_subtoc_expandable(book_epub_t *book, size_t position) {
 enum { SUBTOC_PREFIX_BYTES = 8192 };
 
 bool book_epub_subtoc_toggle(book_epub_t *book, size_t position) {
+    outline_entry_t *outline = outline_entry(book, position);
+    if (outline && outline->children) {
+        outline->expanded = !outline->expanded;
+        outline_refresh(book);
+        return true;
+    }
     if (!book_epub_subtoc_expandable(book, position)) return false;
     if (book->subtoc_parent == position && book->subtoc_items) {
         book->subtoc_open = !book->subtoc_open;
@@ -1514,6 +1651,7 @@ static bool subtoc_child_heading(book_epub_t *book, size_t chapter, char title[B
 }
 
 book_subtoc_update_t book_epub_subtoc_probe(book_epub_t *book, size_t position) {
+    if (book_epub_outline_item(book, position).children) return BOOK_SUBTOC_IDLE;
     nav_entry_t *entry = navigation_entry(book, position);
     if (!entry || entry->subtoc_first) return BOOK_SUBTOC_IDLE;
     size_t limit = subtoc_end(book, entry);
@@ -1738,6 +1876,49 @@ static int chapter_entry(book_epub_t *book, size_t chapter) {
     return book->manifest_html[index / 8] & (1u << (index % 8)) ? (int)index : -1;
 }
 
+static bool has_page_target(const nav_entry_t *entry, size_t chapter) {
+    return entry->chapter == chapter && entry->valid &&
+           (entry->anchor[0] || entry->source_offset != UINT32_MAX) &&
+           !front_matter_title(entry->title);
+}
+
+static html_toc_target_t *chapter_page_targets(const book_epub_t *book, size_t chapter, size_t *count) {
+    *count = 0;
+    for (size_t i = 0; i < book->authored_count; ++i)
+        if (has_page_target(&book->navigation[i], chapter)) ++*count;
+    if (!*count) return NULL;
+    html_toc_target_t *targets = psram(*count * sizeof(*targets));
+    if (!targets) { *count = 0; return NULL; }
+    size_t next = 0;
+    for (size_t i = 0; i < book->authored_count; ++i) {
+        const nav_entry_t *entry = &book->navigation[i];
+        if (!has_page_target(entry, chapter)) continue;
+        targets[next++] = (html_toc_target_t){.anchor = entry->anchor,
+            .source_offset = entry->source_offset == UINT32_MAX ? SIZE_MAX : entry->source_offset};
+    }
+    return targets;
+}
+
+static void mark_toc_pages(html_text_t *text, const html_toc_target_t *targets, size_t count,
+                           size_t *anchor_offset) {
+    size_t destination = anchor_offset ? *anchor_offset : SIZE_MAX;
+    for (size_t i = 0; i < count; ++i) {
+        size_t offset = targets[i].text_offset;
+        if (offset >= text->len) continue;
+        size_t lo = 0, hi = text->count;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            const blk_t *block = &text->blocks[mid];
+            if (block->offset + block->len <= offset) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == text->count) continue;
+        blk_t *block = &text->blocks[lo];
+        block->page_break_before = true;
+        if (destination == offset) *anchor_offset = block->offset;
+    }
+}
+
 esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
                                 size_t source_offset, size_t *anchor_offset, html_text_t *out) {
     if (!out) return ESP_ERR_INVALID_ARG;
@@ -1750,8 +1931,12 @@ esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
     const char *path = zip_entry_name(book->zip, entry);
     char *css = chapter_css(book, path, text, len, &css_len);
     note_image_probe_t probe = {.book = book, .chapter_path = path, .remaining = 16, .last_entry = -1};
-    err = html_to_blocks_with_css_target(text, len, css, css_len,
-                                         anchor, source_offset, anchor_offset, probe_note_image, &probe, out);
+    size_t target_count = 0;
+    html_toc_target_t *targets = chapter_page_targets(book, i, &target_count);
+    err = html_to_blocks_with_toc(text, len, css, css_len, anchor, source_offset, anchor_offset,
+                                probe_note_image, &probe, targets, target_count, out);
+    if (err == ESP_OK) mark_toc_pages(out, targets, target_count, anchor_offset);
+    free(targets);
     free(css); free(text); return err;
 }
 esp_err_t book_epub_load_anchor(book_epub_t *book, size_t i, const char *anchor,

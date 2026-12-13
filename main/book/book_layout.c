@@ -786,6 +786,11 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
         size_t visible = skip_image_spacing(off);
         if (visible != off) { off = visible; continue; }
         const blk_t* block = block_at(off);
+        if (block && block->page_break_before && off == block->offset && off != s_pages[s_count - 1]) {
+            if (!append_page(off)) goto fail;
+            used = 0;
+            column = 0;
+        }
         if (s_markdown && block && block->table_columns && off == block->offset) {
             size_t first = (size_t)(block-s_blocks), last = first+1;
             while (last < s_block_count && s_blocks[last].table_id == block->table_id &&

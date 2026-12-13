@@ -60,8 +60,16 @@ enum EpdDrawError e0470_update_content_departure(EpdiyHighlevelState* hl, EpdRec
     EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
     const EpdWaveform* nav, bool clean_navigation, const EpdRect* old_regions, unsigned region_count);
 
+#ifdef IFINK_NAV_HEATMAP_WHITE
+void e0470_capture_home_heatmap(EpdiyHighlevelState *hl, EpdRect cell, int x_step, int y_step,
+                                int columns, int rows);
+void e0470_discard_home_heatmap(void);
+#endif
+
 /// 主体和底栏在同一轮完整清理。/ Clean both the body and footer in the same scan.
 enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect navigation);
+enum EpdDrawError e0470_update_navigation_body_clean(EpdiyHighlevelState *hl, EpdRect area,
+    EpdRect body, EpdRect navigation, const EpdWaveform *soft, const EpdWaveform *nav);
 
 #ifdef __cplusplus
 }

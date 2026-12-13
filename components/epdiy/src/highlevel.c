@@ -11,6 +11,13 @@
 
 #include "epd_highlevel.h"
 #include "epdiy.h"
+#ifdef IFINK_NAV_REFRESH_TRACE
+#include "display_nav_trace.h"
+#define TRACE_HL_TIMING(diff, draw, copy) display_trace_timing(DISPLAY_TRACE_HIGHLEVEL, \
+    (int)(diff)*1000, (int)(draw)*1000, (int)(copy)*1000)
+#else
+#define TRACE_HL_TIMING(diff, draw, copy) ((void)0)
+#endif
 
 #ifndef _swap_int
 #define _swap_int(a, b) \
@@ -132,6 +139,7 @@ enum EpdDrawError epd_hl_update_screen_full(
 
     uint32_t t3 = esp_timer_get_time() / 1000;
     hl_record_timing(t1 - ts, t2 - t1, t3 - t2);
+    TRACE_HL_TIMING(t1 - ts, t2 - t1, t3 - t2);
     ESP_LOGI(
         "epdiy",
         "full diff: %dms, draw: %dms, buffer update: %dms, total: %dms",
@@ -147,6 +155,7 @@ enum EpdDrawError epd_hl_update_screen_from_white(
     EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature
 ) {
     assert(state != NULL);
+    if (!epd_output_ready()) return EPD_DRAW_POWER_FAILED;
     memset(state->back_fb, 0xFF, (size_t)epd_width() / 2 * epd_height());
     return epd_hl_update_screen_full(state, mode, temperature);
 }
@@ -209,6 +218,9 @@ static enum EpdDrawError hl_update_area(
         state->dirty_lines,
         state->dirty_columns
     );
+#ifdef IFINK_NAV_REFRESH_TRACE
+    const int changed_width = diff_area.width, changed_height = diff_area.height;
+#endif
 
     if (force_full) {
         int x_start, x_stop;
@@ -226,9 +238,12 @@ static enum EpdDrawError hl_update_area(
 
     if (diff_area.height == 0 || diff_area.width == 0) {
         epd_leading_skip_discard();
+        TRACE_HL_TIMING(esp_timer_get_time() / 1000 - ts, 0, 0);
+#ifdef IFINK_NAV_REFRESH_TRACE
+        display_trace_diff(0, 0, 0, EPD_DRAW_SUCCESS);
+#endif
         return EPD_DRAW_SUCCESS;
     }
-
     uint32_t t1 = esp_timer_get_time() / 1000;
 
     diff_area.x = 0;
@@ -285,6 +300,10 @@ static enum EpdDrawError hl_update_area(
 
     uint32_t t3 = esp_timer_get_time() / 1000;
     hl_record_timing(t1 - ts, t2 - t1, t3 - t2);
+    TRACE_HL_TIMING(t1 - ts, t2 - t1, t3 - t2);
+#ifdef IFINK_NAV_REFRESH_TRACE
+    display_trace_diff(changed_width, changed_height, -1, err);
+#endif
 
     ESP_LOGI(
         "epdiy",

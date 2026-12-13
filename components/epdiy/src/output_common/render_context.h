@@ -74,6 +74,10 @@ typedef struct {
     const EpdRect* col_phase_rects;
     int col_phase_rect_count;
     int col_phase_rect_lut;
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    EpdRect white_phase_area;
+    const uint8_t *white_phase_mask;
+#endif
 
     /// Queue of lines prepared for output to the display,
     /// one for each thread.

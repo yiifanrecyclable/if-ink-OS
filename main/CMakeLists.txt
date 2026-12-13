@@ -32,6 +32,9 @@ set(main_requires
     esp_driver_usb_serial_jtag
     esp_app_format
 )
+if("$ENV{IFINK_BLE_PAGER_COMPONENTS}" STREQUAL "ON")
+    list(APPEND main_requires read_pico_ble_pager)
+endif()
 idf_component_register(
     SRCS
         "app_main.c"
@@ -158,6 +161,9 @@ endif()
 if(IFINK_INKBUDDY)
     target_sources(${COMPONENT_LIB} PRIVATE "apps/app_inkbuddy.c" "apps/inkbuddy_wire.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_INKBUDDY=1)
+endif()
+if(IFINK_BLE_PAGER_TEST)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_BLE_PAGER=1)
 endif()
 if(IFINK_DOCUMENT_TIMING)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_DOCUMENT_TIMING=1)

@@ -30,22 +30,35 @@ int book_toc_visible_rows(void) {
     return rows > 0 ? rows : 1;
 }
 
+static book_subtoc_view_t visible_subtoc(size_t *row) {
+    book_subtoc_view_t sub = book_subtoc_view();
+    *row = sub.parent == SIZE_MAX ? SIZE_MAX : book_outline_row(sub.parent);
+    if (*row != SIZE_MAX && book_outline_entry(*row) != sub.parent) {
+        *row = SIZE_MAX;
+        return (book_subtoc_view_t){.parent = SIZE_MAX};
+    }
+    return sub;
+}
+
 size_t book_toc_entry_count(void) {
-    size_t count = book_navigation_count();
-    return book_kind() == BOOK_KIND_EPUB ? count + 1 + book_subtoc_view().count : count;
+    if (book_kind() != BOOK_KIND_EPUB) return book_navigation_count();
+    size_t row;
+    return book_outline_count() + 1 + visible_subtoc(&row).count;
 }
 
 int book_toc_entry_target(size_t index) {
     if (book_kind() != BOOK_KIND_EPUB) return (int)index;
     if (!index) return BOOK_TOC_START;
     --index;
-    book_subtoc_view_t sub = book_subtoc_view();
-    if (index > sub.parent) {
-        size_t child = index - sub.parent - 1;
+    size_t parent_row;
+    book_subtoc_view_t sub = visible_subtoc(&parent_row);
+    if (index > parent_row) {
+        size_t child = index - parent_row - 1;
         if (child < sub.count) return BOOK_TOC_CHILD_BASE + (int)child;
         index -= sub.count;
     }
-    return (int)index;
+    size_t position = book_outline_entry(index);
+    return position == SIZE_MAX ? -1 : (int)position;
 }
 
 static const book_subheading_t *subheading(int target) {
@@ -73,10 +86,26 @@ void book_toc_target_label(int target, char *title, size_t cap) {
 }
 
 const char *book_toc_expander(int target) {
-    if (book_kind() != BOOK_KIND_EPUB || target < 0 || target >= BOOK_TOC_CHILD_BASE ||
-        !book_subtoc_expandable((size_t)target)) return NULL;
+    if (book_kind() != BOOK_KIND_EPUB || target < 0 || target >= BOOK_TOC_CHILD_BASE) return NULL;
+    book_outline_item_t item = book_outline_item((size_t)target);
+    if (item.children) return item.expanded ? "−" : "+";
+    if (!book_subtoc_expandable((size_t)target)) return NULL;
     book_subtoc_view_t sub = book_subtoc_view();
     return (size_t)target != sub.parent ? "+" : sub.pending ? "…" : "−";
+}
+
+unsigned book_toc_target_number(int target) {
+    if (target == BOOK_TOC_START) return 0;
+    if (book_kind() != BOOK_KIND_EPUB) return (unsigned)target + 1;
+    if (target >= BOOK_TOC_CHILD_BASE) return (unsigned)(target - BOOK_TOC_CHILD_BASE);
+    return book_outline_item((size_t)target).number;
+}
+
+int book_toc_target_indent(int target) {
+    if (book_kind() != BOOK_KIND_EPUB || target < 0) return 0;
+    if (target >= BOOK_TOC_CHILD_BASE) return 24;
+    unsigned depth = book_outline_item((size_t)target).depth;
+    return (int)(depth < 3 ? depth : 3) * 24;
 }
 
 int book_toc_compact_title_x(int number_x, int old_title_x, int caption_px) {
@@ -92,11 +121,13 @@ int book_toc_entry_action(size_t index, uint16_t x) {
 }
 
 size_t book_toc_epub_position(size_t authored, size_t chapter) {
-    book_subtoc_view_t sub = book_subtoc_view();
+    size_t parent_row;
+    book_subtoc_view_t sub = visible_subtoc(&parent_row);
     for (size_t i = 0; i < sub.count; ++i)
-        if (sub.items[i].chapter == chapter) return sub.parent + 2 + i;
+        if (sub.items[i].chapter == chapter) return parent_row + 2 + i;
     if (authored == SIZE_MAX) return 0;
-    return authored + 1 + (authored > sub.parent ? sub.count : 0);
+    size_t row = book_outline_row(authored);
+    return row + 1 + (row > parent_row ? sub.count : 0);
 }
 
 int book_toc_pages(size_t chapters) {
@@ -214,16 +245,14 @@ void book_toc_render(uint8_t *fb, size_t chapters, size_t current, int page, con
             size_t index = (size_t)page * rows + row;
             if (index >= chapters) break;
             int target = book_toc_entry_target(index);
-            bool beginning = target == BOOK_TOC_START;
             size_t source_index = book_toc_target_chapter(target);
             if (source_index == SIZE_MAX) break;
             EpdRect r = book_toc_row_rect(row);
             bool selected = index == current;
             epd_fill_rect(r,selected?0xee:UI_GRAY_WHITE,fb);
             toc_border(fb, r, 20, selected);
-            char number[16]; ui_snprintf(number, sizeof(number), "%02u", beginning ? 0 : (unsigned)target + 1);
-            bool child = kind == BOOK_KIND_EPUB && target >= BOOK_TOC_CHILD_BASE;
-            int indent=kind==BOOK_KIND_MARKDOWN?(int)book_markdown_navigation_depth(index)*24:child?24:0;
+            char number[16]; ui_snprintf(number, sizeof(number), "%02u", book_toc_target_number(target));
+            int indent=kind==BOOK_KIND_MARKDOWN?(int)book_markdown_navigation_depth(index)*24:book_toc_target_indent(target);
             int old_title_x = r.x + (kind == BOOK_KIND_EPUB ? 120 : 79);
             int number_x = kind == BOOK_KIND_EPUB ? BOOK_TOC_EPUB_EXPAND_RIGHT + 6 : r.x + 22;
             int caption = ui_text_effective_px(UI_TEXT_CAPTION);
@@ -232,14 +261,14 @@ void book_toc_render(uint8_t *fb, size_t chapters, size_t current, int page, con
                 title_x = book_toc_compact_title_x(number_x, old_title_x, caption);
             if(kind==BOOK_KIND_MARKDOWN){
                 if(book_markdown_navigation_children(index))ui_text_fixed(fb,r.x+22+indent,r.y+(r.height-ui_text_effective_px(UI_TEXT_BODY))/2,ui_text_effective_px(UI_TEXT_BODY),book_markdown_navigation_expanded(index)?"−":"+",EPD_DRAW_ALIGN_LEFT,false);
-            }else if(!child){
+            }else{
                 const char *mark = book_toc_expander(target);
                 if (mark) ui_text_fixed(fb, r.x + 12, r.y+(r.height-caption)/2,
                                          caption, mark, EPD_DRAW_ALIGN_LEFT, false);
                 caption = ui_text_fit_px(UI_TEXT_CAPTION, number, old_title_x-number_x-12, caption);
                 int after_number = number_x + ui_text_fixed_width_px(caption,number) + 12;
                 if (title_x < after_number) title_x = after_number;
-                ui_text_fixed(fb, number_x, r.y+(r.height-caption)/2,
+                ui_text_fixed(fb, number_x+indent, r.y+(r.height-caption)/2,
                               caption, number, EPD_DRAW_ALIGN_LEFT, false);
             }
             char raw[160] = "", label[160];

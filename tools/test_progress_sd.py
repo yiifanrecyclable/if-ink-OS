@@ -56,6 +56,18 @@ with tempfile.TemporaryDirectory(prefix='progress-sd-',dir=R/'build') as tmp:
     assert run('last')==book
     assert not run('load',book,3001)
     assert len(run('list').splitlines())==3
+    recovery=card/'.readpico/records/rp_books'
+    run('archive',book,extra={'PICO_TEST_FSYNC_FAIL':'1'},ok=False)
+    assert not list(recovery.glob('conflict-*'))
+    run('archive',book)
+    archived,=recovery.glob('conflict-*.bin')
+    recovered=archived.read_bytes()
+    assert recovered[:4]==b'IFR1' and recovered[40:48]==b'IFPC\x01\x2e\x30\x00'
+    assert struct.unpack_from('<IIIIQQ',recovered,48)==(3001,3,578,0,0x123456789abcdef0,1700000000)
+    assert recovered[80:]==book.encode()+b'\0'
+    run('archive',book,extra={'PICO_TEST_FSYNC_FAIL':'1'})
+    assert list(recovery.glob('conflict-*'))==[archived] and archived.read_bytes()==recovered
+    assert '62 92' in run('load',book,3000) and run('last')==book
     run('save',new,55,789,2000,extra=failing)
     assert '55 93' in run('load',new,2000) and run('last')==new
     # 短写损坏非最新槽，重启后保留上一个完整位置；下一次重试可修复。
@@ -93,4 +105,16 @@ with tempfile.TemporaryDirectory(prefix='progress-sd-',dir=R/'build') as tmp:
     (store/'seq.a').unlink(missing_ok=True);(store/'seq.b').unlink(missing_ok=True)
     fault={'PICO_TEST_FOPEN_WRITE_FAIL':'/sdcard/.readpico/progress/seq.a'}
     run('save',book,12,100,3000,extra=fault,ok=False)
+    run('save',book,12,100,3000)
+    old_seq=int(run('load',book,3000).split()[2])
+    run('retire',book,12,100,3000,old_seq,extra={'PICO_TEST_FSYNC_FAIL':'1'},ok=False)
+    assert run('load',book,3000).endswith(f'12 {old_seq} 2 100')
+    run('save',book,28,300,3000)
+    new_seq=int(run('load',book,3000).split()[2])
+    run('retire',book,12,100,3000,old_seq)
+    assert run('load',book,3000).endswith(f'28 {new_seq} 2 300')
+    run('retire',book,28,300,3000,new_seq)
+    assert not run('load',book,3000) and book not in run('list',ok=False)
+    assert any(p.read_bytes()[45]==28 for p in recovery.glob('conflict-*.bin'))
+    run('retire',book,28,300,3000,new_seq)
     print('PASS: fresh-process SD resume/recency; NVS unwritable; old-NVS migration; size guards; short-write/sync faults; CRC/tombstones; old/new backups leave progress unchanged; no silent fallback.')

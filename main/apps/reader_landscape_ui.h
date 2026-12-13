@@ -184,9 +184,8 @@ static void draw_wide_toc(app_ctx_t *ctx,uint8_t *fb,int x) {
         char number[16],title[160];
         int target=book_toc_entry_target(at);
         bool epub=book_kind()==BOOK_KIND_EPUB;
-        bool child=epub&&target>=BOOK_TOC_CHILD_BASE;
         const char *expander=book_toc_expander(target);
-        ui_snprintf(number,sizeof(number),"%02u",target==BOOK_TOC_START?0:(unsigned)target+1);
+        ui_snprintf(number,sizeof(number),"%02u",book_toc_target_number(target));
         book_toc_target_label(target,title,sizeof(title));
         for(char *p=title;*p;++p)if((unsigned char)*p<32)*p=' ';
         int number_y=r.y+r.height/2;
@@ -195,15 +194,13 @@ static void draw_wide_toc(app_ctx_t *ctx,uint8_t *fb,int x) {
         int caption=reader_px(UI_TEXT_CAPTION);
         int title_x=book_toc_compact_title_x(number_x,old_title_x,caption);
         if(expander) reader_control_text(fb,r.x+14,number_y,UI_TEXT_CAPTION,expander,EPD_DRAW_ALIGN_LEFT,false);
-        if(!child){
-            int width=old_title_x-number_x-12;
-            int px=ui_text_fit_px(UI_TEXT_CAPTION,number,width,caption);
-            int after_number=number_x+ui_text_fixed_width_px(px,number)+12;
-            if(title_x<after_number)title_x=after_number;
-            wide_text(fb,number_x,number_y,width,px,number,EPD_DRAW_ALIGN_LEFT);
-        }
+        int indent=book_toc_target_indent(target);
+        int width=old_title_x-number_x-12;
+        int px=ui_text_fit_px(UI_TEXT_CAPTION,number,width,caption);
+        int after_number=number_x+ui_text_fixed_width_px(px,number)+12;
+        if(title_x<after_number)title_x=after_number;
+        wide_text(fb,number_x+indent,number_y,width,px,number,EPD_DRAW_ALIGN_LEFT);
         int reserve=at==current?98:0;
-        int indent=child?24:0;
         title_x+=indent;
         wide_text(fb,title_x,r.y+r.height/2,r.x+r.width-title_x-12-reserve,reader_px(UI_TEXT_BODY),title,EPD_DRAW_ALIGN_LEFT);
         if(reserve)reader_control_text(fb,r.x+r.width-10,r.y+r.height/2,UI_TEXT_CAPTION,UI_MSG("当前"),EPD_DRAW_ALIGN_RIGHT,false);

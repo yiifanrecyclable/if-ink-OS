@@ -4,6 +4,9 @@
  */
 #include "book_progress_kv.h"
 #include <string.h>
+esp_err_t records_archive_progress_conflict(const char *key,const void *value,size_t bytes){
+    (void)key;(void)value;(void)bytes;return ESP_OK;
+}
 esp_err_t progress_kv_open(int mode,progress_kv_handle_t *h){memset(h,0,sizeof(*h));return nvs_open("rp_books",mode,&h->legacy);}
 void progress_kv_close(progress_kv_handle_t h){nvs_close(h.legacy);}
 esp_err_t progress_kv_get_blob(progress_kv_handle_t h,const char*k,void*p,size_t*n){return nvs_get_blob(h.legacy,k,p,n);}

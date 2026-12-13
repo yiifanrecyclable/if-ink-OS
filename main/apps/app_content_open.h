@@ -8,6 +8,13 @@
 #pragma once
 
 #include <stdbool.h>
+#include "esp_err.h"
+#ifdef IFINK_BLE_PAGER
+#include "app.h"
+bool app_book_bluetooth_page_ready(void);
+app_redraw_t app_book_bluetooth_turn(app_ctx_t *ctx, int direction);
+bool app_device_settings_bluetooth_visible(void);
+#endif
 
 bool app_book_request_open(const char *path);
 bool app_book_request_open_from_home(const char *path);
@@ -19,6 +26,7 @@ void app_files_request_image_return(void);
 bool app_book_reader_body_visible(void);
 bool app_book_reader_active(void);
 bool app_book_landscape_visible(void);
+esp_err_t app_book_flush_pending(void);
 /// 首页长按请求统一格言编辑；返回首页并独立于状态栏签名。/ Home requests quote editing, separate from the status signature.
 void app_device_settings_request_home_quote(void);
 bool app_device_settings_home_quote_requested(void);

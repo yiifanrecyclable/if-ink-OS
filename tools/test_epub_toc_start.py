@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RENDER = ROOT / "build/simulator/render"
 
 
-def make_book(path, names=None, overrides=None):
+def make_book(path, names=None, overrides=None, ncx=None):
     # Two front pages precede the original NCX. The first is empty.
     names = names or [
         ("blank", "", ""),
@@ -39,7 +39,7 @@ def make_book(path, names=None, overrides=None):
                       f'<package><manifest>{manifest}'
                       '<item id="toc" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
                       f'</manifest><spine toc="toc">{spine}</spine></package>')
-        book.writestr("toc.ncx", f"<ncx><navMap>{nav}</navMap></ncx>")
+        book.writestr("toc.ncx", f"<ncx><navMap>{nav if ncx is None else ncx}</navMap></ncx>")
         for name, heading, _ in names:
             body = f'<h1 id="start">{heading}</h1><p>测试正文。</p>' if heading else ""
             if overrides and name in overrides:
@@ -53,6 +53,11 @@ def tap(x, y):
 
 def wide_tap(x, y, reverse):
     return tap(y, 1215 - x) if reverse else tap(683 - y, x)
+
+
+def navpoint(title, anchor, children=""):
+    return (f"<navPoint><navLabel><text>{title}</text></navLabel>"
+            f'<content src="body.xhtml#{anchor}"/>{children}</navPoint>')
 
 
 with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") as temp:
@@ -76,6 +81,13 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") a
         "appendix": '<h2 id="appendix">附录 小故事</h2><p>测试正文。</p>',
         "next": "<p>" + "跳转目标之前的文字。" * 400 + '</p><h1 id="start">正文</h1><p>测试正文。</p>',
     })
+    make_book(card / "books/Nested.epub", [("body", "", "")], {
+        "body": '<h1 id="one">前言</h1><p>正文甲。</p><span id="one-a"></span>'
+        '<p align="center">第一节</p><p>正文乙。</p>'
+        '<h3 id="one-b">第二节</h3><p>正文丙。</p>'
+        '<h1 id="two">下篇</h1><p>正文丁。</p><h2 id="two-a">第三节</h2><p>正文戊。</p>',
+    }, ncx=navpoint("前言", "one", navpoint("第一节", "one-a") + navpoint("第二节", "one-b")) +
+        navpoint("下篇", "two", navpoint("第三节", "two-a")))
     (work / "build/simulator/titles.txt").touch()
 
     def render(*events, view=2, reverse=False, name="TOC", px=48):
@@ -182,5 +194,34 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="epub-toc-start-") a
         first = render(parent, wide_tap(origin + 300, 242, reverse), reverse=reverse, name="Outline")
         assert first["reader_chapter"] == 4 and first["reader_progress_status"].endswith(" · 第一章"), first
 
+    (nvs / "book_screen").unlink()
+    nested = render(name="Nested")
+    assert nested["toc_rows"] == 3 and nested["toc_count"] == 5, nested
+    first_parent, second_parent_open = tap(60, 259), tap(60, 469)
+    assert render(first_parent, name="Nested")["toc_rows"] == 5
+    assert render(first_parent, second_parent_open, name="Nested")["toc_rows"] == 6
+    assert render(first_parent, second_parent_open, first_parent, name="Nested")["toc_rows"] == 4
+    for screen in (0, 1, 2):
+        (nvs / "book_screen").write_bytes(bytes([screen]))
+        (nvs / "book_vertical").write_bytes(bytes([int(screen == 0)]))
+        start = render(view=1, name="Nested")
+        assert start["pages"] == 5, start
+        if screen:
+            expand, select = wide_tap(60, 114, False), wide_tap(300, 178, False)
+            cover = wide_tap(300, 50, False)
+            next_key = "k,0,0,0,0"
+        else:
+            expand, select = first_parent, tap(300, 329)
+            cover = tap(300, 189)
+            next_key = "k,2,0,0,0"
+        target = render(expand, select, name="Nested")
+        assert target["reader_chapter"] == 0 and target["reader_page"] == 1, target
+        assert target["reader_section_caption"] == "第一节" and not target["reader_note_open"], target
+        resumed = render(view=1, name="Nested")
+        assert resumed["reader_page"] == 1 and resumed["reader_offset"] == target["reader_offset"], resumed
+        turned = render(cover, next_key, name="Nested")
+        assert turned["reader_page"] == 1 and turned["reader_offset"] == target["reader_offset"], turned
+
 print("EPUB TOC: authored preface, first readable page, portrait and both landscape directions passed")
 print("EPUB TOC: supplemental headings, collapse, authored anchors, resume and progress status passed")
+print("EPUB TOC: nested NCX branches and forced fresh pages in portrait, landscape and two columns passed")

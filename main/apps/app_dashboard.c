@@ -90,6 +90,12 @@ typedef struct {
     int heat_title, week_y, grid_y, col_x, col_step, row_step, month_x;
     int recent_rule, recent_title, content_y, list_y, content_end, rows, row_height;
 } home_geometry_t;
+enum { HOME_HEAT_COLS = 7, HOME_HEAT_ROWS = 4, HOME_HEAT_CELL = 44 };
+static EpdRect home_heatmap_cell(home_geometry_t g, int col, int row) {
+    return (EpdRect){g.col_x - HOME_HEAT_CELL / 2 + col * g.col_step,
+                     g.grid_y + row * g.row_step, HOME_HEAT_CELL, HOME_HEAT_CELL};
+}
+
 static home_geometry_t home_geometry(void) {
     home_geometry_t g={0};
     // 日历固定位置和标准字级；七列格子本身以屏幕为中心。/ Fixed calendar metrics; center the seven-cell array on the screen.
@@ -674,13 +680,6 @@ static void prepare_quote_bitmap(void){
         (void)ui_banner_preview_config(&cfg,s_reading_end_day,s_reading_days_valid,&s_quote_bitmap,&fits);
     }
 }
-static void home_exit(app_ctx_t *ctx) {
-    ui_standard_font_leave(STANDARD_FONT_HOME);
-    ui_standard_font_leave(STANDARD_DICTIONARY_HOME);
-    (void)ctx;
-    if (!s_home_prepared_once) s_home_load = HOME_RECENTS;
-}
-
 static void draw_home_banner(uint8_t *fb) {
     SHELF_PERF_SCOPE(banner_paint,SP_HOME_BANNER_PAINT,0,0);
     if(s_quote_bitmap && s_home_load == HOME_READY){ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},s_quote_bitmap);return;}
@@ -694,6 +693,21 @@ static void draw_home_banner(uint8_t *fb) {
 }
 
 #include "dashboard_history_ui.h"
+
+static void home_exit(app_ctx_t *ctx) {
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    if (!s_history_open && s_reading_days_valid &&
+        !ui_standard_font_visible(STANDARD_FONT_HOME) && !ui_standard_font_visible(STANDARD_DICTIONARY_HOME)) {
+        const home_geometry_t g = home_geometry();
+        display_capture_home_heatmap(ctx->hl, home_heatmap_cell(g, 0, 0), g.col_step, g.row_step,
+                                    HOME_HEAT_COLS, HOME_HEAT_ROWS);
+    }
+#endif
+    ui_standard_font_leave(STANDARD_FONT_HOME);
+    ui_standard_font_leave(STANDARD_DICTIONARY_HOME);
+    (void)ctx;
+    if (!s_home_prepared_once) s_home_load = HOME_RECENTS;
+}
 
 static void draw_featured_book(uint8_t *fb, home_geometry_t g) {
     SHELF_PERF_SCOPE(featured_paint,SP_HOME_FEATURED_PAINT,0,0);
@@ -764,11 +778,11 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         int calendar_px=34;
         for (int col = 0; col < 7; ++col)
             ui_text_fixed_vc(fb, g.col_x + col * g.col_step, g.week_y, calendar_px, weekdays[col], EPD_DRAW_ALIGN_CENTER, false);
-        for (int row = 0; row < 4; ++row) {
+        for (int row = 0; row < HOME_HEAT_ROWS; ++row) {
             int month = home_heatmap_row_month(s_reading_end_day, row);
             if (month >= 0) ui_text_fixed_vc(fb, g.month_x, g.grid_y+22+row*g.row_step, calendar_px, home_months[month], EPD_DRAW_ALIGN_RIGHT, false);
-            for (int col = 0; col < 7; ++col) {
-                EpdRect cell = {g.col_x-22+col*g.col_step, g.grid_y+row*g.row_step, 44, 44};
+            for (int col = 0; col < HOME_HEAT_COLS; ++col) {
+                EpdRect cell = home_heatmap_cell(g, col, row);
                 int index = home_heatmap_history_index(s_reading_end_day, row, col);
                 uint8_t gray=index>=0?home_heatmap_gray(s_reading_days[index],target_minutes):0xff;
                 if (index < 0 || !s_reading_days[index]) {
@@ -801,10 +815,13 @@ static bool present(app_ctx_t *ctx, app_redraw_t redraw) {
     if (redraw == APP_REDRAW_AREA) guard_draw_result(ctx->hl, update_display_area_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16, s_area));
     else if (redraw == APP_REDRAW_FULL || s_home_force_full_once) {
         s_home_force_full_once = false;
-        guard_draw_result(ctx->hl, update_display_home_clean(ctx->hl));
+        guard_draw_result(ctx->hl, update_display_home_clean(ctx->hl, redraw != APP_REDRAW_FULL));
     }
-    else guard_draw_result(ctx->hl, update_display_navigation_page(ctx->hl,
-        (EpdRect){0,UI_STATUS_HEIGHT & ~31,UI_LOCK_WIDTH,(UI_NAV_TOP & ~31)-(UI_STATUS_HEIGHT & ~31)},ui_nav_rect()));
+    else {
+        EpdRect art = {0,UI_STATUS_HEIGHT & ~31,UI_LOCK_WIDTH,(UI_NAV_TOP & ~31)-(UI_STATUS_HEIGHT & ~31)};
+        guard_draw_result(ctx->hl, s_history_open ? update_display_navigation_page(ctx->hl,art,ui_nav_rect()) :
+                                                  update_display_root_page(ctx->hl,art,ui_nav_rect()));
+    }
     if (s_home_load != HOME_READY) s_home_next_ms = esp_timer_get_time()/1000 + 180;
     return true;
 }
@@ -861,6 +878,9 @@ static void prepare_home_books(void) {
     }
 }
 static void on_enter(app_ctx_t *ctx) {
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    display_discard_home_heatmap();
+#endif
     (void)ctx;
     s_history_open=false;
     s_home_force_full_once = app_settings_home_full_refresh();

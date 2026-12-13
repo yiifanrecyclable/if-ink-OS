@@ -5,7 +5,7 @@
 /**
  * Lighten / darken picels using the LCD driving method.
  */
-void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color);
+bool epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color);
 
 /**
  * Do a full update cycle with a configured context.

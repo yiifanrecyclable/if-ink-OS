@@ -34,7 +34,10 @@ esp_err_t pico_ota_inspect(const char *path, pico_ota_info_t *info);
 esp_err_t pico_ota_install(const char *path, char *message, size_t message_size);
 
 /// 在硬件与界面启动成功后确认新槽，取消自动回退。/ Confirm a newly booted slot after hardware and UI startup.
-void pico_ota_confirm_running(void);
+esp_err_t pico_ota_confirm_running(void);
+bool pico_ota_needs_boot_check(void);
+esp_err_t pico_ota_reject_running(void);
+bool pico_ota_boot_unconfirmed(void);
 
 #ifdef __cplusplus
 }

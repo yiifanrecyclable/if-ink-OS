@@ -563,12 +563,12 @@ esp_err_t records_erase_all(records_handle_t h){
     record_store_unlock();
     return err;
 }
-// 恢复材料与当前记录隔离；不覆盖第一次留存的旧源。/ Keep recovery material separate and never overwrite the first archived source.
-esp_err_t records_archive_legacy(const char *space,const char *key,nvs_type_t type,const void *value,size_t bytes){
+// 恢复材料与当前记录隔离；只在读回验证后提交。/ Keep recovery material separate and verify it before publishing.
+static esp_err_t archive_value(const char *path,const char *space,const char *key,
+                               nvs_type_t type,const void *value,size_t bytes){
     if(!value||!bytes||bytes>MAX_VALUE)return ESP_ERR_INVALID_ARG;
     if(!ready||!record_store_content_key(space,key)||!ensure(space))return ESP_ERR_INVALID_STATE;
-    char path[192],temp[200];
-    snprintf(path,sizeof(path),ROOT "/%s/recovery-%s.bin",space,key);
+    char temp[200];
     snprintf(temp,sizeof(temp),"%s.tmp",path);
     slot_t old=read_path(path,space,key);
     esp_err_t err=ESP_OK;
@@ -585,6 +585,24 @@ esp_err_t records_archive_legacy(const char *space,const char *key,nvs_type_t ty
         err=check.valid&&check.type==type&&check.bytes==bytes&&!memcmp(check.data,value,bytes)?ESP_OK:ESP_FAIL;
         slot_free(&check);
     }
+    if(err!=ESP_OK)(void)unlink(temp);
+    return err;
+}
+esp_err_t records_archive_legacy(const char *space,const char *key,nvs_type_t type,const void *value,size_t bytes){
+    char path[192];
+    snprintf(path,sizeof(path),ROOT "/%s/recovery-%s.bin",space,key);
+    return archive_value(path,space,key,type,value,bytes);
+}
+esp_err_t records_archive_progress_conflict(const char *key,const void *value,size_t bytes){
+    if(!value||!bytes||bytes>MAX_VALUE)return ESP_ERR_INVALID_ARG;
+    uint64_t id=UINT64_C(14695981039346656037);
+    const uint8_t *data=value;
+    for(size_t i=0;i<bytes;++i)id=(id^data[i])*UINT64_C(1099511628211);
+    char path[192];
+    snprintf(path,sizeof(path),ROOT "/rp_books/conflict-%016llx.bin",(unsigned long long)id);
+    record_store_lock();
+    esp_err_t err=archive_value(path,"rp_books",key,NVS_TYPE_BLOB,value,bytes);
+    record_store_unlock();
     return err;
 }
 esp_err_t records_migrate_key(const char *space,const char *key,nvs_type_t type,const void *value,size_t bytes){

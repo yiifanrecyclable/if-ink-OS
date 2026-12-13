@@ -24,6 +24,10 @@ typedef int esp_err_t;
 typedef enum {BOOK_KIND_TXT, BOOK_KIND_EPUB, BOOK_KIND_MARKDOWN} book_kind_t;
 book_kind_t book_kind(void);
 size_t book_navigation_count(void);
+size_t book_outline_count(void);
+size_t book_outline_entry(size_t row);
+size_t book_outline_row(size_t position);
+book_outline_item_t book_outline_item(size_t position);
 esp_err_t book_navigation_title(size_t position, char *out, size_t cap);
 size_t book_navigation_chapter(size_t position);
 bool book_subtoc_expandable(size_t position);
@@ -73,10 +77,23 @@ static uint8_t system_size = 120;
 static int titles, skip_labels, jump_summary, pager_labels, start_labels, zero_labels, outline_markers, borders;
 static int expansion_x, number_x, number_px, parent_title_x;
 static bool has_subheadings;
+static bool nested, expanded;
+static size_t nav_count=7;
 static size_t nav_shift,seen_sources[8];
 static int seen_count;
 book_kind_t book_kind(void){return kind;}
-size_t book_navigation_count(void){return 7;}
+size_t book_navigation_count(void){return nav_count;}
+size_t book_outline_count(void){return nav_count-(nested&&!expanded);}
+size_t book_outline_entry(size_t row){
+    if(row>=book_outline_count())return SIZE_MAX;
+    return nested&&!expanded&&row>1?row+1:row;
+}
+size_t book_outline_row(size_t position){return nested&&!expanded&&position>=2?position-1:position;}
+book_outline_item_t book_outline_item(size_t position){
+    if(nested&&position==2)return (book_outline_item_t){.depth=1,.number=0};
+    if(nested&&position==1)return (book_outline_item_t){.number=2,.children=true,.expanded=expanded};
+    return (book_outline_item_t){.number=(unsigned)position+1};
+}
 bool book_subtoc_expandable(size_t position){return has_subheadings&&position==1;}
 book_subtoc_view_t book_subtoc_view(void){return (book_subtoc_view_t){.parent=SIZE_MAX};}
 size_t book_markdown_navigation_depth(size_t position){return position==1;}
@@ -130,6 +147,7 @@ size_t book_navigation_chapter(size_t position){return position+nav_shift;}
 int main(void){
     const uint8_t sizes[] = {100,120,140,160};
     const int expected_rows[] = {12,12,12,11};
+    nav_count=39;
     for (int i=0;i<4;++i) {
         system_size=sizes[i];
         int rows=expected_rows[i];
@@ -141,6 +159,7 @@ int main(void){
         assert(book_toc_pages(rows)==1 && book_toc_pages(rows+1)==2);
     }
     system_size=120;
+    nav_count=7;
     assert(book_toc_pages(0)==1);
     assert(book_toc_hit(58,110,0,8)==-1);
     assert(book_toc_entry_count()==8);
@@ -149,6 +168,7 @@ int main(void){
     int second_y=book_toc_row_rect(1).y+5;
     assert(book_toc_hit(100,first_y,0,1)==BOOK_TOC_START);
     assert(book_toc_hit(100,second_y,0,8)==0);
+    nav_count=12;
     assert(book_toc_hit(100,first_y,1,13)==11);
     assert(book_toc_hit(100,second_y,1,13)==-1);
     assert(book_toc_hit(600,1060,0,8)==BOOK_TOC_SKIP_NEXT);
@@ -185,6 +205,17 @@ int main(void){
     assert(start_labels==1 && zero_labels==1);
     book_toc_render_jump(&fb,168,60);
     assert(jump_summary==1);
+    nested=true;
+    nav_count=7;
+    assert(book_toc_entry_count()==7 && book_toc_entry_target(3)==3);
+    assert(book_toc_epub_position(2,2)==2);
+    assert(book_toc_entry_action(2,60)==BOOK_TOC_TOGGLE_BASE+1);
+    assert(book_toc_entry_action(2,90)==1);
+    expanded=true;
+    assert(book_toc_entry_count()==8 && book_toc_entry_target(3)==2);
+    assert(book_toc_target_number(2)==0 && book_toc_target_indent(2)==24);
+    assert(book_toc_epub_position(2,2)==3);
+    nested=false;
     kind=BOOK_KIND_TXT;
     assert(book_toc_entry_count()==7);
     assert(book_toc_hit(342,first_y,0,8)==0);

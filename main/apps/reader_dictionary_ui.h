@@ -170,6 +170,7 @@ static void reader_dictionary_backdrop(uint8_t *fb) {
 }
 
 #include "dictionary_definition_ui.h"
+#include "dictionary_pronunciation_ui.h"
 
 static void draw_reader_dictionary(uint8_t *fb) {
     enum EpdRotation previous = epd_get_rotation();
@@ -186,10 +187,13 @@ static void draw_reader_dictionary(uint8_t *fb) {
     const char *end = definition + strlen(definition);
     bool english = found && dictionary_definition_english(definition);
     int px = s_px * 9 / 10, step = reader_dictionary_line_step(px);
-    int pronunciation_height = s_dictionary.pronunciation[0] ? DICTIONARY_PRONUNCIATION_HEIGHT : 0;
     int title_bottom = DICTIONARY_CONTROLS + reader_dictionary_headword_height();
+    int width = card.width-DICTIONARY_MARGIN*2;
+    const int reading_px = 30;
+    int pronunciation_height = dictionary_pronunciation_layout(NULL,(EpdRect){0,0,width,0},
+                                                               s_dictionary.pronunciation,reading_px);
     int header = title_bottom + pronunciation_height;
-    int available = card.height-header-DICTIONARY_BOTTOM, width = card.width-DICTIONARY_MARGIN*2;
+    int available = card.height-header-DICTIONARY_BOTTOM;
     if (found) app_font_activate_definition(english);
     int dash = english ? ttf_text_width_px(px,"-") : 0;
     unsigned lines = 0;
@@ -281,16 +285,8 @@ static void draw_reader_dictionary(uint8_t *fb) {
         }
         if (switching) ui_draw_icon(fb,right+11,row_y,16,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
     }
-    if (pronunciation_height) {
-        const char *reading = s_dictionary.pronunciation;
-        int size = 34;
-        while (size > 16 && ui_font_text_width_px(size,reading) > width) --size;
-        int above, below;
-        ui_font_measure_line_px(size,reading,&above,&below);
-        ui_font_draw_text_px(fb,card.x+DICTIONARY_MARGIN,
-                             card.y+title_bottom+(pronunciation_height+above-below)/2,
-                             size,reading,EPD_DRAW_ALIGN_LEFT,0,15,false);
-    }
+    dictionary_pronunciation_layout(fb,(EpdRect){card.x+DICTIONARY_MARGIN,card.y+title_bottom,width,0},
+                                    s_dictionary.pronunciation,reading_px);
     if (!found) {
         const char *message = !s_dictionary.name[0] ? UI_MSG("请在设置中安装离线词典") :
             s_dictionary.result == DICTIONARY_INVALID ? UI_MSG("无法读取此词典") : UI_MSG("未找到释义");

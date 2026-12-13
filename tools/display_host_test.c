@@ -23,6 +23,14 @@ static const EpdWaveform *waveform_at_draw;
 static enum EpdDrawError water_result;
 static int water_calls;
 static int release_calls,release_failures,poweroffs;
+static int rail_off_failures;
+static bool rails_remaining;
+bool read_pico_rails_on(void) { return rails_remaining; }
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+static enum EpdDrawError from_white_result;
+int epd_width(void) { return 16; }
+int epd_height(void) { return FB_BYTES / 8; }
+#endif
 
 enum EpdDrawError e0470_page_turn(EpdiyHighlevelState* hl, EpdRect area, e0470_turn_dir_t dir) {
     assert(hl && area.width > 0);
@@ -38,7 +46,22 @@ const EpdWaveform *display_art_waveform(void){return &E0470_WAVEFORM;}
 enum EpdDrawError e0470_page_turn_with_waveform(EpdiyHighlevelState *hl,EpdRect area,e0470_turn_dir_t dir,const EpdWaveform *wave){assert(wave==display_text_waveform());return e0470_page_turn(hl,area,dir);}
 static enum EpdDrawError region_result;
 static int region_calls;
+#ifdef IFINK_NAV_PERIODIC_SETTLE
+static int periodic_calls;
+#endif
 static int navigation_clean_calls;
+#ifdef IFINK_NAV_REGIONAL_CLEAN
+static int body_clean_calls;
+static enum EpdDrawError body_clean_result;
+enum EpdDrawError e0470_update_navigation_body_clean(EpdiyHighlevelState *hl, EpdRect area,
+    EpdRect body, EpdRect nav, const EpdWaveform *soft, const EpdWaveform *nav_wave) {
+    assert(hl && area.y == 0 && area.width == 684 && area.height == 1216);
+    assert(body.x == 0 && body.y == 64 && body.width == 684 && body.y + body.height == nav.y);
+    assert(nav.y == 1136 && nav.height == 80 && soft == display_natural_waveform() && nav_wave == display_art_waveform());
+    ++body_clean_calls;
+    return body_clean_result;
+}
+#endif
 static bool last_navigation_cleanup;
 static unsigned cover_calls, departure_calls;
 enum EpdDrawError e0470_update_regions(EpdiyHighlevelState *hl,EpdRect area,EpdRect art,const EpdWaveform *soft,const EpdWaveform *strong,enum EpdDrawMode mode){
@@ -50,6 +73,12 @@ enum EpdDrawError e0470_update_navigation_regions(EpdiyHighlevelState *hl,EpdRec
     assert(nav_wave==display_art_waveform());
     assert(nav.x==0&&nav.y==1136&&nav.width==684&&nav.height==80);
     last_navigation_cleanup = clean_navigation;
+#ifdef IFINK_NAV_PERIODIC_SETTLE
+    if (art.y == 64) {
+        assert(art.height == 1056 && !clean_navigation && art.y + art.height < nav.y);
+        ++periodic_calls;
+    }
+#endif
     return e0470_update_regions(hl,area,art,soft,strong,MODE_GL16);
 }
 enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState *hl,EpdRect area,EpdRect nav){
@@ -88,9 +117,14 @@ void read_pico_epd_set_pclk(int mhz) { ++clocks; safe_clock = mhz; }
 void read_pico_epd_use_scan(read_pico_epd_scan_t scan) { last_scan = scan; }
 void epd_lcd_set_prefill_lines(int lines) { prefill = lines; }
 void epd_poweron(void) { ++powerons; }
-void epd_poweroff(void) {++poweroffs;}
+void epd_poweroff(void) {
+    ++poweroffs;
+    rails_remaining = rail_off_failures > 0;
+    if (rail_off_failures) --rail_off_failures;
+}
 bool read_pico_epd_release_drive(void){++release_calls;if(release_failures){--release_failures;return false;}return true;}
-void epd_clear(void) { assert(powerons > 0); ++clears; }
+static bool fail_clear;
+bool epd_clear(void) { assert(powerons > 0); ++clears; return !fail_clear; }
 int64_t esp_timer_get_time(void) { return 1000000; }
 
 // 与 highlevel.c:307 相同：该 API 清前缓冲，而不是参考后缓冲。
@@ -128,10 +162,100 @@ enum EpdDrawError epd_hl_update_area_full(EpdiyHighlevelState* hl, enum EpdDrawM
 // Match highlevel.c:142: whiten the back buffer, then force a full update from the target front buffer.
 enum EpdDrawError epd_hl_update_screen_from_white(EpdiyHighlevelState* hl, enum EpdDrawMode mode, int temperature) {
     memset(hl->back_fb, 255, FB_BYTES);
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+    if (from_white_result != EPD_DRAW_SUCCESS) return from_white_result;
+#endif
     return epd_hl_update_screen_full(hl, mode, temperature);
 }
 
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+static void test_unchanged_navigation(void) {
+    uint8_t front[FB_BYTES], back[FB_BYTES];
+    memset(front, 0x77, sizeof(front));
+    memcpy(back, front, sizeof(back));
+    EpdiyHighlevelState hl = {.front_fb=front, .back_fb=back, .waveform=&E0470_WAVEFORM};
+    const EpdRect footer = {0,1136,684,80}, art = {0,128,684,928};
+    const EpdRect cover = {27,151,130,217};
+    for (int i=0; i<APP_UI_FAST_GC16_EVERY*3; ++i)
+        assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS);
+    assert(!region_calls && !body_clean_calls && !powerons && !draws && !clears);
+
+    front[FB_BYTES-1] ^= 0x01;
+    for (int i=1; i<APP_UI_FAST_GC16_EVERY; ++i)
+        assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS);
+    assert(region_calls==APP_UI_FAST_GC16_EVERY-1 && !body_clean_calls);
+
+    memcpy(back,front,sizeof(back));
+    for (int i=0; i<APP_UI_FAST_GC16_EVERY*3; ++i)
+        assert(update_display_navigation_page(&hl,art,footer)==EPD_DRAW_SUCCESS);
+    assert(region_calls==APP_UI_FAST_GC16_EVERY-1 && !navigation_clean_calls);
+    front[FB_BYTES-1] ^= 0x01;
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS);
+#ifdef IFINK_NAV_PERIODIC_SETTLE
+    assert(periodic_calls==1 && !body_clean_calls && !navigation_clean_calls && !draws && !clears);
+    for (int i=0; i<APP_UI_FAST_GC16_EVERY; ++i)
+        assert(update_display_navigation_page(&hl,art,footer)==EPD_DRAW_SUCCESS);
+    assert(periodic_calls==2 && !body_clean_calls && !navigation_clean_calls && !draws && !clears);
+#else
+    assert(body_clean_calls==1 && !draws && !clears);
+#endif
+
+    memcpy(back,front,sizeof(back));
+    display_navigation_clean_next();
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS && last_navigation_cleanup);
+    const EpdRect departing[] = {{36,60,304,64},cover};
+    display_content_cleanup_next(departing,2);
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS && departure_calls==1);
+    assert(update_display_shelf_entry(&hl,art,footer,&cover,1)==EPD_DRAW_SUCCESS && cover_calls==1);
+    display_resume_clean_next();
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS && clears==1 && draws==1);
+    assert(update_display_home_clean(&hl,true)==EPD_DRAW_SUCCESS && navigation_clean_calls==1);
+
+    region_result=EPD_DRAW_OTHER_ERROR;
+    from_white_result=EPD_DRAW_OTHER_ERROR;
+    memset(front,0xff,sizeof(front));
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_OTHER_ERROR);
+    assert(display_resume_clean_pending() && !memcmp(front,back,sizeof(back)));
+    region_result=from_white_result=EPD_DRAW_SUCCESS;
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS);
+    assert(!display_resume_clean_pending() && clears==3 && draws==2);
+    memset(front,0x22,sizeof(front));
+    memset(back,0x44,sizeof(back));
+    region_result=EPD_DRAW_POWER_FAILED;
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_POWER_FAILED);
+    assert(display_resume_clean_pending() && clears==3 && draws==2 && back[0]==0x44);
+    fail_clear=true;
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_POWER_FAILED);
+    assert(display_resume_clean_pending() && clears==4 && draws==2 && back[0]==0x44);
+    fail_clear=false;region_result=EPD_DRAW_SUCCESS;
+    assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS);
+    assert(!display_resume_clean_pending() && clears==5 && draws==3 && !memcmp(front,back,sizeof(back)));
+
+    const EpdRect turn = {0, 0, 16, 16};
+    for (int landscape = 0; landscape <= 1; ++landscape) {
+        water_result = from_white_result = EPD_DRAW_OTHER_ERROR;
+        memset(front, 0x88 - landscape, sizeof(front));
+        int prior_water = water_calls;
+        enum EpdDrawError result = update_display_water_turn(
+            &hl, turn, landscape ? E0470_TURN_TTB : E0470_TURN_RTL, landscape);
+        assert(result == EPD_DRAW_OTHER_ERROR && water_calls == prior_water + 1);
+        guard_draw_result(&hl, result);
+        assert(display_resume_clean_pending());
+        assert(update_display_root_page(&hl,art,footer) == EPD_DRAW_OTHER_ERROR);
+        assert(display_resume_clean_pending());
+        from_white_result = EPD_DRAW_SUCCESS;
+        assert(update_display_root_page(&hl,art,footer) == EPD_DRAW_SUCCESS);
+        assert(!display_resume_clean_pending() && !memcmp(front,back,sizeof(back)));
+    }
+    puts("display noop: zero scans and counts; one-nibble changes, footer, covers, wake, explicit clean and failure recovery passed");
+}
+#endif
+
 int main(void) {
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+    test_unchanged_navigation();
+    return 0;
+#endif
     // OTA使用同一个递归输出锁；嵌套的显示策略调用不能破坏配对。/ OTA shares the recursive output lock; nested display-policy calls keep ownership balanced.
     display_flash_begin();display_flash_begin();display_set_bulk_io(false);display_flash_end();display_flash_end();
     uint8_t front[FB_BYTES], back[FB_BYTES];
@@ -183,7 +307,7 @@ int main(void) {
     // 首页与周期清理复用底栏路径，单轮输出且不擦白。/ Home and periodic cleanup share the footer path, without a serial pass or white preclear.
     memcpy(front,target,FB_BYTES);memset(back,0x55,FB_BYTES);
     clears=draws=full_draws=0;
-    assert(update_display_home_clean(&hl)==EPD_DRAW_SUCCESS);
+    assert(update_display_home_clean(&hl,true)==EPD_DRAW_SUCCESS);
     assert(!clears&&!draws&&!full_draws&&navigation_clean_calls==1);
     assert(last_scan==READ_PICO_EPD_SCAN_FULL);
     assert(hl.waveform==&E0470_WAVEFORM&&!memcmp(front,target,FB_BYTES)&&!memcmp(back,target,FB_BYTES));
@@ -218,6 +342,12 @@ int main(void) {
     rails_idle_check(1100);assert(release_calls==release_before+3);
     rails_idle_check(1150);assert(release_calls==release_before+3&&draws==draw_before);
     int prior_off=poweroffs;rails_idle_check(9000);assert(poweroffs==prior_off+1);
+    prior_off=poweroffs;rail_off_failures=2;display_poweroff();
+    assert(poweroffs==prior_off+3 && !read_pico_rails_on());
+    prior_off=poweroffs;rail_off_failures=4;display_poweroff();
+    assert(poweroffs==prior_off+3 && read_pico_rails_on());
+    rails_idle_check(20000);assert(poweroffs==prior_off+3);
+    rail_off_failures=0;display_poweroff();assert(!read_pico_rails_on());
     // 缺波形直接沿用 GL16；扫描中断则从白底重建整屏目标，不把半途像素当作已完成。
     // Missing phases use GL16; an interrupted scan rebuilds the target from white.
     display_set_bulk_io(false);
@@ -327,13 +457,37 @@ int main(void) {
     assert(update_display_content_turn(&hl,shelf_area,&cover,1)==EPD_DRAW_SUCCESS);
     assert(departure_calls==3 && draws==1 && !clears);
 
+#ifdef IFINK_NAV_REGIONAL_CLEAN
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        update_display_full(&hl);
+        region_calls = navigation_clean_calls = body_clean_calls = draws = clears = 0;
+        body_clean_result = EPD_DRAW_SUCCESS;
+        for (int i = 1; i < APP_UI_FAST_GC16_EVERY; ++i)
+            assert(update_display_root_page(&hl, art, footer) == EPD_DRAW_SUCCESS);
+        if (scenario == 1) display_navigation_clean_next();
+        if (scenario == 2) body_clean_result = EPD_DRAW_NO_PHASES_AVAILABLE;
+        if (scenario == 3) body_clean_result = EPD_DRAW_EMPTY_LINE_QUEUE;
+        if (scenario == 4) display_content_cleanup_next(departing,2);
+        assert(update_display_root_page(&hl, art, footer) == EPD_DRAW_SUCCESS);
+        assert(!navigation_clean_calls);
+        assert(body_clean_calls == (scenario == 0 || scenario == 2 || scenario == 3));
+        assert(region_calls == APP_UI_FAST_GC16_EVERY - 1 + (scenario == 1 || scenario == 2 || scenario == 4));
+        assert(clears == (scenario == 3) && draws == (scenario == 3));
+        if (scenario == 1) assert(last_navigation_cleanup);
+        body_clean_calls = 0;
+        body_clean_result = EPD_DRAW_SUCCESS;
+        assert(update_display_root_page(&hl, art, footer) == EPD_DRAW_SUCCESS);
+        assert(body_clean_calls == (scenario == 1 || scenario == 2 || scenario == 4));
+    }
+#endif
+
     // 唤醒先完成一次清理，再恢复原有阅读出口；同一次唤醒不重复清理。
     // Clean once after wake, then restore the existing reader path without a second cleanup.
     for(int root=0;root<3;++root){
         memcpy(front,target,FB_BYTES);memset(back,0x88,FB_BYTES);draws=clears=0;
         display_resume_clean_next();assert(display_resume_clean_pending());
         if(root==0)assert(update_display_navigation_page(&hl,(EpdRect){0},(EpdRect){0,1136,684,80})==EPD_DRAW_SUCCESS);
-        else if(root==1)assert(update_display_home_clean(&hl)==EPD_DRAW_SUCCESS);
+        else if(root==1)assert(update_display_home_clean(&hl,true)==EPD_DRAW_SUCCESS);
         else assert(update_display_full(&hl)==EPD_DRAW_SUCCESS);
         assert(!display_resume_clean_pending()&&draws==1&&clears==1&&white_baseline&&correct_target_at_draw);
         assert(last_mode==MODE_GC16&&waveform_at_draw==&E0470_FULL_WAVEFORM&&last_scan==READ_PICO_EPD_SCAN_FULL);

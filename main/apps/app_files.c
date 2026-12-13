@@ -316,6 +316,15 @@ static void apps_draw_icon(uint8_t *fb, app_tile_t app, int x, int y) {
     }
 }
 
+static void apps_storage_caption(const read_pico_sd_info_t *sd, char *caption, size_t capacity) {
+    if (!sd->mounted) ui_snprintf(caption,capacity,UI_MSG("未挂载"));
+    else if (!sd->space_valid || !sd->capacity_bytes) ui_snprintf(caption,capacity,UI_MSG("容量未知"));
+    else {
+        uint64_t used = sd->capacity_bytes > sd->free_bytes ? sd->capacity_bytes - sd->free_bytes : 0;
+        ui_snprintf(caption,capacity,UI_MSG("已用 %.1f/%.1f GB"),used/1073741824.0,sd->capacity_bytes/1073741824.0);
+    }
+}
+
 static void apps_draw(uint8_t *fb) {
     for (int col = 1; col < APPS_COLUMNS; ++col)
         epd_fill_rect((EpdRect){apps_cell(col).x,APPS_GRID_TOP,1,APPS_GRID_HEIGHT},UI_GRAY_ITEM_LINE,fb);
@@ -337,12 +346,7 @@ static void apps_draw(uint8_t *fb) {
         ui_text_fixed_vc(fb,x,y + 66,px,label,EPD_DRAW_ALIGN_CENTER,false);
         if (app == APP_TILE_STORAGE) {
             char usage[80];
-            if (!s_sd.mounted) ui_snprintf(usage,sizeof(usage),UI_MSG("未挂载"));
-            else if (!s_sd.space_valid || !s_sd.capacity_bytes) ui_snprintf(usage,sizeof(usage),UI_MSG("容量未知"));
-            else {
-                uint64_t used = s_sd.capacity_bytes > s_sd.free_bytes ? s_sd.capacity_bytes - s_sd.free_bytes : 0;
-                ui_snprintf(usage,sizeof(usage),UI_MSG("已用 %.1f/%.1f GB"),used/1073741824.0,s_sd.capacity_bytes/1073741824.0);
-            }
+            apps_storage_caption(&s_sd,usage,sizeof(usage));
             int caption = ui_text_fit_px(UI_TEXT_CAPTION,usage,cell.width - 24,30);
             ui_text_fixed_vc_gray(fb,x,y + 106,caption,usage,EPD_DRAW_ALIGN_CENTER,4,15);
         }
@@ -1054,7 +1058,11 @@ static void on_enter(app_ctx_t *ctx) {
     s_image_restore_page=restore?s_image_origin.page:-1;
     s_page = s_apps_page = 0; s_scan_pending = true;
     read_pico_sd_start_probe();
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+    s_scan_pending = read_pico_sd_get_info(&s_sd) == ESP_ERR_NOT_FINISHED || s_folder >= 0;
+#else
     read_pico_sd_get_info(&s_sd);
+#endif
     if (s_folder >= 0) scan_folder(s_folder);
     else { s_count = 0; s_message[0] = 0; }
     if(restore&&s_sd.mounted){int last=s_count?(s_count-1)/visible_rows():0;s_page=s_image_restore_page<last?s_image_restore_page:last;s_image_restore_page=-1;s_scan_pending=false;}
@@ -1080,6 +1088,18 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         return APP_REDRAW_AREA;
     }
     if (!s_scan_pending) return s_view==FILE_VIEW_OVERVIEW ? storage_tick(ctx) : APP_REDRAW_NONE;
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+    if (s_view == FILE_VIEW_LIST && s_folder < 0) {
+        read_pico_sd_info_t info;
+        if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
+        char before[80], after[80];
+        apps_storage_caption(&s_sd,before,sizeof(before));
+        s_sd = info;
+        apps_storage_caption(&s_sd,after,sizeof(after));
+        s_scan_pending = false;
+        return strcmp(before,after) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    }
+#endif
     if (read_pico_sd_get_info(&s_sd) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
     s_scan_pending = false;
     if (s_view == FILE_VIEW_OVERVIEW) storage_check_revisions();
@@ -1678,7 +1698,9 @@ static bool files_present(app_ctx_t *ctx,app_redraw_t redraw){
     if(redraw==APP_REDRAW_PAGE && s_view!=FILE_VIEW_RENAME && s_view!=FILE_VIEW_FONT_PREVIEW){
         render(ctx,ctx->fb);
         SHELF_PERF_SCOPE(nav_output_perf,SP_NAV_OUTPUT,2,redraw);
-        guard_draw_result(ctx->hl,update_display_navigation_page(ctx->hl,(EpdRect){0},ui_nav_rect()));
+        guard_draw_result(ctx->hl,s_view == FILE_VIEW_LIST && s_folder < 0 ?
+            update_display_root_page(ctx->hl,(EpdRect){0},ui_nav_rect()) :
+            update_display_navigation_page(ctx->hl,(EpdRect){0},ui_nav_rect()));
         return true;
     }
     if(redraw!=APP_REDRAW_AREA||s_view!=FILE_VIEW_RENAME)return false;

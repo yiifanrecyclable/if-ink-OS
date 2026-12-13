@@ -20,6 +20,9 @@
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
+#ifdef IFINK_NAV_REFRESH_TRACE
+#include "display_nav_trace.h"
+#endif
 
 static const char* TAG = "e0470_turn";
 
@@ -120,6 +123,111 @@ static EpdRect rotate_to_fb(EpdRect rect) {
     const int y1 = ay < by ? by : ay;
     return (EpdRect){ .x = x0, .y = y0, .width = x1 - x0 + 1, .height = y1 - y0 + 1 };
 }
+
+#ifdef IFINK_NAV_HEATMAP_WHITE
+static struct {
+    EpdRect area;
+    uint8_t *mask;
+    bool first_frame;
+} s_heatmap;
+
+void e0470_discard_home_heatmap(void) {
+    heap_caps_free(s_heatmap.mask);
+    s_heatmap.mask = NULL;
+}
+
+static uint8_t pixel_gray(const uint8_t *line, int x) {
+    return (line[x / 2] >> (4 * (x & 1))) & 15;
+}
+
+void e0470_capture_home_heatmap(EpdiyHighlevelState *hl, EpdRect cell, int x_step, int y_step,
+                                int columns, int rows) {
+    e0470_discard_home_heatmap();
+    const int width = epd_width(), height = epd_height();
+    if (!hl || !hl->back_fb || epd_get_rotation() != EPD_ROT_INVERTED_PORTRAIT ||
+        cell.x < 0 || cell.y < 0 || cell.width <= 0 || cell.height <= 0 ||
+        cell.width > height || cell.height > width || x_step < cell.width || x_step > height ||
+        y_step < cell.height || y_step > width || columns < 1 || columns > 7 || rows < 1 || rows > 4)
+        return;
+    EpdRect grid = {cell.x, cell.y, cell.width + (columns - 1) * x_step,
+                    cell.height + (rows - 1) * y_step};
+    if (grid.x > height - grid.width || grid.y > width - grid.height) return;
+
+    EpdRect area = rotate_to_fb(grid);
+    int end = (area.x + area.width + 3) & ~3;
+    if (end > width) return;
+    area.x &= ~3;
+    area.width = end - area.x;
+    size_t bytes = (size_t)area.width / 4 * area.height;
+    uint8_t *mask = heap_caps_aligned_alloc(16, (bytes + 15) & ~(size_t)15,
+                                           MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!mask) return;
+    memset(mask, 0, bytes);
+
+    // The confirmed display frame provides actual ink, including the gray used by the checkmark.
+    unsigned pixels = 0;
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < columns; ++col) {
+            EpdRect sample = rotate_to_fb((EpdRect){cell.x + col * x_step, cell.y + row * y_step,
+                                                  cell.width, cell.height});
+            for (int y = sample.y; y < sample.y + sample.height; ++y) {
+                const uint8_t *line = hl->back_fb + (size_t)y * width / 2;
+                uint8_t *drive = mask + (size_t)(y - area.y) * (area.width / 4);
+                for (int x = sample.x; x < sample.x + sample.width; ++x) {
+                    if (pixel_gray(line, x) > 7) continue;
+                    drive[(x - area.x) / 4] |= (uint8_t)(2u << (2 * (x & 3)));
+                    ++pixels;
+                }
+            }
+        }
+    }
+    if (!pixels) {
+        heap_caps_free(mask);
+        return;
+    }
+    s_heatmap.area = area;
+    s_heatmap.mask = mask;
+    s_heatmap.first_frame = true;
+}
+
+static unsigned heatmap_keep_white(const EpdiyHighlevelState *hl, bool require_equal) {
+    EpdRect area = s_heatmap.area;
+    int fb_stride = epd_width() / 2;
+    unsigned pixels = 0;
+    for (int y = area.y; y < area.y + area.height; ++y) {
+        const uint8_t *current = hl->front_fb + (size_t)y * fb_stride;
+        const uint8_t *previous = hl->back_fb + (size_t)y * fb_stride;
+        uint8_t *drive = s_heatmap.mask + (size_t)(y - area.y) * (area.width / 4);
+        for (int x = area.x; x < area.x + area.width; x += 4) {
+            uint8_t wanted = *drive;
+            uint8_t allowed = 0;
+            if (!wanted) {
+                ++drive;
+                continue;
+            }
+            for (int i = 0; i < 4; ++i) {
+                uint8_t pulse = 2u << (i * 2);
+                if ((wanted & pulse) && pixel_gray(current, x + i) == 15 &&
+                    (!require_equal || pixel_gray(previous, x + i) == 15)) {
+                    allowed |= pulse;
+                    ++pixels;
+                }
+            }
+            *drive++ = allowed;
+        }
+    }
+    return pixels;
+}
+
+static int heatmap_white_phase(int ticks) {
+    const EpdWaveformPhases *gl = e0470_waveform_phases(&E0470_WAVEFORM, MODE_GL16);
+    if (gl) {
+        for (int tick = 0; tick < gl->phases && tick < ticks; ++tick)
+            if (e0470_phase_action(gl, tick, 15, 15) == 2) return tick;
+    }
+    return -1;
+}
+#endif
 
 static void phys_to_logical(int px, int py, int* lx, int* ly) {
     const int pw = epd_width();
@@ -405,7 +513,7 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     const EpdWaveform *navigation_waveform, bool clean_navigation,
     const EpdRect* covers, unsigned cover_count, bool departure) {
     const int w = epd_width(), h = epd_height();
-    const int align_mask = departure ? 15 : 31;
+    const int align_mask = departure || strong_mode == MODE_GC16 ? 15 : 31;
     if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb ||
         !hl->dirty_lines || !hl->dirty_columns) return EPD_DRAW_NO_PHASES_AVAILABLE;
     if (epd_get_rotation() != EPD_ROT_INVERTED_PORTRAIT || area.x || area.width != h ||
@@ -441,6 +549,20 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
         if (r.x < 0 || r.y < allowed.y || r.width <= 0 || r.height <= 0 ||
             r.x + r.width > h || r.y + r.height > allowed.y + allowed.height ||
             (has_navigation && r.y + r.height > navigation.y)) return EPD_DRAW_INVALID_CROP;
+#ifdef IFINK_NAV_SHELF_EDGES
+        if (departure) {
+            // Include the immediate margin of the old image, staying inside the crop and above the footer.
+            const int halo = 4;
+            int left = r.x > halo ? r.x - halo : 0;
+            int top = r.y - halo > allowed.y ? r.y - halo : allowed.y;
+            int right = r.x + r.width + halo;
+            int bottom = r.y + r.height + halo;
+            int limit = has_navigation ? navigation.y : allowed.y + allowed.height;
+            if (right > h) right = h;
+            if (bottom > limit) bottom = limit;
+            r = (EpdRect){left,top,right-left,bottom-top};
+        }
+#endif
         r = rotate_to_fb(r);
         // 新封面向内对齐；旧内容向外对齐以覆盖擦除边缘。/ Align incoming covers inward and departing content outward to erase its edges.
         int left = (r.x + (departure ? 0 : 15)) & ~15;
@@ -490,6 +612,10 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     const uint8_t* lut_ptrs[4];
     for (int i = 0; i < tables; ++i) lut_ptrs[i] = luts[i];
     const EpdRect phys = rotate_to_fb(area);
+#ifdef IFINK_NAV_REFRESH_TRACE
+    int64_t diff_start = esp_timer_get_time();
+    EpdRect changes =
+#endif
     epd_difference_image_cropped(hl->front_fb, hl->back_fb, phys, hl->difference_fb,
                                   hl->dirty_lines, hl->dirty_columns);
     // 校准区包含等灰像素；外侧等灰是否保持由原柔和表决定，不伪造前一帧。
@@ -503,6 +629,22 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
     int ticks = phases;
     if (drive_navigation && nav->phases > ticks) ticks = nav->phases;
     if (cover && cover->phases > ticks) ticks = cover->phases;
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    if (has_navigation && strong_mode == MODE_GC16) e0470_discard_home_heatmap();
+    const bool track_heatmap = has_navigation && s_heatmap.mask &&
+        s_heatmap.area.x >= phys.x && s_heatmap.area.y >= phys.y &&
+        s_heatmap.area.x + s_heatmap.area.width <= phys.x + phys.width &&
+        s_heatmap.area.y + s_heatmap.area.height <= phys.y + phys.height;
+    unsigned white_pixels = 0;
+    int white_phase = -1;
+    if (track_heatmap && !s_heatmap.first_frame) {
+        white_pixels = heatmap_keep_white(hl, true);
+        if (white_pixels) white_phase = heatmap_white_phase(ticks);
+    }
+#endif
+#ifdef IFINK_NAV_REFRESH_TRACE
+    int64_t scan_start = esp_timer_get_time();
+#endif
     for (int tick = 0; tick < ticks; ++tick) {
         if (tick < soft->phases) epd_build_1ppB_lut_1k(luts[0], soft, tick);
         else memset(luts[0], 0, 1024);
@@ -519,7 +661,13 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
             if (departure) {
                 // 原为白底处沿用轻刷，新页面的线条与旧墨迹在同一相位内定稿。
                 // Keep white source pixels on the ordinary profile; settle new lines and old ink in the same scan.
-                for (int to = 0; to < 16; ++to) {
+#ifdef IFINK_NAV_SHELF_EDGES
+                // Reclean equal white around old outlines, using the ordinary profile for new ink on white.
+                const int ordinary_targets = 15;
+#else
+                const int ordinary_targets = 16;
+#endif
+                for (int to = 0; to < ordinary_targets; ++to) {
                     int white_source = (to * 16 + 15) * 4;
                     memcpy(luts[cover_table] + white_source, luts[1] + white_source, 4);
                 }
@@ -530,6 +678,9 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
         }
         epd_set_col_phase_luts(lut_ptrs, starts, ends, profiles, bands);
         if (cover) epd_set_col_phase_rects(cover_rects, cover_rect_count, cover_table);
+#ifdef IFINK_NAV_HEATMAP_WHITE
+        if (tick == white_phase) epd_set_white_phase_overlay(s_heatmap.area, s_heatmap.mask);
+#endif
         error = epd_draw_base(epd_full_screen(), hl->difference_fb, epd_full_screen(),
             MODE_PACKING_1PPB_DIFFERENCE | MODE_DU, 25,
             hl->dirty_lines, hl->dirty_columns, &E0470_APPLY_WAVEFORM);
@@ -537,7 +688,26 @@ static enum EpdDrawError update_regions(EpdiyHighlevelState* hl, EpdRect area,
         if (error != EPD_DRAW_SUCCESS) break;
     }
     heap_caps_free(luts);
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    if (track_heatmap) {
+#ifdef IFINK_NAV_REFRESH_TRACE
+        if (white_phase >= 0) display_trace_heatmap_white(white_pixels, white_phase, ticks, error);
+#endif
+        if (error == EPD_DRAW_SUCCESS && s_heatmap.first_frame && heatmap_keep_white(hl, false))
+            s_heatmap.first_frame = false;
+        else
+            e0470_discard_home_heatmap();
+    }
+#endif
+#ifdef IFINK_NAV_REFRESH_TRACE
+    int64_t copy_start = esp_timer_get_time();
+#endif
     if (error == EPD_DRAW_SUCCESS) copy_front_to_back(hl, phys);
+#ifdef IFINK_NAV_REFRESH_TRACE
+    display_trace_timing(DISPLAY_TRACE_COMPOSITE, (int)(scan_start - diff_start),
+        (int)(copy_start - scan_start), (int)(esp_timer_get_time() - copy_start));
+    display_trace_diff(changes.width, changes.height, ticks, error);
+#endif
     return error;
 }
 
@@ -572,4 +742,11 @@ enum EpdDrawError e0470_update_navigation_clean(EpdiyHighlevelState* hl, EpdRect
     if (navigation.height <= 0) return EPD_DRAW_INVALID_CROP;
     return update_regions(hl, area, area, navigation, &E0470_FULL_WAVEFORM,
         &E0470_FULL_WAVEFORM, MODE_GC16, NULL, true, NULL, 0, false);
+}
+
+enum EpdDrawError e0470_update_navigation_body_clean(EpdiyHighlevelState *hl, EpdRect area,
+    EpdRect body, EpdRect navigation, const EpdWaveform *soft, const EpdWaveform *nav) {
+    if (navigation.height <= 0 || body.y + body.height != navigation.y) return EPD_DRAW_INVALID_CROP;
+    return update_regions(hl, area, body, navigation, soft,
+        &E0470_FULL_WAVEFORM, MODE_GC16, nav, false, NULL, 0, false);
 }

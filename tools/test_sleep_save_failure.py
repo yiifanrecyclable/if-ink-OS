@@ -37,13 +37,17 @@ typedef int app_wake_source_t;
 #define ESP_OK 0
 #define ESP_ERR_INVALID_STATE 2
 #define TAG "test"
+#define UI_MSG(x) (x)
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
 enum EpdDrawError {DRAW_OK};
 static bool s_lock_save_confirmed,cache_ok,transfer_ok=true,wallpaper_ok;
-static int waits,caches,pmu,resumes,cleans,clears,fallbacks;
+static int waits,caches,pmu,resumes,cleans,clears,fallbacks,notices;
+static bool pager_idle=true;
 static bool transfer_busy_after_handoff;
 static uint8_t fb[1];
+static bool pager_radio_idle(void){return pager_idle;}
+static void ui_nav_notice_show(const char *msg,int64_t now){assert(msg&&now==1000);++notices;}
 static bool read_pico_transfer_pause_for_sleep(void){return transfer_ok;}
 static void read_pico_transfer_resume_after_sleep(void){resumes++;}
 static void app_time_service_stop(void){}
@@ -77,6 +81,7 @@ int main(void){int64_t ignore=0;
  assert(clears==1);
  waits=caches=pmu=0;s_lock_save_confirmed=true;transfer_busy_after_handoff=true;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(waits==3&&pmu==1&&clears==2);
  waits=caches=pmu=0;transfer_ok=false;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(!waits&&!pmu);
+ transfer_ok=true;pager_idle=false;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(!waits&&!pmu&&notices==1);
  assert(fallbacks==1);
  puts("PASS: persistent save/cache/handoff failure retains RAM in light sleep, timeouts stay locked, key wake works, active transfers are protected");}
 '''

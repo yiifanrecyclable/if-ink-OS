@@ -31,6 +31,8 @@ int book_toc_entry_action(size_t index, uint16_t x);
 size_t book_toc_target_chapter(int target);
 void book_toc_target_label(int target, char *title, size_t cap);
 const char *book_toc_expander(int target);
+unsigned book_toc_target_number(int target);
+int book_toc_target_indent(int target);
 int book_toc_compact_title_x(int number_x, int old_title_x, int caption_px);
 size_t book_toc_epub_position(size_t authored, size_t chapter);
 int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters);

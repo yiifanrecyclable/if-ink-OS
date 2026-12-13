@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "app.h"
 #include "dictionary_definition_ui.h"
+#include "dictionary_pronunciation_ui.h"
 #include "offline_dictionary.h"
 #include "read_pico_sd.h"
 #include "settings.h"
@@ -130,10 +131,8 @@ static void draw_label(uint8_t *fb, EpdRect box, const char *label, int role, bo
 
 static void draw_definition(uint8_t *fb) {
     int top = dictionary_box.y+dictionary_box.height+32;
-    if (s_lookup.pronunciation[0]) {
-        draw_label(fb,(EpdRect){TEXT_LEFT,top-12,TEXT_WIDTH,56},s_lookup.pronunciation,UI_TEXT_BODY,false);
-        top += 64;
-    }
+    top += dictionary_pronunciation_layout(fb,(EpdRect){TEXT_LEFT,top-10,TEXT_WIDTH,0},
+                                          s_lookup.pronunciation,ui_text_effective_px(UI_TEXT_CAPTION));
     int px = ui_text_effective_px(UI_TEXT_BODY);
     int above = 0, below = 0;
     ttf_measure_line_px(px,"国Agjy",&above,&below);

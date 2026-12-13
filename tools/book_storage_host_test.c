@@ -71,6 +71,10 @@ esp_err_t nvs_entry_info(nvs_iterator_t it,nvs_entry_info_t* out){
 }
 void nvs_release_iterator(nvs_iterator_t it){(void)it;}
 static int listed;
+static uint32_t media_epoch=1;
+uint32_t record_store_media_epoch(void){return media_epoch;}
+void record_store_lock(void){}
+void record_store_unlock(void){}
 static char listed_paths[8][BOOK_STORE_PATH_MAX];
 static bool record_list_visit(const char* path,const book_progress_t* progress,void* ctx){
     (void)progress;
@@ -89,6 +93,11 @@ int main(void){
     erase_failure=0;
     book_progress_watch_destroy(watch_b);book_progress_watch_destroy(watch_a);
     watch_a=book_progress_watch_create(sd);assert(watch_a&&!book_progress_watch_invalidated(watch_a));
+    ++media_epoch;erase_failure=ESP_FAIL;
+    assert(book_progress_forget(sd)==ESP_FAIL&&!book_progress_watch_invalidated(watch_a));
+    book_progress_watch_rebind(watch_a);
+    assert(book_progress_forget(sd)==ESP_FAIL&&book_progress_watch_invalidated(watch_a));
+    erase_failure=0;
     book_progress_watch_destroy(watch_a);
     book_progress_t p={.file_size=123456,.chapter=2047,.byte_off=9876,.px=48,.pct=83,.last_open_s=UINT32_MAX},q={.file_size=999};
     assert(!book_progress_load(sd,p.file_size,&q));

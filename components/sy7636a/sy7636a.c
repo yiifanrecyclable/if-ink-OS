@@ -287,8 +287,7 @@ esp_err_t sy7636a_i2c_begin(sy7636a_handle_t h, bool* woke) {
 
 void sy7636a_i2c_end(sy7636a_handle_t h, bool woke) {
     if (h == NULL || !woke || h->rails) return;
-    (void)set_en(h, false);
-    h->en_on = false;
+    if (set_en(h, false) == ESP_OK) h->en_on = false;
 }
 
 esp_err_t sy7636a_power_on(sy7636a_handle_t h) {
@@ -352,7 +351,8 @@ esp_err_t sy7636a_power_off(sy7636a_handle_t h) {
     (void)set_vcom_en(h, false);
     if (h->en_on) (void)write_reg(h, REG_OPERATION, 0x00);
     vTaskDelay(pdMS_TO_TICKS(h->poweroff_hold_ms));
-    (void)set_en(h, false);
+    esp_err_t err = set_en(h, false);
+    if (err != ESP_OK) return err;
     h->en_on = false;
     h->rails = false;
     ESP_LOGI(TAG, "rails off");

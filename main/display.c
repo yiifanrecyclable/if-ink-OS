@@ -13,6 +13,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "app_config.h"
 #include "e0470_epaper_waveform.h"
@@ -22,8 +23,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#ifdef IFINK_WAKE_TIMING_TEST
+#if defined(IFINK_WAKE_TIMING_TEST) || defined(IFINK_NAV_REFRESH_TRACE)
 #include "shelf_perf.h"
+#endif
+#ifdef IFINK_NAV_REFRESH_TRACE
+#include "display_nav_trace.h"
 #endif
 
 // 刷屏、驱动释放和空闲断电共享递归锁，复合输出在最后才交还。/ Serialize scans, drive release and idle poweroff across composite outputs.
@@ -55,6 +59,19 @@ static int s_pclk_mhz = DISPLAY_PCLK_DEFAULT_MHZ;
 void display_resume_clean_next(void) { DISPLAY_GUARD; s_resume_clean=true; }
 bool display_resume_clean_pending(void) { DISPLAY_GUARD; return s_resume_clean; }
 void display_navigation_clean_next(void) { DISPLAY_GUARD; s_navigation_clean = true; }
+#ifdef IFINK_NAV_HEATMAP_WHITE
+void display_capture_home_heatmap(EpdiyHighlevelState *hl, EpdRect cell, int x_step, int y_step,
+                                  int columns, int rows) {
+    DISPLAY_GUARD;
+    if (!s_resume_clean)
+        e0470_capture_home_heatmap(hl, cell, x_step, y_step, columns, rows);
+}
+
+void display_discard_home_heatmap(void) {
+    DISPLAY_GUARD;
+    e0470_discard_home_heatmap();
+}
+#endif
 void display_content_cleanup_next(const EpdRect* old_regions, unsigned count) {
     DISPLAY_GUARD;
     if (!old_regions || count > DISPLAY_CONTENT_REGION_MAX) return;
@@ -87,7 +104,12 @@ void display_poweroff(void) {
         if(attempt<2)vTaskDelay(pdMS_TO_TICKS(5));
     }
     rails_deadline_ms=drive_release_retry_ms=0;
-    epd_poweroff();
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        epd_poweroff();
+        if (!read_pico_rails_on()) return;
+        if (attempt < 2) vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    ESP_LOGW(TAG, "panel power-off could not be confirmed");
 }
 
 void rails_keepalive(void) {
@@ -121,29 +143,76 @@ static void use_scan_for(const EpdWaveform* waveform, enum EpdDrawMode mode) {
 // Whole-page differentials since the last full GC16. Local feedback is excluded so a few taps cannot trigger flashing.
 static int s_page_refreshes;
 
+#ifdef IFINK_NAV_REFRESH_TRACE
+enum {
+    TRACE_NORMAL, TRACE_PERIODIC, TRACE_HOME, TRACE_EXPLICIT, TRACE_RESUME,
+    TRACE_UNDERRUN, TRACE_SCAN_FAILURE, TRACE_NO_PHASES, TRACE_INVALID_CROP,
+    TRACE_FOOTER, TRACE_COVER, TRACE_DEPARTURE, TRACE_UNCHANGED
+};
+enum {
+    TRACE_GL16_DIFF, TRACE_GL16_ALL, TRACE_GC16_FULL, TRACE_GC16_BODY,
+    TRACE_GC16_FOOTER, TRACE_GC16_COVER, TRACE_GC16_DEPARTURE, TRACE_GC16_FACTORY, TRACE_SKIP,
+    TRACE_GL16_BODY
+};
+static void trace_plan(int reason, int profile, EpdRect area) {
+    shelf_perf_event(SP_REFRESH_PLAN, reason, profile, area.y, area.height);
+    shelf_perf_event(SP_REFRESH_STATE, s_page_refreshes, s_pclk_mhz, area.x, area.width);
+}
+void display_trace_timing(int engine, int diff_us, int scan_us, int copy_us) {
+    shelf_perf_event(SP_REFRESH_TIMING, engine, diff_us, scan_us, copy_us);
+}
+void display_trace_diff(int changed_width, int changed_height, int phases, int result) {
+    shelf_perf_event(SP_REFRESH_DIFF, changed_width, changed_height, phases, result);
+}
+#ifdef IFINK_NAV_HEATMAP_WHITE
+void display_trace_heatmap_white(unsigned pixels, int phase, int phases, int result) {
+    shelf_perf_event(SP_REFRESH_HEATMAP_WHITE, (int)pixels, phase, phases, result);
+}
+#endif
+#define TRACE_PLAN(...) trace_plan(__VA_ARGS__)
+#else
+#define TRACE_PLAN(...) ((void)0)
+#endif
+#define DISPLAY_SCREEN ((EpdRect){0, 0, 684, 1216})
+
+static enum EpdDrawError present_after_clear(EpdiyHighlevelState *hl) {
+    if (!epd_clear()) {
+        s_resume_clean = true;
+        return EPD_DRAW_POWER_FAILED;
+    }
+    return epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
+}
+
 // 唤醒只在目标页画好后统一清屏并建立白底参考，不把壁纸或半途擦白当成当前页。
 // After wake, clean only once the complete target is drawn and establish a white baseline instead of reusing wallpaper state.
 static enum EpdDrawError resume_clean(EpdiyHighlevelState *hl) {
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    e0470_discard_home_heatmap();
+#endif
+    TRACE_PLAN(TRACE_RESUME, TRACE_GC16_FULL, DISPLAY_SCREEN);
     use_scan_for(&E0470_FULL_WAVEFORM,MODE_GC16);
 #ifdef IFINK_WAKE_TIMING_TEST
     shelf_perf_span_t clear = shelf_perf_begin(SP_WAKE_CLEAR, 0, 0);
 #endif
-    epd_poweron();epd_clear();epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
+    epd_poweron();epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
+    const bool cleared = epd_clear();
 #ifdef IFINK_WAKE_TIMING_TEST
     shelf_perf_end(&clear);
     shelf_perf_span_t output = shelf_perf_begin(SP_WAKE_OUTPUT, 0, 0);
 #endif
-    enum EpdDrawError result=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
+    enum EpdDrawError result = cleared ? epd_hl_update_screen_from_white(hl, MODE_GC16, 25)
+                                      : EPD_DRAW_POWER_FAILED;
 #ifdef IFINK_WAKE_TIMING_TEST
     output.b = result;
     shelf_perf_end(&output);
 #endif
     if(result & EPD_DRAW_EMPTY_LINE_QUEUE){
+        TRACE_PLAN(TRACE_UNDERRUN, TRACE_GC16_FULL, DISPLAY_SCREEN);
         s_pclk_mhz=DISPLAY_PCLK_SAFE_MHZ;read_pico_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
 #ifdef IFINK_WAKE_TIMING_TEST
         SHELF_PERF_SCOPE(retry, SP_WAKE_OUTPUT, 1, 0);
 #endif
-        epd_clear();result=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
+        result=present_after_clear(hl);
 #ifdef IFINK_WAKE_TIMING_TEST
         retry.b = result;
 #endif
@@ -173,6 +242,7 @@ static enum EpdDrawError hl_update(
         if ((mode & 0xF) == MODE_GC16) {
             s_page_refreshes = 0;
         } else if (APP_UI_GC16_EVERY > 0 && ++s_page_refreshes >= APP_UI_GC16_EVERY) {
+            TRACE_PLAN(TRACE_PERIODIC, TRACE_GC16_FACTORY, DISPLAY_SCREEN);
             s_page_refreshes = 0;
             mode = (enum EpdDrawMode)((mode & ~0xF) | MODE_GC16);
             full = true;
@@ -211,6 +281,7 @@ enum EpdDrawError update_display_mode_diff(
 enum EpdDrawError update_display_fast_page(EpdiyHighlevelState* hl) {
     DISPLAY_GUARD;
     if (APP_UI_FAST_GC16_EVERY > 0 && ++s_page_refreshes >= APP_UI_FAST_GC16_EVERY) {
+        TRACE_PLAN(TRACE_PERIODIC, TRACE_GC16_FACTORY, DISPLAY_SCREEN);
         s_page_refreshes = 0;
         use_scan_for(&E0470_WAVEFORM, MODE_GC16);
         epd_poweron();
@@ -226,6 +297,7 @@ enum EpdDrawError update_display_fast_page(EpdiyHighlevelState* hl) {
     // Periodically drive unchanged areas to reduce old-page ghosts without a second repaint.
     const bool settle = APP_UI_FAST_GL16_SETTLE_EVERY > 0 &&
                         s_page_refreshes % APP_UI_FAST_GL16_SETTLE_EVERY == 0;
+    TRACE_PLAN(TRACE_NORMAL, settle ? TRACE_GL16_ALL : TRACE_GL16_DIFF, DISPLAY_SCREEN);
     enum EpdDrawError result = settle ? epd_hl_update_screen_full(hl, MODE_GL16, 25)
                                       : epd_hl_update_screen(hl, MODE_GL16, 25);
     rails_keepalive();
@@ -271,8 +343,10 @@ bool display_take_white_exit(void) {
     return hold;
 }
 
-enum EpdDrawError update_display_full(EpdiyHighlevelState* hl) {
-    DISPLAY_GUARD;
+static enum EpdDrawError display_full(EpdiyHighlevelState* hl) {
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    e0470_discard_home_heatmap();
+#endif
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
     epd_poweron();
     enum EpdDrawError result = hl_update(hl, &E0470_WAVEFORM, MODE_GC16, true, NULL, false);
@@ -281,42 +355,62 @@ enum EpdDrawError update_display_full(EpdiyHighlevelState* hl) {
     return result;
 }
 
+enum EpdDrawError update_display_full(EpdiyHighlevelState* hl) {
+    DISPLAY_GUARD;
+    if (!s_resume_clean) TRACE_PLAN(TRACE_EXPLICIT, TRACE_GC16_FACTORY, DISPLAY_SCREEN);
+    return display_full(hl);
+}
+
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl) {
     DISPLAY_GUARD;
     // 图片保留十六级原始灰阶；白底和完整 48 相波形稳定呈现层次。
     // Images keep sixteen source grays; a white baseline and the full 48-phase table preserve tones.
     use_scan_for(&E0470_FULL_WAVEFORM, MODE_GC16);
     epd_poweron();
-    epd_clear();
     epd_hl_waveform(hl, &E0470_FULL_WAVEFORM);
-    enum EpdDrawError result = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
+    enum EpdDrawError result = present_after_clear(hl);
     epd_hl_waveform(hl, &E0470_WAVEFORM);
     s_page_refreshes = 0;
     rails_keepalive();
     return result;
 }
 
-enum EpdDrawError update_display_home_clean(EpdiyHighlevelState* hl){
-    DISPLAY_GUARD;
+static enum EpdDrawError display_home_clean(EpdiyHighlevelState* hl){
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    e0470_discard_home_heatmap();
+#endif
     if(s_resume_clean)return resume_clean(hl);
     use_scan_for(&E0470_FULL_WAVEFORM,MODE_GC16);
     epd_poweron();
     // 强刷覆盖主体与底栏，不增加第二轮扫描。/ Clean body and footer without a second scan.
     enum EpdDrawError result=e0470_update_navigation_clean(hl,(EpdRect){0,0,684,1216},(EpdRect){0,1136,684,80});
     if(result==EPD_DRAW_NO_PHASES_AVAILABLE){
+        TRACE_PLAN(TRACE_NO_PHASES, TRACE_GC16_FULL, DISPLAY_SCREEN);
         epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
         result=epd_hl_update_screen_full(hl,MODE_GC16,25);
     }else if(result!=EPD_DRAW_SUCCESS){
+        TRACE_PLAN(result & EPD_DRAW_EMPTY_LINE_QUEUE ? TRACE_UNDERRUN : TRACE_SCAN_FAILURE,
+                   TRACE_GC16_FULL, DISPLAY_SCREEN);
         if(result & EPD_DRAW_EMPTY_LINE_QUEUE){
             s_pclk_mhz=DISPLAY_PCLK_SAFE_MHZ;read_pico_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
         }
-        epd_clear();epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
-        result=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
+        epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
+        result=present_after_clear(hl);
     }
     s_page_refreshes=0;
     if (result == EPD_DRAW_SUCCESS) {s_navigation_clean = false; s_old_content_count = 0;}
+    else s_resume_clean = true;
     ESP_LOGI(TAG, "navigation and body cleanup result=%d", result);
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return result;
+}
+
+enum EpdDrawError update_display_home_clean(EpdiyHighlevelState* hl, bool home_setting) {
+    DISPLAY_GUARD;
+#ifndef IFINK_NAV_REFRESH_TRACE
+    (void)home_setting;
+#endif
+    if (!s_resume_clean) TRACE_PLAN(home_setting ? TRACE_HOME : TRACE_EXPLICIT, TRACE_GC16_FULL, DISPLAY_SCREEN);
+    return display_home_clean(hl);
 }
 
 // 指定波形整屏刷一次，刷完把默认波形装回去。用来 A/B 两条灰阶表。
@@ -404,9 +498,8 @@ enum EpdDrawError update_display_water_turn(EpdiyHighlevelState* hl, EpdRect are
         read_pico_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
     }
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
-    epd_clear();
-    enum EpdDrawError recovered = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
-    if (landscape && recovered != EPD_DRAW_SUCCESS) s_resume_clean = true;
+    enum EpdDrawError recovered = present_after_clear(hl);
+    if (recovered != EPD_DRAW_SUCCESS) s_resume_clean = true;
     s_page_refreshes = 0;
     rails_keepalive();
     ESP_LOGW(TAG, "water turn failed (%d), recovery=%d", result, recovered);
@@ -419,15 +512,20 @@ int display_pclk_mhz(void) { return s_pclk_mhz; }
 
 void guard_draw_result(EpdiyHighlevelState* hl, enum EpdDrawError result) {
     DISPLAY_GUARD;
+    if (result & EPD_DRAW_POWER_FAILED) {
+        s_resume_clean = true;
+        rails_keepalive();
+        return;
+    }
     if (!(result & EPD_DRAW_EMPTY_LINE_QUEUE)) return;
+    TRACE_PLAN(TRACE_UNDERRUN, TRACE_GC16_FACTORY, DISPLAY_SCREEN);
     s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
     read_pico_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
     epd_poweron();
-    epd_clear();
     // 清物理屏后仅重置旧帧基准，保留目标页；否则局部刷新会留下整页白屏。
     // Reset only the old-frame baseline after clearing; preserving the target prevents blank pages after partial updates.
-    epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
+    if (present_after_clear(hl) != EPD_DRAW_SUCCESS) s_resume_clean = true;
     s_page_refreshes = 0;
     rails_keepalive();
     ESP_LOGW(TAG, "line queue underrun, pclk back to %d MHz", DISPLAY_PCLK_SAFE_MHZ);
@@ -435,24 +533,32 @@ void guard_draw_result(EpdiyHighlevelState* hl, enum EpdDrawError result) {
 
 enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect art){
     DISPLAY_GUARD;
-    if(APP_UI_FAST_GC16_EVERY>0 && ++s_page_refreshes>=APP_UI_FAST_GC16_EVERY)return update_display_full(hl);
+    if(APP_UI_FAST_GC16_EVERY>0 && ++s_page_refreshes>=APP_UI_FAST_GC16_EVERY) {
+        if (!s_resume_clean) TRACE_PLAN(TRACE_PERIODIC, TRACE_GC16_FACTORY, DISPLAY_SCREEN);
+        return display_full(hl);
+    }
+    TRACE_PLAN(TRACE_NORMAL, TRACE_GL16_DIFF, DISPLAY_SCREEN);
     if(art.height<=0)art=(EpdRect){0,0,684,1216};
     use_scan_for(&E0470_WAVEFORM,MODE_GL16);
     epd_poweron();
     enum EpdDrawError err=e0470_update_regions(hl,(EpdRect){0,0,684,1216},art,
         display_natural_waveform(),art.y==0&&art.height==1216?display_natural_waveform():display_art_waveform(),MODE_GL16);
     if(err==EPD_DRAW_NO_PHASES_AVAILABLE){
+        TRACE_PLAN(TRACE_NO_PHASES, TRACE_GL16_ALL, DISPLAY_SCREEN);
         epd_hl_waveform(hl,&E0470_WAVEFORM);err=epd_hl_update_screen_full(hl,MODE_GL16,25);
-    }else if(err!=EPD_DRAW_SUCCESS){
+    }else if(err!=EPD_DRAW_SUCCESS && !(err & EPD_DRAW_POWER_FAILED)){
+        TRACE_PLAN(err & EPD_DRAW_EMPTY_LINE_QUEUE ? TRACE_UNDERRUN : TRACE_SCAN_FAILURE,
+                   TRACE_GC16_FULL, DISPLAY_SCREEN);
         // 中途失败不可对未知物理状态继续差分，恢复完整目标，含灰底导航。/ An interrupted scan needs a known baseline and a complete target, including navigation.
-        epd_clear();epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
-        err=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
+        epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
+        err=present_after_clear(hl);
     }
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return err;
 }
 
 static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRect art,
-    EpdRect navigation, bool shelf_entry, const EpdRect* covers, unsigned cover_count, bool content_turn) {
+    EpdRect navigation, bool shelf_entry, const EpdRect* covers, unsigned cover_count,
+    bool content_turn, bool root_page) {
     DISPLAY_GUARD;
     if(s_resume_clean)return resume_clean(hl);
     const bool page = navigation.height > 0;
@@ -462,12 +568,44 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
         covers = s_old_content;
         cover_count = s_old_content_count;
     }
+    const bool clean_navigation = page && s_navigation_clean;
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+    // An identical ordinary frame needs neither panel power nor a periodic-cleanup count.
+    if (page && !shelf_entry && !departure && !clean_navigation && hl && hl->front_fb && hl->back_fb &&
+        memcmp(hl->front_fb, hl->back_fb, (size_t)(epd_width() / 2) * epd_height()) == 0) {
+        TRACE_PLAN(TRACE_UNCHANGED, TRACE_SKIP, DISPLAY_SCREEN);
+#ifdef IFINK_NAV_REFRESH_TRACE
+        display_trace_diff(0, 0, 0, EPD_DRAW_SUCCESS);
+#endif
+        return EPD_DRAW_SUCCESS;
+    }
+#endif
+#ifndef IFINK_NAV_REGIONAL_CLEAN
+    (void)root_page;
+#endif
+#ifdef IFINK_NAV_PERIODIC_SETTLE
+    (void)root_page;
+#endif
+    bool clean_body = false;
     if (page && APP_UI_FAST_GC16_EVERY > 0) {
         if (s_page_refreshes < APP_UI_FAST_GC16_EVERY) ++s_page_refreshes;
-        if (!shelf_entry && !departure && s_page_refreshes >= APP_UI_FAST_GC16_EVERY)
-            return update_display_home_clean(hl);
+        if (!shelf_entry && !departure && s_page_refreshes >= APP_UI_FAST_GC16_EVERY) {
+#if defined(IFINK_NAV_PERIODIC_SETTLE)
+            clean_body = !clean_navigation;
+#elif defined(IFINK_NAV_REGIONAL_CLEAN)
+            // 先恢复缺失底栏，下一次普通切页再清主体。/ Restore the footer before spending the periodic cleanup on the body.
+            if (root_page) clean_body = !clean_navigation;
+            else {
+                TRACE_PLAN(TRACE_PERIODIC, TRACE_GC16_FULL, DISPLAY_SCREEN);
+                return display_home_clean(hl);
+            }
+#else
+            TRACE_PLAN(TRACE_PERIODIC, TRACE_GC16_FULL, DISPLAY_SCREEN);
+            return display_home_clean(hl);
+#endif
+        }
     }
-    EpdRect area = {0,0,684,1216};
+    EpdRect area = DISPLAY_SCREEN;
     if (!page) {
         // 书架翻页按16列对齐，底栏从1136开始，留在刷新区域外。/ Align shelf turns to 16 columns to keep the footer at 1136 out of the update.
         int mask = content_turn ? 15 : 31;
@@ -480,51 +618,90 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
     use_scan_for(&E0470_WAVEFORM,MODE_GL16);
     if (cover_count && !s_bulk_io) epd_lcd_set_prefill_lines(64);
     epd_poweron();
-    const bool clean_navigation = page && s_navigation_clean;
     // 恢复底栏时只加重底栏序列，主体与封面按原有策略同步输出。
     // On reentry, strengthen only the footer while body and covers retain their existing profiles.
     const EpdWaveform* soft = display_natural_waveform();
     const EpdWaveform* art_wave = display_art_waveform();
     const EpdWaveform* strong = no_art ? soft : art_wave;
-    enum EpdDrawError err = departure
-        ? e0470_update_content_departure(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count)
-        : cover_count || !page
-        ? e0470_update_cover_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count)
-        : e0470_update_navigation_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation);
+    enum EpdDrawError err = EPD_DRAW_SUCCESS;
+#ifdef IFINK_NAV_REGIONAL_CLEAN
+    if (clean_body) {
+#ifdef IFINK_NAV_PERIODIC_SETTLE
+        // Stay within the 32-pixel GL16 alignment and clear neither status nor footer.
+        EpdRect body = {0, 64, area.width, (navigation.y & ~31) - 64};
+        TRACE_PLAN(TRACE_PERIODIC, TRACE_GL16_BODY, body);
+        err = e0470_update_navigation_regions(hl, area, body, navigation, soft, art_wave, art_wave, false);
+#else
+        // 64 是状态栏 56 之下的首个 16 像素边界。/ 64 is the first 16-pixel boundary after the 56-pixel status bar.
+        EpdRect body = {0, 64, area.width, navigation.y - 64};
+        TRACE_PLAN(TRACE_PERIODIC, TRACE_GC16_BODY, body);
+        err = e0470_update_navigation_body_clean(hl, area, body, navigation, soft, art_wave);
+#endif
+        if (err == EPD_DRAW_NO_PHASES_AVAILABLE || err == EPD_DRAW_INVALID_CROP) {
+            TRACE_PLAN(err == EPD_DRAW_INVALID_CROP ? TRACE_INVALID_CROP : TRACE_NO_PHASES,
+                       TRACE_GL16_DIFF, area);
+            clean_body = false; // No scan started; keep the cleanup due for a later safe transition.
+        }
+    }
+#endif
+    if (!clean_body) {
+        TRACE_PLAN(departure ? TRACE_DEPARTURE : cover_count ? TRACE_COVER : TRACE_NORMAL,
+                   departure ? TRACE_GC16_DEPARTURE : cover_count ? TRACE_GC16_COVER : TRACE_GL16_DIFF, area);
+        if (clean_navigation) TRACE_PLAN(TRACE_FOOTER, TRACE_GC16_FOOTER, navigation);
+        if (departure)
+            err = e0470_update_content_departure(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count);
+        else if (cover_count || !page)
+            err = e0470_update_cover_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count);
+        else
+            err = e0470_update_navigation_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation);
+    }
+#ifdef IFINK_NAV_HEATMAP_WHITE
+    if (err != EPD_DRAW_SUCCESS) e0470_discard_home_heatmap();
+#endif
     if(err==EPD_DRAW_NO_PHASES_AVAILABLE || ((shelf_entry || departure) && err==EPD_DRAW_INVALID_CROP)){
         bool fallback_full = clean_navigation && !shelf_entry && !departure;
+        TRACE_PLAN(err == EPD_DRAW_INVALID_CROP ? TRACE_INVALID_CROP : TRACE_NO_PHASES,
+                   fallback_full ? TRACE_GC16_FULL : page ? TRACE_GL16_ALL : TRACE_GL16_DIFF, area);
         epd_hl_waveform(hl,fallback_full?&E0470_FULL_WAVEFORM:&E0470_WAVEFORM);
         err = page ? epd_hl_update_screen_full(hl,fallback_full?MODE_GC16:MODE_GL16,25)
                    : epd_hl_update_area(hl,MODE_GL16,25,area);
-    }else if(err!=EPD_DRAW_SUCCESS){
+    }else if(err!=EPD_DRAW_SUCCESS && !(err & EPD_DRAW_POWER_FAILED)){
+        TRACE_PLAN(err & EPD_DRAW_EMPTY_LINE_QUEUE ? TRACE_UNDERRUN : TRACE_SCAN_FAILURE,
+                   TRACE_GC16_FULL, DISPLAY_SCREEN);
         // 不把半途光学状态当作参考帧；失败统一重建完整目标。/ Never treat an interrupted optical state as the baseline; rebuild the complete target after failure.
         if(err & EPD_DRAW_EMPTY_LINE_QUEUE){
             s_pclk_mhz=DISPLAY_PCLK_SAFE_MHZ;read_pico_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
         }
-        epd_clear();epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
-        err=epd_hl_update_screen_from_white(hl,MODE_GC16,25);
+        epd_hl_waveform(hl,&E0470_FULL_WAVEFORM);
+        err=present_after_clear(hl);
         s_page_refreshes=0;
     }
+    if (clean_body && err == EPD_DRAW_SUCCESS) s_page_refreshes = 0;
     if (page && err == EPD_DRAW_SUCCESS) {
         s_navigation_clean = false;
         s_old_content_count = 0;
     }
+    if (err != EPD_DRAW_SUCCESS) s_resume_clean = true;
     if (clean_navigation) ESP_LOGI(TAG, "navigation reentry cleanup result=%d", err);
     epd_hl_waveform(hl,&E0470_WAVEFORM);rails_keepalive();return err;
 }
 
 enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation) {
-    return display_navigation_page(hl,art,navigation,false,NULL,0,false);
+    return display_navigation_page(hl,art,navigation,false,NULL,0,false,false);
+}
+
+enum EpdDrawError update_display_root_page(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation) {
+    return display_navigation_page(hl,art,navigation,false,NULL,0,false,true);
 }
 
 enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
                                             const EpdRect* covers, unsigned cover_count) {
-    return display_navigation_page(hl,art,navigation,true,covers,cover_count,false);
+    return display_navigation_page(hl,art,navigation,true,covers,cover_count,false,false);
 }
 
 enum EpdDrawError update_display_content_turn(EpdiyHighlevelState* hl, EpdRect area,
                                               const EpdRect* old_regions, unsigned count) {
-    return display_navigation_page(hl,area,(EpdRect){0},false,old_regions,count,true);
+    return display_navigation_page(hl,area,(EpdRect){0},false,old_regions,count,true,false);
 }
 
 enum EpdDrawError update_display_natural_area(EpdiyHighlevelState *hl,EpdRect area){

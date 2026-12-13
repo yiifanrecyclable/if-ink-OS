@@ -77,6 +77,11 @@ static void IRAM_ATTR handle_lcd_frame_done(RenderContext_t* ctx) {
 
 void lcd_do_update(RenderContext_t* ctx) {
     epd_set_mode(1);
+    if (!epd_output_ready()) {
+        ctx->error |= EPD_DRAW_POWER_FAILED;
+        epd_set_mode(0);
+        return;
+    }
 
     for (uint8_t k = 0; k < ctx->cycle_frames; k++) {
         epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
@@ -112,6 +117,7 @@ void lcd_do_update(RenderContext_t* ctx) {
     epd_lcd_frame_done_cb(NULL, NULL);
 
     epd_set_mode(0);
+    if (!epd_output_ready()) ctx->error |= EPD_DRAW_POWER_FAILED;
 }
 
 __attribute__((optimize("O3"))) static bool IRAM_ATTR
@@ -165,7 +171,12 @@ static void push_pixels_populate_line(RenderContext_t* ctx, int color) {
     free(dirtyness);
 }
 
-void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
+bool epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
+    epd_set_mode(1);
+    if (!epd_output_ready()) {
+        epd_set_mode(0);
+        return false;
+    }
     ctx->current_frame = 0;
     ctx->lines_total = ctx->display_height;
     ctx->lines_consumed = 0;
@@ -176,13 +187,13 @@ void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
     epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
     epd_lcd_line_source_cb((line_cb_func_t)&push_pixels_isr, ctx);
 
-    epd_set_mode(1);
     epd_lcd_start_frame();
     xSemaphoreTake(ctx->frame_done, portMAX_DELAY);
     epd_set_mode(0);
 
     free(ctx->static_line_buffer);
     ctx->static_line_buffer = NULL;
+    return epd_output_ready();
 }
 
 #define int_min(a, b) (((a) < (b)) ? (a) : (b))
@@ -300,6 +311,19 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
             ctx->lut_lookup_func(lp, buf, lut, ctx->display_width);
         }
 
+#ifdef IFINK_NAV_HEATMAP_WHITE
+        if (ctx->white_phase_mask && l >= ctx->white_phase_area.y &&
+            l < ctx->white_phase_area.y + ctx->white_phase_area.height) {
+            const EpdRect r = ctx->white_phase_area;
+            const int bytes = r.width / 4;
+            const uint8_t *mask = ctx->white_phase_mask + (size_t)(l - r.y) * bytes;
+            uint8_t *dst = buf + r.x / 4;
+            for (int i = 0; i < bytes; ++i) {
+                const uint8_t drive = mask[i];
+                dst[i] = (dst[i] & ~(drive | (drive >> 1))) | drive;
+            }
+        }
+#endif
         // apply the line mask
         epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
 

@@ -420,7 +420,7 @@ def test_simplified_catalog(catalog):
     count, total = struct.unpack_from("<II", data, 8)
     assert total == len(data)
     words = {}
-    samples = {"怅然", "悵然", "发", "發", "髮", "阅读"}
+    samples = {"怅然", "悵然", "发", "發", "髮", "阅读", "行", "重", "长", "長", "乐", "樂", "和"}
     for i in range(count):
         off, length = struct.unpack_from("<II", data, 20 + i * 8)
         word, definition = data[off:off + length].decode("utf-8").split("\t", 1)
@@ -434,6 +434,17 @@ def test_simplified_catalog(catalog):
     assert words["發"].startswith("[fā]\n") and words["髮"].startswith("[fà]\n")
     for word in ("发", "發", "髮"):
         assert "放射" in words[word] and "人类头上的毛" in words[word]
+    readings = {
+        "行": {"háng", "héng", "xíng"}, "重": {"chóng", "zhòng"},
+        "长": {"cháng", "zhǎng"}, "長": {"cháng", "zhǎng"},
+        "乐": {"lè", "yuè", "lào"}, "樂": {"lè", "yuè", "lào"},
+        "和": {"hé", "hè", "hú", "huó", "huò"},
+    }
+    for word, expected in readings.items():
+        first = words[word].splitlines()[0]
+        assert first.startswith("[") and first.endswith("]")
+        entries = first[1:-1].split(" / ")
+        assert len(entries) == len(expected) and set(entries) == expected, (word, entries)
     assert data[-12:-4] == b"IFATTR1\x00"
     size, = struct.unpack_from("<I", data, len(data) - 4)
     notice = data[-12 - size:-12].decode("utf-8")
@@ -442,7 +453,8 @@ def test_simplified_catalog(catalog):
     print("Generated dictionary: simplified definitions, traditional aliases, collision senses, pinyin and attribution passed")
 
 
-def test_simulator(catalog, keyboard=None):
+def test_simulator(catalog, keyboard=None, download_catalog=None):
+    download_catalog = download_catalog or catalog
     with tempfile.TemporaryDirectory(prefix="dictionary-sim-", dir=ROOT / "build") as directory:
         work = Path(directory)
         card = work / "card"
@@ -465,7 +477,7 @@ def test_simulator(catalog, keyboard=None):
         env = dict(os.environ, PICO_SIM_CARD_ROOT=str(card), PICO_SIM_FRESH_FONT_SETUP="1")
         stems = ("ECDICT", "CC-CEDICT", "IF简明中文词典", "Princeton WordNet 3.0")
         for stem in stems:
-            asset = catalog / f"{stem}.ifdict"
+            asset = download_catalog / f"{stem}.ifdict"
             fixture = work / asset.name
             shutil.copyfile(asset, fixture)
             env["PICO_SIM_DICTIONARY_" + re.sub(r"[^A-Z0-9]+", "_", stem.upper()).rstrip("_")] = fixture.name
@@ -819,7 +831,7 @@ def test_simulator(catalog, keyboard=None):
         assert checked["dictionary_catalog"][:2] == [15, 0], checked["dictionary_catalog"]
         for stem in stems:
             name = f"{stem}.ifdict"
-            assert (card / "dictionaries" / name).read_bytes() == (catalog / name).read_bytes()
+            assert (card / "dictionaries" / name).read_bytes() == (download_catalog / name).read_bytes()
         disabled = render("settings-34", event=checks[0], **connected)
         assert disabled["dictionary_catalog"][:2] == [15, 0]
         assert disabled["dictionary_catalog"][8] == 3
@@ -838,6 +850,15 @@ def test_simulator(catalog, keyboard=None):
         both = render("settings-34", event=defaults[2], **connected)
         assert both["dictionary_catalog"][8] == 12
         assert render("settings-34")["dictionary_catalog"][8] == 12
+        shutil.copyfile(catalog / "IF简明中文词典.ifdict", dictionaries / "IF简明中文词典.ifdict")
+        assert render("settings-34")["dictionary_catalog"][:2] == [15, 0]
+        (card / "books/polyphonic.txt").write_text(("重 " * 30 + "\n") * 6)
+        samples = (render("book-1","/sdcard/books/polyphonic.txt",f"l,{x},200,{x},200")
+                   for x in range(78,300,24))
+        readings = next((frame for frame in samples if frame["dictionary_word"] == "重"), None)
+        assert readings is not None
+        assert readings["dictionary_label"] == "IF简明中文词典"
+        assert readings["dictionary_pronunciation"] == "[chóng / zhòng]"
         mono = render("book-1",english,long_press)
         assert mono["dictionary_name"] == "Princeton WordNet 3.0.ifdict"
         assert mono["dictionary_label"] == "普林斯顿英语词网 3.0"
@@ -950,6 +971,8 @@ if __name__ == "__main__":
     parser.add_argument("--catalog-directory", type=Path)
     parser.add_argument("--standalone", action="store_true", help="exercise the independent dictionary app via the simulator")
     parser.add_argument("--keyboard-dictionary", type=Path)
+    parser.add_argument("--download-catalog-directory", type=Path,
+                        help="pinned download fixtures when testing a newer manually installed dictionary")
     args = parser.parse_args()
     test_index()
     test_definition_wrapping()
@@ -960,4 +983,5 @@ if __name__ == "__main__":
     if args.catalog_directory:
         catalog = args.catalog_directory.resolve()
         test_simplified_catalog(catalog)
-        test_simulator(catalog, args.keyboard_dictionary.resolve() if args.keyboard_dictionary else None)
+        test_simulator(catalog, args.keyboard_dictionary.resolve() if args.keyboard_dictionary else None,
+                       args.download_catalog_directory.resolve() if args.download_catalog_directory else None)

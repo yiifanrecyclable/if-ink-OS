@@ -76,6 +76,15 @@ int main(void) {
     assert(t.count == 4 && t.blocks[0].align == HTML_ALIGN_LEFT && t.blocks[1].align == HTML_ALIGN_LEFT);
     assert(t.blocks[2].align == HTML_ALIGN_DEFAULT && t.blocks[3].align == HTML_ALIGN_DEFAULT);
     html_text_free(&t);
+
+    t = parse("<style>p.override{text-align:right}</style>"
+              "<p align='CeNtEr'>Center</p><p align='left'>Left</p>"
+              "<p align='center' class='override'>Right</p>"
+              "<p class='override' style='text-align:left' align='center'>Inline</p>",
+              "Center\nLeft\nRight\nInline");
+    assert(t.count == 4 && t.blocks[0].align == HTML_ALIGN_CENTER && t.blocks[1].align == HTML_ALIGN_LEFT);
+    assert(t.blocks[2].align == HTML_ALIGN_RIGHT && t.blocks[3].align == HTML_ALIGN_LEFT);
+    html_text_free(&t);
     t = parse("<style>p { margin-top:5pt; margin-bottom:5pt; }</style>"
               "<p>First</p><p style='margin-bottom:12PT'>Second</p>", "First\nSecond");
     assert(t.count == 2);

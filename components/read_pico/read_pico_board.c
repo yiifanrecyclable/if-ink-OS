@@ -96,6 +96,7 @@ static bool rails_on;
 static bool vcom_gated;
 // 失败写入不能被软件影子位掩盖。/ Preserve failed hardware writes independently of the software shadow.
 static bool s_drive_release_retry;
+static bool s_rails_uncertain;
 static i2c_master_bus_handle_t s_i2c_bus;
 static sy7636a_handle_t s_sy;
 static fca9555_handle_t s_ioe;
@@ -464,8 +465,17 @@ static void board_init(uint32_t epd_row_width) {
     ESP_LOGI(TAG, "EPD bus initialized, SY7636A address 0x%02X", SY7636A_ADDR_DEFAULT);
 }
 
+static void board_poweroff(epd_ctrl_state_t* state);
+
 static void board_poweron(epd_ctrl_state_t* state) {
-    if (rails_on) return;
+    if (s_rails_uncertain) {
+        board_poweroff(state);
+        if (s_rails_uncertain) return;
+    }
+    if (rails_on) {
+        if (s_drive_release_retry) s_drive_release_retry = ioe_commit() != ESP_OK;
+        return;
+    }
 
     esp_rom_gpio_connect_out_signal(EPD_XSTL, BOARD_LCD_DE_SIG, false, false);
 
@@ -476,8 +486,12 @@ static void board_poweron(epd_ctrl_state_t* state) {
         .ep_mode = true,
     };
     board_set_ctrl(state, &ctrl_mask);
+    if (s_drive_release_retry) return;
 
-    if (sy7636a_power_on(s_sy) != ESP_OK) return;
+    if (sy7636a_power_on(s_sy) != ESP_OK) {
+        s_rails_uncertain = true;
+        return;
+    }
 
     state->ep_output_enable = true;
     board_set_ctrl(state, &ctrl_mask);
@@ -493,6 +507,10 @@ static void board_poweron(epd_ctrl_state_t* state) {
     }
 }
 
+static bool board_output_ready(void) {
+    return rails_on && !s_drive_release_retry;
+}
+
 static void board_poweroff(epd_ctrl_state_t* state) {
     vcom_gated = false;
     state->ep_output_enable = false;
@@ -504,12 +522,12 @@ static void board_poweroff(epd_ctrl_state_t* state) {
     board_set_ctrl(state, &ctrl_mask);
 
     vTaskDelay(pdMS_TO_TICKS(1));
-    (void)sy7636a_power_off(s_sy);
+    s_rails_uncertain = sy7636a_power_off(s_sy) != ESP_OK;
     rails_on = false;
 }
 
 static void board_deinit(void) {
-    if (rails_on) {
+    if (rails_on || s_rails_uncertain) {
         board_poweroff(epd_ctrl_state());
     }
     epd_lcd_deinit();
@@ -686,7 +704,7 @@ esp_err_t read_pico_toggle_vcomctl(void) {
 }
 
 bool read_pico_rails_on(void) {
-    return rails_on;
+    return rails_on || s_rails_uncertain;
 }
 
 esp_err_t read_pico_sd_detect(bool* present) {
@@ -728,6 +746,7 @@ const EpdBoardDefinition epd_board_read_pico = {
     .deinit = board_deinit,
     .set_ctrl = board_set_ctrl,
     .poweron = board_poweron,
+    .output_ready = board_output_ready,
     .poweroff = board_poweroff,
     .measure_vcom = board_measure_vcom,
     .get_temperature = board_temperature,

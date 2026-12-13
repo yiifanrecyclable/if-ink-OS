@@ -25,3 +25,8 @@ typedef struct {
     size_t count, parent;
     bool pending;
 } book_subtoc_view_t;
+
+typedef struct {
+    unsigned depth, number;
+    bool children, expanded;
+} book_outline_item_t;
