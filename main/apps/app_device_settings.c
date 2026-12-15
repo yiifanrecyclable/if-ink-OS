@@ -59,6 +59,9 @@
 #include "content_library.h"
 #include "ui_banner.h"
 #include "ui_bitmap.h"
+#include "assets/firmware_logo.h"
+#include "assets/support_case.h"
+#include "assets/support_qr.h"
 #include "battery_history.h"
 #include "app_content_open.h"
 #include "ota_update.h"
@@ -94,6 +97,7 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
 #ifdef IFINK_BLE_PAGER
                , SETTINGS_BLE_PAGER
 #endif
+               , SETTINGS_FIRMWARE_SUPPORT = 39
 } settings_page_t;
 static settings_page_t s_page;
 static int s_font_page, s_cloud_scroll;
@@ -813,31 +817,68 @@ static void draw_battery(uint8_t *fb) {
 
 // 信息页保持一屏，在线升级使用独立来源，本地升级保留TF卡流程。
 // Keep information within one screen; online updates use our feed, local updates retain the TF workflow.
-static EpdRect firmware_update_rect(int index) { return (EpdRect){36+318*index,UI_PAGE_Y(1012),294,80}; }
+static EpdRect firmware_update_rect(int index) { return (EpdRect){30+324*index,UI_NAV_TOP-218,300,80}; }
+static EpdRect firmware_support_rect(void) { return (EpdRect){30,UI_NAV_TOP-112,624,80}; }
+
+static void firmware_info_lines_draw(uint8_t *fb, const char *const *lines, size_t count, int first_y, int step) {
+    int body_px = ui_text_effective_px(UI_TEXT_BODY);
+    for (size_t i = 0; i < count; ++i) {
+        int px = ui_text_fit_px(UI_TEXT_BODY, lines[i], UI_LOCK_WIDTH - 72, 64);
+        if (px < body_px) body_px = px;
+    }
+    for (size_t i = 0; i < count; ++i)
+        ui_text_fixed_vc(fb, UI_LOCK_WIDTH / 2, first_y + step * (int)i, body_px, lines[i], EPD_DRAW_ALIGN_CENTER, false);
+}
+
 static void firmware_info_draw(uint8_t *fb) {
     back_header(fb,UI_MSG("固件信息"));
-    ui_text_vc(fb,342,UI_PAGE_Y(256),UI_TEXT_TITLE,"if-ink OS",EPD_DRAW_ALIGN_CENTER,false);
-    ui_text_vc(fb,342,UI_PAGE_Y(322),UI_TEXT_CAPTION,esp_app_get_description()->version,EPD_DRAW_ALIGN_CENTER,false);
+    const EpdRect logo = {168,194,FIRMWARE_LOGO_SIZE,FIRMWARE_LOGO_SIZE};
+    ui_bitmap_draw(fb, logo, firmware_logo);
+    const int label_x = logo.x + logo.width + 46;
+    const char *version = esp_app_get_description()->version;
+    ui_text_vc(fb, label_x, logo.y + 51, UI_TEXT_TITLE, "if-ink OS", EPD_DRAW_ALIGN_LEFT, false);
+    int version_px = ui_text_fit_px(UI_TEXT_CAPTION, version, UI_LOCK_WIDTH - label_x - 30, 44);
+    ui_text_fixed_vc(fb, label_x, logo.y + 118, version_px, version, EPD_DRAW_ALIGN_LEFT, false);
     static const char *const features[] = {
         UI_MSG("极简风格的阅读固件"),
         UI_MSG("内置多家云端服务拉取内容"),
         UI_MSG("支持 Markdown 文档格式"),
         UI_MSG("搭配 Obsidian 插件一键推送笔记长文"),
-        UI_MSG("关注小红书 ifRecyclable 反馈"),
-        UI_MSG("另有极简风格磁吸保护壳在售"),
     };
-    const int line_count = sizeof(features) / sizeof(features[0]);
-    int body_px = ui_text_effective_px(UI_TEXT_BODY);
-    for (int i = 0; i < line_count; ++i) {
-        int px = ui_text_fit_px(UI_TEXT_BODY, features[i], 612, 64);
-        if (px < body_px) body_px = px;
-    }
-    for (int i = 0; i < line_count; ++i)
-        ui_text_fixed_vc(fb, 342, UI_PAGE_Y(424 + 76 * i), body_px, features[i], EPD_DRAW_ALIGN_CENTER, false);
+    firmware_info_lines_draw(fb, features, sizeof(features) / sizeof(features[0]), 466, 77);
     const char *notice = pico_ota_boot_unconfirmed() ? UI_MSG("固件启动未确认") : s_notice;
-    if (notice[0]) ui_text_vc(fb,342,UI_PAGE_Y(950),UI_TEXT_CAPTION,notice,EPD_DRAW_ALIGN_CENTER,false);
+    if (notice[0]) ui_text_vc(fb,342,UI_NAV_TOP-256,UI_TEXT_CAPTION,notice,EPD_DRAW_ALIGN_CENTER,false);
     ui_draw_button(fb,firmware_update_rect(0),UI_MSG("在线升级"),false);
     ui_draw_button(fb,firmware_update_rect(1),UI_MSG("本地升级"),false);
+    ui_draw_button(fb,firmware_support_rect(),UI_MSG("反馈与支持"),false);
+    ui_nav_draw(fb,3);
+}
+
+static void firmware_support_bitmap_draw(uint8_t *fb, const uint8_t *run, int width, int height, int top) {
+    const int left = (UI_LOCK_WIDTH - width) / 2;
+    for (int row = 0; row < height; ++row) {
+        for (int x = 0; x < width; run += 2) {
+            int length = run[0];
+            uint8_t gray = run[1];
+            if (gray != (UI_GRAY_WHITE & 0xf0))
+                epd_fill_rect((EpdRect){left + x, top + row, length, 1}, gray, fb);
+            x += length;
+        }
+    }
+}
+
+static void firmware_support_draw(uint8_t *fb) {
+    back_header(fb, UI_MSG("反馈与支持"));
+    firmware_support_bitmap_draw(fb, support_qr_runs, SUPPORT_QR_SIZE, SUPPORT_QR_SIZE, 156);
+    const char *intro = UI_MSG("关注作者，提交建议和想法");
+    int intro_px = ui_text_fit_px(UI_TEXT_BODY, intro, UI_LOCK_WIDTH - 72, 48);
+    ui_text_fixed_vc(fb, UI_LOCK_WIDTH / 2, 412, intro_px, intro, EPD_DRAW_ALIGN_CENTER, false);
+    firmware_support_bitmap_draw(fb, support_case_runs, SUPPORT_CASE_WIDTH, SUPPORT_CASE_HEIGHT, 454);
+    static const char *const support[] = {
+        UI_MSG("欢迎了解极简风磁吸保护壳"),
+        UI_MSG("为作者买杯咖啡，支持后续开发"),
+    };
+    firmware_info_lines_draw(fb, support, sizeof(support) / sizeof(support[0]), UI_NAV_TOP - 112, 54);
     ui_nav_draw(fb,3);
 }
 
@@ -1283,6 +1324,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     if (onedrive_settings_page()) { onedrive_settings_draw(fb); return; }
     if(s_page==SETTINGS_BATTERY){draw_battery(fb);return;}
     if(s_page==SETTINGS_FIRMWARE_INFO){firmware_info_draw(fb);return;}
+    if(s_page==SETTINGS_FIRMWARE_SUPPORT){firmware_support_draw(fb);return;}
     if(s_page==SETTINGS_ONLINE_UPDATE){online_draw(fb);return;}
     if(s_page==SETTINGS_CLOUD){
         cloud_config_t cfg;cloud_config_load(&cfg);
@@ -2116,19 +2158,23 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         if (s_page == SETTINGS_CONFIG && s_config_confirm) {
             s_config_confirm=false;
             s_notice[0]=0;
-        } else s_page = SETTINGS_MAIN;
+        } else s_page = s_page == SETTINGS_FIRMWARE_SUPPORT ? SETTINGS_FIRMWARE_INFO : SETTINGS_MAIN;
         return APP_REDRAW_PAGE;
     }
     if (s_page != SETTINGS_MAIN && y < UI_PAGE_Y(190)) return APP_REDRAW_NONE;
     if (s_page == SETTINGS_FIRMWARE_INFO) {
-        if (ui_rect_hit(firmware_update_rect(0),ev->x0,y)) {
+        if (settings_tapped(firmware_update_rect(0),ev)) {
             s_page=SETTINGS_ONLINE_UPDATE;s_online_pending=true;s_online_confirm=false;
             s_online_stats_save_failed=false;
             s_online_seen=0;s_online_drawn_valid=s_online_progress_only=false;s_online_drawn_at=s_online_reboot_at=0;
             return APP_REDRAW_PAGE;
         }
-        if (ui_rect_hit(firmware_update_rect(1),ev->x0,y)) {
+        if (settings_tapped(firmware_update_rect(1),ev)) {
             s_notice[0] = 0; upgrade_open(); return APP_REDRAW_PAGE;
+        }
+        if (settings_tapped(firmware_support_rect(),ev)) {
+            s_page = SETTINGS_FIRMWARE_SUPPORT;
+            return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
     }

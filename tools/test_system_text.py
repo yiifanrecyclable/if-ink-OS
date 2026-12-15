@@ -29,18 +29,24 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='system-text-') as tmp:
         state,frame=render('book-1')
         if reader is None:reader=frame
         else:assert frame[80*342:]==reader[80*342:],'UI text preset must not change reading body or controls'
-        # 两组共用绘制和点击坐标，所有字号下都能显示七行。 / Both groups fit seven clickable rows at every preset.
+        # 两组共用绘制和点击坐标，额外条目可以翻页。 / Both groups share layout and touch rows, including overflow pages.
         info,_=render('settings-0');g=info['settings_geometry']
-        assert g[3]>=7 and g[5]==1
+        top,group_y,pager_y,rows,step=g[:5]
+        assert rows>=7
         device=f't,505,{g[1]},505,{g[1]};'
-        for prefix,pages in (('',(5,None,19,9,21,None,20)),(device,(2,None,14,24,27,11,13))):
-            for row,page in enumerate(pages):
+        next_settings=f't,620,{pager_y},620,{pager_y};'
+        for group,pages in (('',(5,None,19,9,21,None,20,36)),(device,(2,35,34,None,14,24,27,11,13))):
+            for index,page in enumerate(pages):
                 if page is None:continue
-                y=g[0]+row*g[4]+g[4]//2
+                page_index,row=divmod(index,rows)
+                y=top+row*step+step//2
+                prefix=group+next_settings*page_index
                 assert render('settings-0',prefix+f't,300,{y},300,{y}')[0]['settings_page']==page
-        assert render('settings-27','t,180,1052,180,1052')[0]['settings_page']==28
-        assert render('settings-27','t,500,1052,500,1052')[0]['settings_page']==12
-        assert render('settings-27','t,500,1052,500,1052;t,60,105,60,105')[0]['settings_page']==27
+        assert render('settings-27','t,180,958,180,958')[0]['settings_page']==28
+        assert render('settings-27','t,500,958,500,958')[0]['settings_page']==12
+        assert render('settings-27','t,500,958,500,958;t,60,105,60,105')[0]['settings_page']==27
+        assert render('settings-27','t,342,1064,342,1064')[0]['settings_page']==39
+        assert render('settings-27','t,342,1064,342,1007')[0]['settings_page']==27
         assert render('settings-27','t,60,105,60,105')[0]['settings_page']==0
         for native in ('settings-0','settings-20','files-0','book-8','settings-9','settings-24','transfer-2'):
             render(native)

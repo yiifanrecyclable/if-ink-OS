@@ -47,6 +47,9 @@ typedef enum { APP_LANGUAGE_ZH = 0, APP_LANGUAGE_EN = 1 } app_language_t;
 /// 默认简体中文，保存成功后立即应用，随设置备份恢复。/ Default to Simplified Chinese; apply after persistence and include in settings backup.
 app_language_t app_settings_language(void);
 esp_err_t app_settings_set_language(app_language_t language);
+typedef enum { FIRST_SETUP_NONE, FIRST_SETUP_WELCOME, FIRST_SETUP_NETWORK, FIRST_SETUP_DONE } first_setup_state_t;
+first_setup_state_t app_settings_first_setup(void);
+esp_err_t app_settings_set_first_setup(first_setup_state_t state);
 app_sleep_mode_t app_settings_sleep_mode(void);
 esp_err_t app_settings_set_sleep_mode(app_sleep_mode_t mode);
 const char* app_sleep_mode_name(app_sleep_mode_t mode);

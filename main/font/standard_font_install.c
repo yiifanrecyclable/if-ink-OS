@@ -101,11 +101,11 @@ standard_font_file_t input_dictionary_file(void) {
 
 static standard_font_file_t dictionary_file(const resource_t *resource) {
     standard_font_file_t file = resource_file(resource);
-    // 新版资源可先从 TF 手动安装，在线目录更新前也识别其大小与格式。
-    // Recognize the manually installed polyphonic resource before the online catalog switches.
+    // 旧版中文词典仍可使用，下载使用新版目录。
+    // Keep existing Chinese dictionary installs usable after changing the download catalog.
     if (file == STANDARD_FONT_CONFLICT && resource == &dictionary_packages[DICTIONARY_IF_ZH]) {
         struct stat st;
-        if (!lstat(resource->path,&st) && S_ISREG(st.st_mode) && st.st_size == 7427934)
+        if (!lstat(resource->path,&st) && S_ISREG(st.st_mode) && st.st_size == 7409924)
             file = STANDARD_FONT_PRESENT;
     }
     if (file == STANDARD_FONT_PRESENT && !dictionary_valid(resource->path))
@@ -446,10 +446,12 @@ static void resource_start(const resource_t *resource, bool check_input) {
 
 void input_dictionary_check(void) { resource_start(&input_resource,true); }
 const char *input_dictionary_online_version(void) { return s_input_offer.version; }
+unsigned input_dictionary_online_size(void) { return s_input_offer.bytes; }
 void input_dictionary_start(void) {
     if (!atomic_load(&s_running) && s_input_offer.version[0]) resource_start(&input_resource,false);
 }
 void standard_font_start(void) { resource_start(&font_resource,false); }
+unsigned standard_font_size(void) { return font_resource.bytes; }
 void dictionary_package_start(dictionary_package_t package) { resource_start(&dictionary_packages[package],false); }
 
 void standard_font_cancel(void) { atomic_store(&s_cancelled,true); }

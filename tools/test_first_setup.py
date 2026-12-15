@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise first-install setup using native production UI and isolated card/settings."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FONT = "PicoSans-Medium.ttf"
+tap = lambda x, y: f"t,{x},{y},{x},{y}"
+tick = "n,1,0,0,0"
+start = tap(342,964)
+finish = tap(342,1072)
+
+
+def exercise(language, install_resources, no_card=False):
+    with tempfile.TemporaryDirectory(prefix="first-setup-",dir=ROOT/"build") as folder:
+        work = Path(folder)
+        card = work/"card"
+        out = work/"build/simulator"
+        marker = out/"nvs/if_install/IFINK_SETUP_V1"
+        marker.parent.mkdir(parents=True)
+        for name in ("fonts", "books", "markdown"):
+            (card/name).mkdir(parents=True)
+        (work/"titles.txt").touch()
+        fixtures = {"PICO_SIM_CARD_ROOT": str(card)}
+        if no_card:
+            fixtures["PICO_SIM_CARD_ABSENT"] = "1"
+        if install_resources:
+            shutil.copyfile(ROOT/"assets/fonts"/FONT,work/FONT)
+            shutil.copyfile(ROOT/"build/keyboard-dictionary/versioned/pinyin.ifdict",work/"pinyin.ifdict")
+            fixtures.update(PICO_SIM_STANDARD_FONT_SOURCE=FONT,PICO_SIM_INPUT_DICTIONARY_SOURCE="pinyin.ifdict")
+
+        def render(events="", online=False):
+            env = {**os.environ,**fixtures}
+            if online:
+                env["PICO_SIM_STANDARD_FONT_WIFI"] = "1"
+            args = [str(ROOT/"build/simulator/render"),"first-setup","","0","48",
+                    "build/simulator/frame.bin","titles.txt","0","0","builtin",events]
+            result = subprocess.run(args,cwd=work,env=env,capture_output=True,text=True,check=True,timeout=30)
+            return json.loads(result.stdout)
+
+        assert render()["first_setup_page"] == -1
+        marker.write_bytes(bytes([1]))
+        assert render()["first_setup_page"] == 0
+        assert render(tick)["first_setup_page"] == 0
+        assert render(tick+";"+tick)["first_setup_page"] == 1
+        pick = tap(186 if language == 0 else 501,691)
+        result = render(";".join((tick,tick,pick)))
+        assert result["first_setup_page"] == 2, result["first_setup_page"]
+        assert marker.read_bytes() == bytes([2])
+        assert (out/"nvs/read_pico/language").read_bytes() == bytes([language])
+        assert render(start)["route"] == 5
+        if install_resources:
+            assert render(online=True)["first_setup_page"] == 3
+            assert render(";".join((start,tick,tick,tick)),online=True)["first_setup_page"] == 3
+            assert (card/"fonts"/FONT).is_file()
+            assert (card/"system/ime/pinyin.ifdict").exists() == (language == 0)
+            # A second entry sees the installed resources and skips their downloads.
+            assert render(online=True)["first_setup_page"] == 3
+        if no_card:
+            assert render(online=True)["first_setup_page"] == 3
+            assert render(start,online=True)["route"] == -1
+        assert render(finish,online=install_resources or no_card)["route"] == 0
+        assert marker.read_bytes() == bytes([3])
+        after = render()
+        assert after["first_setup_page"] == -1
+        assert after["standard_font_setup"][0] == 0 and after["dictionary_setup"][0] == 0
+
+
+if __name__ == "__main__":
+    exercise(0,False)
+    exercise(0,False,no_card=True)
+    exercise(0,True)
+    exercise(1,True)
+    print("PASS: upgrade bypass, two-second welcome, persisted language, WiFi entry/skip, no-card exit, Chinese downloads and English font only, completion without repeated offers")

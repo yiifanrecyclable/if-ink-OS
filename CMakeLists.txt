@@ -23,7 +23,7 @@ if(NOT IFINK_NAV_REFRESH_TEST MATCHES "^(OFF|BASELINE|REGIONAL|NOOP|SHELF|PERIOD
 endif()
 set(IFINK_ONEDRIVE_CLIENT_ID "a7bbac81-c0ae-4355-99a0-0b77bfaf46e4" CACHE STRING
     "Microsoft public client application ID for OneDrive")
-set(PROJECT_VER "0.2.8-beta.11")
+set(PROJECT_VER "0.2.8")
 set(IFINK_027_TEST_COUNT 0)
 foreach(beta RANGE 3 5)
     if(IFINK_BETA_027_${beta}_TEST)

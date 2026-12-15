@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(dir=root/'build',prefix='online-ui-') as tmp:
     def checkbox_ink():
         pixel=991*684+49
         return ((out/'frame.bin').read_bytes()[pixel//2]>>(4 if pixel%2 else 0))&15
-    entered=render(27,'t,180,1052,180,1052',True)
+    entered=render(27,'t,180,958,180,958',True)
     assert entered['settings_page']==28 and entered['update_offers']==[2,2]
     assert render(28)['update_offers']==[3,3]
     assert not render(28,beta)['update_confirmation']

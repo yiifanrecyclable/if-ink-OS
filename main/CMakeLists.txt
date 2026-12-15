@@ -85,6 +85,8 @@ idf_component_register(
         "apps/beads_png.c"
         "apps/file_tree.c"
         "apps/app_device_settings.c"
+        "apps/app_first_setup.c"
+        "assets/firmware_logo.c"
         "apps/app_image.c"
         "apps/app_transfer.c"
         "apps/transfer_appearance.c"

@@ -70,6 +70,7 @@ add("reader-guide","阅读操作示例","阅读","book-1",mask=14)
 add("reader-basic","基础操作","阅读","book-1",mask=15)
 
 add("settings-27","固件信息","设置子页","settings-27")
+add("settings-39","反馈与支持","设置子页","settings-39")
 
 add("settings-28","在线升级","设置子页","settings-28")
 

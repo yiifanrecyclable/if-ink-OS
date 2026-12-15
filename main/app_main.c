@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "app_registry.h"
+#include "app_first_setup.h"
 #include "display.h"
 #include "e0470_epaper_waveform.h"
 #include "epd_highlevel.h"
@@ -70,15 +71,21 @@ static void mark_key_wake(void) {
 
 static void present_wake_notice(EpdiyHighlevelState *hl, uint8_t *fb) {
     SHELF_PERF_SCOPE(notice, SP_WAKE_NOTICE, 0, 0);
-    const char *text = ui_i18n_english() ? "Starting…" : "启动中";
-    const int size = 36;
-    int above = 0, below = 0;
-    ui_font_measure_line_px(size, text, &above, &below);
-    if (above + below <= 0) return;
-    const EpdRect area = {UI_LOCK_WIDTH / 2 - 120, UI_LOCK_HEIGHT / 2 - 40, 240, 80};
+    const char *lines[] = {"if-ink OS", ui_i18n_english() ? "Starting…" : "启动中"};
+    enum { FONT_SIZE = 36, LINE_STEP = 54 };
+    const int cx = UI_LOCK_WIDTH / 2, cy = UI_LOCK_HEIGHT / 2;
+    int baseline[2];
+    for (int i = 0; i < 2; ++i) {
+        int above = 0, below = 0;
+        ui_font_measure_line_px(FONT_SIZE, lines[i], &above, &below);
+        if (above + below <= 0) return;
+        baseline[i] = cy - LINE_STEP / 2 + i * LINE_STEP + (above - below) / 2;
+    }
+    const EpdRect area = {cx - 120, cy - 64, 240, 128};
     epd_fill_rect(area, UI_GRAY_WHITE, fb);
-    ui_font_draw_text_px(fb, UI_LOCK_WIDTH / 2, UI_LOCK_HEIGHT / 2 + (above - below) / 2,
-                         size, text, EPD_DRAW_ALIGN_CENTER, UI_INK_BLACK, UI_INK_WHITE, false);
+    for (int i = 0; i < 2; ++i)
+        ui_font_draw_text_px(fb, cx, baseline[i], FONT_SIZE, lines[i],
+                             EPD_DRAW_ALIGN_CENTER, UI_INK_BLACK, UI_INK_WHITE, false);
     // 此处已有校验过的壁纸参考；即使局刷失败，完整首帧也会重新清屏。
     // The validated wallpaper is our baseline. The first complete frame clears even after a failed hint.
     notice.a = 1;
@@ -220,6 +227,13 @@ void app_main(void) {
 
     if (vcom_status == ESP_ERR_NOT_FOUND) {
         vcom_setup_run(&hl, framebuffer, hw.touch);
+    }
+
+    if (app_settings_first_setup() == FIRST_SETUP_WELCOME ||
+        app_settings_first_setup() == FIRST_SETUP_NETWORK) {
+        first = &app_first_setup;
+        reader_resume = false;
+        app_font_activate_system();
     }
 
     app_loop_run(&(app_loop_config_t){

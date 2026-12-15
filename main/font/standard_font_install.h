@@ -25,6 +25,7 @@ typedef struct {
 standard_font_file_t standard_font_file(void);
 bool standard_font_wifi_ready(void);
 void standard_font_start(void);
+unsigned standard_font_size(void);
 void standard_font_cancel(void);
 void standard_font_stop(void);
 standard_font_file_t standard_dictionary_file(void);
@@ -43,6 +44,7 @@ standard_font_status_t standard_font_status(void);
 standard_font_file_t input_dictionary_file(void);
 void input_dictionary_check(void);
 const char *input_dictionary_online_version(void);
+unsigned input_dictionary_online_size(void);
 void input_dictionary_start(void);
 standard_font_status_t input_dictionary_status(void);
 /// 已安装 TF 卡资源的变更序号。/ Revision of the installed TF card resources.

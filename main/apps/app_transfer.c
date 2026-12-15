@@ -32,6 +32,7 @@
 
 #include "app.h"
 #include "app_content_open.h"
+#include "app_first_setup.h"
 #include "book_store.h"
 #include "book_progress.h"
 #include "document_store.h"
@@ -77,6 +78,7 @@ static bool s_qr_url, s_qr_ready;
 static char s_usb_message[96];
 static bool s_usb_requested, s_wifi_setup_requested, s_wifi_settings_only;
 static bool s_font_wifi_requested, s_font_wifi, s_font_wifi_returned;
+static bool s_first_setup_wifi_requested, s_first_setup_wifi;
 static bool s_wifi_upload_requested, s_hotspot_requested, s_direct_entry, s_usb_entry;
 static bool s_usb_start_pending, s_usb_return_pending, s_usb_return_home;
 static int64_t s_usb_retry_ms;
@@ -145,11 +147,17 @@ void app_transfer_request_wifi_setup(void) {
     s_wifi_setup_requested = true;
     s_wifi_settings_only = true;
     s_font_wifi_requested = false;
+    s_first_setup_wifi_requested = false;
 }
 
 void app_transfer_request_standard_font_wifi(void) {
     app_transfer_request_wifi_setup();
     s_font_wifi_requested = true;
+}
+
+void app_transfer_request_first_setup_wifi(void) {
+    app_transfer_request_standard_font_wifi();
+    s_first_setup_wifi_requested = true;
 }
 
 void app_transfer_request_wifi_upload(void) {
@@ -330,6 +338,8 @@ static void network_button(uint8_t *fb, int id, const char *label) {
                EPD_DRAW_ALIGN_CENTER, false);
 }
 
+static EpdRect first_setup_skip_rect(void) { return (EpdRect){36,1096,612,74}; }
+
 static void draw_networks(uint8_t* fb) {
     ui_clear_page(fb);
     epd_fill_rect((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
@@ -398,7 +408,10 @@ static void draw_networks(uint8_t* fb) {
     fit_label(message, 21, 600);
     ui_text(fb, 42,UI_PAGE_Y(1014), 21, message, EPD_DRAW_ALIGN_LEFT, false);
     if (s_forget_confirm) draw_forget_card(fb);
-    ui_nav_draw(fb, 3);
+    if (s_first_setup_wifi) {
+        if (!s_forget_confirm)
+            ui_draw_button(fb,first_setup_skip_rect(),UI_MSG("跳过，进入首页"),false);
+    } else ui_nav_draw(fb, 3);
 }
 
 static void draw_password(uint8_t *fb){
@@ -809,6 +822,8 @@ static void queue_usb_start(void) {
 
 static void on_enter(app_ctx_t* ctx) {
     s_font_wifi = s_wifi_setup_requested && s_font_wifi_requested;
+    s_first_setup_wifi = s_font_wifi && s_first_setup_wifi_requested;
+    s_first_setup_wifi_requested = false;
     s_font_wifi_requested = s_font_wifi_returned = false;
 #ifndef IFINK_NAV_REFRESH_TRACE
     shelf_perf_finish();shelf_perf_poll(!usb_storage_active());
@@ -939,7 +954,8 @@ static void transfer_on_exit(app_ctx_t* ctx) {
         clear_qr();
         s_session_started = false; // 全局循环接管保活；再次进页会从组件状态恢复。
     } else stop_session();
-    if (s_font_wifi) ui_standard_font_wifi_finished(s_font_wifi_returned);
+    if (s_font_wifi && !s_first_setup_wifi) ui_standard_font_wifi_finished(s_font_wifi_returned);
+    s_first_setup_wifi = false;
     s_font_wifi = s_font_wifi_returned = false;
     s_wifi_settings_only = false;
     s_usb_entry = false;
@@ -1192,7 +1208,14 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     if (s_usb_return_pending || s_status.state == READ_PICO_TRANSFER_UPLOADING) return APP_REDRAW_NONE;
     if(s_view==TRANSFER_PASSWORD)return password_gesture(ctx,ev);
     if(s_view==TRANSFER_NETWORKS&&s_forget_confirm)return forget_card_gesture(ev);
-    if (ev->type == UI_GESTURE_TAP && !s_usb_entry && !usb_storage_active()) {
+    if (s_first_setup_wifi && ev->type == UI_GESTURE_TAP &&
+        ui_rect_hit(first_setup_skip_rect(),ev->x0,ev->y0) &&
+        ui_rect_hit(first_setup_skip_rect(),ev->x,ev->y)) {
+        app_first_setup_skip_wifi();
+        ctx->request_return = true;
+        return APP_REDRAW_NONE;
+    }
+    if (ev->type == UI_GESTURE_TAP && !s_first_setup_wifi && !s_usb_entry && !usb_storage_active()) {
         int tab = ui_nav_hit(ev->x0, ev->y0);
         if (tab >= 0 && tab == ui_nav_hit(ev->x, ev->y)) {
             if (s_view == TRANSFER_HOME && !stop_upload_if_idle()) return APP_REDRAW_NONE;
@@ -1251,6 +1274,7 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
 }
 static app_redraw_t on_key_long(app_ctx_t *ctx, int key) {
     if (key != UI_KEY_2) return APP_REDRAW_NONE;
+    if (s_first_setup_wifi) return transfer_back(ctx);
     if (s_usb_entry || usb_storage_active()) return stop_usb_for_navigation(ctx,true);
     if (s_status.state == READ_PICO_TRANSFER_UPLOADING ||
         (s_view == TRANSFER_HOME && !stop_upload_if_idle())) return APP_REDRAW_NONE;

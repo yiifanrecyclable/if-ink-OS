@@ -298,7 +298,7 @@ int main(int argc, char **argv) {
     char items[8][260]; int count;
     list_titles(argv[6], items, &count);
     size_t pages = 1;
-    int settings_page=-1;
+    int settings_page=-1, first_setup_page=-1;
     const bool dictionary_app = !strcmp(argv[1],"dictionary-app");
     int transfer_view=-1;
     int err = 0;
@@ -317,6 +317,11 @@ int main(int argc, char **argv) {
     else if(!strcmp(argv[1],"cloud-0")||!strcmp(argv[1],"onedrive-0"))
         simulator_cloud(fb,argv[2],atoi(argv[3]),argc>=11?argv[10]:"",!strcmp(argv[1],"onedrive-0"));
     else if(!strncmp(argv[1],"settings",8)){simulator_cloud_load(argv[2]);settings_page=simulator_settings(fb,argv[1][8]=='-'?atoi(argv[1]+9):0,atoi(argv[3]),argc>=11?argv[10]:"");}
+    else if(!strcmp(argv[1],"first-setup")){
+        extern int simulator_first_setup(uint8_t *, const char *);
+        first_setup_page=simulator_first_setup(fb,argc>=11?argv[10]:"");
+        if (first_setup_page<0) simulator_dashboard(fb,(uint32_t[30]){0},"");
+    }
     else if(dictionary_app) simulator_dictionary_app(fb,argc>=11?argv[10]:"");
     else if(!strcmp(argv[1],"cyber-beads")) simulator_pindou(fb,argc>=11?argv[10]:"");
     else if(!strncmp(argv[1],"files-",6)) simulator_files(fb,atoi(argv[1]+6),atoi(argv[3]),argc==12?argv[11]:"",argc>=11?argv[10]:"");
@@ -344,6 +349,7 @@ int main(int argc, char **argv) {
     const char *probe=getenv("PICO_SIM_SETTINGS_TRACE_PHASE");if(probe)app_settings_trace_storage(probe);
     printf("{\"pages\":%zu,\"width\":684,\"height\":1216,\"settings_page\":%d,\"transfer_view\":%d,\"route\":%d,\"book_view\":%d,\"reader_panel\":%d,\"reader_fullscreen\":%s,\"reader_page\":%d,\"reader_px\":%d,\"files_view\":%d,\"files_folder\":%d,\"image_view\":%d,\"book_path\":", pages,settings_page,transfer_view,simulator_route,simulator_book_view,simulator_reader_panel,simulator_reader_fullscreen?"true":"false",simulator_reader_page,simulator_reader_px,simulator_files_view,simulator_files_folder,simulator_image_view);
     json_string(simulator_book_path());
+    printf(",\"first_setup_page\":%d",first_setup_page);
     printf(",\"standard_font_setup\":[%d,%d,%d]",
            ui_standard_font_visible(STANDARD_FONT_HOME),ui_standard_font_visible(STANDARD_FONT_SETTINGS),
            standard_font_status().state);

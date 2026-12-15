@@ -40,6 +40,9 @@
 
 #define TAG "settings"
 #define NVS_NS "read_pico"
+#define FIRST_SETUP_NS "if_install"
+#define FIRST_SETUP_KEY "IFINK_SETUP_V1"
+static first_setup_state_t s_first_setup;
 #define NVS_KEY_FONT_SETUP "font_setup"
 #define NVS_KEY_DICTIONARY_SETUP "dict_setup"
 static bool s_standard_font_prompt, s_settings_namespace_missing;
@@ -225,6 +228,7 @@ static uint8_t valid_book_px(uint8_t px) {
 }
 
 void app_settings_init(void) {
+    s_first_setup = FIRST_SETUP_NONE;
     s_standard_font_prompt = s_settings_namespace_missing = false;
     s_dictionary_prompt = false;
     s_ime_disabled = 0;
@@ -238,6 +242,14 @@ void app_settings_init(void) {
         settings_trace_record("boot_nvs_init",err,false);return;
     }
 
+    nvs_handle_t install;
+    if (nvs_open(FIRST_SETUP_NS,NVS_READONLY,&install) == ESP_OK) {
+        uint8_t state = FIRST_SETUP_NONE;
+        if (nvs_get_u8(install,FIRST_SETUP_KEY,&state) == ESP_OK &&
+            state >= FIRST_SETUP_WELCOME && state <= FIRST_SETUP_DONE)
+            s_first_setup = (first_setup_state_t)state;
+        nvs_close(install);
+    }
     remove_legacy_weread_session();
 
     nvs_handle_t h;
@@ -821,7 +833,7 @@ const char* app_settings_fonts_dir(void) { return s_fonts_dir; }
 bool app_settings_standard_font_prompt_pending(void) { return s_standard_font_prompt; }
 
 void app_settings_begin_standard_font_setup(void) {
-    if (!s_settings_namespace_missing) return;
+    if (!s_settings_namespace_missing || s_first_setup != FIRST_SETUP_NONE) return;
     s_settings_namespace_missing = false;
     s_standard_font_prompt = true;
     s_dictionary_prompt = true;
@@ -830,6 +842,17 @@ void app_settings_begin_standard_font_setup(void) {
         ESP_LOGW(TAG,"Could not persist the first-boot font offer");
     if (settings_storage_put_u8(NVS_NS,NVS_KEY_DICTIONARY_SETUP,1) != ESP_OK)
         ESP_LOGW(TAG,"Could not persist the first-boot dictionary offer");
+}
+
+first_setup_state_t app_settings_first_setup(void) { return s_first_setup; }
+
+esp_err_t app_settings_set_first_setup(first_setup_state_t state) {
+    if (s_first_setup == FIRST_SETUP_NONE || state < s_first_setup || state > FIRST_SETUP_DONE)
+        return ESP_ERR_INVALID_STATE;
+    if (state == s_first_setup) return ESP_OK;
+    esp_err_t err = settings_storage_put_u8(FIRST_SETUP_NS,FIRST_SETUP_KEY,(uint8_t)state);
+    if (err == ESP_OK) s_first_setup = state;
+    return err;
 }
 
 void app_settings_dismiss_standard_font_prompt(void) {
