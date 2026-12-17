@@ -5,9 +5,9 @@
 const button = document.getElementById('flash-installer');
 const status = document.getElementById('flash-status');
 const expectedRelease = Object.freeze({
-  version: '0.2.7',
-  size: 3782704,
-  sha256: '53348a1654990307e343ba3fe378064853d35e234687b7cf794a92a50c256d0d',
+  version: '0.2.8',
+  size: 3882464,
+  sha256: '004b883e3ec5e7ee7c78eb8b4cd1614ad640682faeb1005c0437948bf57a1a2a',
 });
 const expectedParts = new Map([
   ['bootloader.bin', 0], ['partition-table.bin', 0x8000],
@@ -79,7 +79,7 @@ async function start() {
       seen.add(part.path);
     }
     button.prepareManifest = () => prepareBundleSnapshot(manifest, new URL(button.getAttribute('manifest'), document.baseURI).href);
-    await import('./vendor/esp-web-tools-if-v1/install-button-recovery-v5.js');
+    await import('./vendor/esp-web-tools-if-v1/install-button-recovery-v6.js');
     await customElements.whenDefined('esp-web-install-button');
     button.hidden = false;
     status.textContent = '连接后确认安装，完成前保持数据线连接。';
