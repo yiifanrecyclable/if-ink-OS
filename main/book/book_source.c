@@ -60,6 +60,11 @@ book_subtoc_update_t book_subtoc_probe(size_t position) { return book_epub_subto
 bool book_subtoc_toggle(size_t position) { return book_epub_subtoc_toggle(s_epub,position); }
 bool book_subtoc_step(void) { return book_epub_subtoc_step(s_epub); }
 book_subtoc_view_t book_subtoc_view(void) { return book_epub_subtoc_view(s_epub); }
+bool book_excerpt_epub_heading(size_t chapter,unsigned target,char parent[BOOK_SUBTOC_TITLE_BYTES],
+                               char title[BOOK_SUBTOC_TITLE_BYTES],unsigned *section_chapter,
+                               size_t *section_offset) {
+    return book_epub_excerpt_heading(s_epub,chapter,target,parent,title,section_chapter,section_offset);
+}
 esp_err_t book_chapter_title(size_t i, char *buf, size_t cap) {
     if (!buf || !cap) return ESP_ERR_INVALID_ARG;
     if (book_markdown_active() && i == 0) { snprintf(buf, cap, "正文"); return ESP_OK; }

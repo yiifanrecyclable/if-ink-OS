@@ -57,11 +57,14 @@ static EpdRect wide_rule_adjust(int direction) {
     return (EpdRect){direction<0?302:475,wide_detail_row(3).y,80,wide_detail_row(3).height};
 }
 static EpdRect wide_toc_jump_slider(void) { return (EpdRect){28,285,WIDE_PANE_WIDTH-56,64}; }
-static void wide_text(uint8_t *fb,int x,int y,int width,int px,const char *value,int align) {
+static void wide_text_gray(uint8_t *fb,int x,int y,int width,int px,const char *value,int align,uint8_t ink) {
     char line[192];
     copy_text(line,sizeof(line),ui_message(value));
     fit_fixed_text(line,px,width);
-    ui_text_fixed_vc(fb,x,y,px,line,align,false);
+    ui_text_fixed_vc_gray(fb,x,y,px,line,align,ink,UI_INK_WHITE);
+}
+static void wide_text(uint8_t *fb,int x,int y,int width,int px,const char *value,int align) {
+    wide_text_gray(fb,x,y,width,px,value,align,UI_INK_BLACK);
 }
 static void wide_label(uint8_t *fb,EpdRect r,const char *name,const char *value) {
     int label_px=reader_px(UI_TEXT_BODY), value_px=reader_px(UI_TEXT_CAPTION);
@@ -121,15 +124,17 @@ static void draw_wide_tools(uint8_t *fb) {
     if(s_jump_back_valid)
         wide_text(fb,x+width-36,273,166,reader_px(UI_TEXT_CAPTION),UI_MSG("返回跳转前"),EPD_DRAW_ALIGN_RIGHT);
     bool marked=bookmark_is_current();
-    const char *first[]={UI_MSG("退出"),!s_reader_fullscreen?UI_MSG("常规"):s_reader_immersive?UI_MSG("沉浸"):UI_MSG("普通"),marked?UI_MSG("取消"):UI_MSG("添加"),UI_MSG("立刻")};
-    const char *second[]={reader_exit_subject(),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("刷新")};
+    const char *first[]={UI_MSG("退出"),!s_reader_fullscreen?UI_MSG("常规"):s_reader_immersive?UI_MSG("沉浸"):UI_MSG("普通"),marked?UI_MSG("取消"):UI_MSG("添加"),UI_MSG("阅读")};
+    const char *second[]={reader_exit_subject(),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("摘录")};
     if(ui_i18n_english()){first[2]=marked?"Remove":"Add";second[2]="bookmark";}
+    bool excerpt_document = book_excerpt_path(s_path);
     int spacing=reader_px(UI_TEXT_BODY)+10;
     for(int i=0;i<4;++i){
         int cx=x+(2*i+1)*width/8;
         if(i)epd_fill_rect((EpdRect){x+i*width/4,WIDE_ACTIONS_Y+16,1,78},UI_GRAY_ITEM_LINE,fb);
-        wide_text(fb,cx,WIDE_ACTIONS_Y+54-spacing/2,width/4-12,reader_px(UI_TEXT_BODY),first[i],EPD_DRAW_ALIGN_CENTER);
-        wide_text(fb,cx,WIDE_ACTIONS_Y+54+spacing/2,width/4-12,reader_px(UI_TEXT_BODY),second[i],EPD_DRAW_ALIGN_CENTER);
+        uint8_t ink = i == 3 && excerpt_document ? 9 : UI_INK_BLACK;
+        wide_text_gray(fb,cx,WIDE_ACTIONS_Y+54-spacing/2,width/4-12,reader_px(UI_TEXT_BODY),first[i],EPD_DRAW_ALIGN_CENTER,ink);
+        wide_text_gray(fb,cx,WIDE_ACTIONS_Y+54+spacing/2,width/4-12,reader_px(UI_TEXT_BODY),second[i],EPD_DRAW_ALIGN_CENTER,ink);
     }
     const char *tabs[]={UI_MSG("目录"),UI_MSG("书签"),UI_MSG("文字"),UI_MSG("版式"),UI_MSG("更多")};
     const ui_icon_t icons[]={UI_ICON_LIST,UI_ICON_BOOKMARK,UI_ICON_TYPE,UI_ICON_SLIDERS_HORIZONTAL,UI_ICON_SETTINGS};

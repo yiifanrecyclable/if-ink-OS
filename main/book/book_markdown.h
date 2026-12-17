@@ -20,3 +20,6 @@ bool book_markdown_navigation_expanded(size_t index);
 bool book_markdown_navigation_toggle(size_t index);
 bool book_markdown_attachment(const char *src, char *out, size_t cap);
 bool markdown_attachment_path(const char *document, const char *src, char *out, size_t cap);
+
+bool book_markdown_excerpt_active(void);
+bool book_markdown_navigation_date(size_t index, char date[11]);

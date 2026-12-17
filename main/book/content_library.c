@@ -326,6 +326,71 @@ esp_err_t content_markdown_sizes_set(const uint8_t sizes[4]) {
     return settings_storage_put_blob("if_content","md_sizes",sizes,4);
 }
 
+bool content_excerpt_sizes_valid(const uint8_t *sizes, size_t count) {
+    if (!sizes || (count != 2 && count != 3)) return false;
+    for (size_t i = 0; i < count; ++i)
+        if (sizes[i] < CONTENT_EXCERPT_PX_MIN || sizes[i] > BOOK_PX_MAX) return false;
+    return true;
+}
+
+static uint8_t excerpt_date_default(unsigned body, unsigned heading) {
+    unsigned px = body * 3 / 5;
+    if (px >= heading) px = heading - 1;
+    return px < CONTENT_EXCERPT_PX_MIN ? CONTENT_EXCERPT_PX_MIN : px;
+}
+
+void content_excerpt_sizes_defaults(uint8_t sizes[4]) {
+    sizes[1] = sizes[2] = sizes[0] - 2;
+    sizes[3] = excerpt_date_default(sizes[0],sizes[2]);
+}
+
+esp_err_t content_excerpt_sizes_checked(uint8_t sizes[4]) {
+    uint8_t stored[3];
+    size_t n = sizeof(stored);
+    records_handle_t h;
+    esp_err_t err = records_open("if_content", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = records_get_blob(h, "ex_sizes", stored, &n);
+        records_close(h);
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        content_markdown_sizes(sizes);
+        content_excerpt_sizes_defaults(sizes);
+        return ESP_OK;
+    }
+    if (err != ESP_OK) return err;
+    if (!content_excerpt_sizes_valid(stored,n)) return ESP_ERR_INVALID_RESPONSE;
+    sizes[0] = stored[0];
+    sizes[1] = sizes[2] = stored[1];
+    sizes[3] = n == 3 ? stored[2] : excerpt_date_default(stored[0],stored[1]);
+    return ESP_OK;
+}
+
+esp_err_t content_excerpt_sizes_set(const uint8_t sizes[3]) {
+    if (!content_excerpt_sizes_valid(sizes,3)) return ESP_ERR_INVALID_ARG;
+    return settings_storage_put_blob("if_content", "ex_sizes", sizes, 3);
+}
+
+esp_err_t content_excerpt_font_checked(char *path, size_t capacity) {
+    if (!path || !capacity) return ESP_ERR_INVALID_ARG;
+    records_handle_t h;
+    size_t length = capacity;
+    esp_err_t err = records_open("if_content", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        err = records_get_str(h, "ex_font", path, &length);
+        records_close(h);
+    }
+    if (err == ESP_OK && length && length <= capacity && path[length-1] == 0 &&
+        strnlen(path,length) == length-1 && content_markdown_font_valid(path)) return ESP_OK;
+    path[0] = 0;
+    return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err == ESP_OK ? ESP_ERR_INVALID_RESPONSE : err;
+}
+
+esp_err_t content_excerpt_font_set(const char *path) {
+    if (!content_markdown_font_valid(path)) return ESP_ERR_INVALID_ARG;
+    return settings_storage_put_str("if_content", "ex_font", path);
+}
+
 const char *content_markdown_font(void){
     static char path[CONTENT_MARKDOWN_FONT_BYTES];size_t n=sizeof(path);records_handle_t h;
     if(records_open("if_content",NVS_READONLY,&h)==ESP_OK){esp_err_t e=records_get_str(h,"md_font",path,&n);records_close(h);
@@ -366,13 +431,13 @@ bool content_document_layout_valid(const content_document_layout_t *layout) {
 }
 _Static_assert(sizeof(content_document_layout_t) == 9, "Stable Markdown layout v1");
 
-esp_err_t content_document_layout_load(content_document_layout_t *layout) {
+static esp_err_t document_layout_load(const char *key, content_document_layout_t *layout) {
     records_handle_t handle;
     esp_err_t err = records_open("if_content", NVS_READONLY, &handle);
     if (err != ESP_OK) return err;
     content_document_layout_t stored;
     size_t bytes = sizeof(stored);
-    err = records_get_blob(handle, "md_layout_v1", &stored, &bytes);
+    err = records_get_blob(handle, key, &stored, &bytes);
     records_close(handle);
     if (err == ESP_ERR_NVS_INVALID_LENGTH) return ESP_ERR_INVALID_RESPONSE;
 #ifdef ESP_ERR_NVS_TYPE_MISMATCH
@@ -383,14 +448,27 @@ esp_err_t content_document_layout_load(content_document_layout_t *layout) {
     *layout = stored;
     return ESP_OK;
 }
-esp_err_t content_document_layout_save(const content_document_layout_t *layout) {
+static esp_err_t document_layout_save(const char *key, const content_document_layout_t *layout) {
     if (!content_document_layout_valid(layout)) return ESP_ERR_INVALID_ARG;
     records_handle_t handle;
     esp_err_t err = records_open("if_content", NVS_READWRITE, &handle);
     if (err != ESP_OK) return err;
-    err = records_set_blob(handle, "md_layout_v1", layout, sizeof(*layout));
+    err = records_set_blob(handle, key, layout, sizeof(*layout));
     records_close(handle);
     return err;
+}
+
+esp_err_t content_document_layout_load(content_document_layout_t *layout) {
+    return document_layout_load("md_layout_v1", layout);
+}
+esp_err_t content_document_layout_save(const content_document_layout_t *layout) {
+    return document_layout_save("md_layout_v1", layout);
+}
+esp_err_t content_excerpt_layout_load(content_document_layout_t *layout) {
+    return document_layout_load("ex_layout_v1", layout);
+}
+esp_err_t content_excerpt_layout_save(const content_document_layout_t *layout) {
+    return document_layout_save("ex_layout_v1", layout);
 }
 
 bool content_english_system_font_valid(const char *path) {

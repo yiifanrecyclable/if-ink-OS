@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the production Microsoft adapter with fake HTTPS, NVS, and elapsed time."""
 from pathlib import Path
+import json
 import subprocess
 import tempfile
 
@@ -110,8 +111,13 @@ static const struct exchange exchanges[] = {
      "{\"user_code\":\"ABCD1234\",\"device_code\":\"device+=&\",\"verification_uri\":\"https://www.microsoft.com/link\",\"expires_in\":60,\"interval\":1}", 200, NULL},
     {AUTH "token", "device_code=device%2B%3D%26", "{\"error\":\"authorization_pending\"}", 400, NULL},
     {AUTH "token", "device_code=device%2B%3D%26", "{\"access_token\":\"mock-access\",\"refresh_token\":\"refresh+token\",\"expires_in\":3600}", 200, NULL},
+    {GRAPH "me/drive/root" LIST, NULL, "{}", 503, NULL},
     {GRAPH "me/drive/root" LIST, NULL, "{\"value\":[{\"name\":\"Reading #1\",\"folder\":{}}]}", 200, NULL},
     {GRAPH "me/drive/root:/Reading%20%231:" LIST, NULL, "{\"value\":[{\"name\":\"note.md\",\"id\":\"item!1\",\"size\":6,\"file\":{},\"eTag\":\"v1\"},{\"name\":\"bad.exe\",\"size\":10,\"file\":{}}],\"@odata.nextLink\":\"" GRAPH "next\"}", 200, NULL},
+    {GRAPH "next", NULL, "{\"value\":[", 200, NULL},
+    {GRAPH "next", NULL, "{}", 401, NULL},
+    {AUTH "token", "refresh_token=refresh%2Btoken", "{}", 503, NULL},
+    {AUTH "token", "refresh_token=refresh%2Btoken", "{\"access_token\":\"mock-access\",\"refresh_token\":\"refresh+token\",\"expires_in\":3600}", 200, NULL},
     {GRAPH "next", NULL, "{\"value\":[{\"name\":\"other.md\",\"size\":42,\"file\":{}}]}", 200, NULL},
     {GRAPH "me/drive/items/item%211/content", NULL, "{}", 503, NULL},
     {GRAPH "me/drive/items/item%211/content", NULL, "", 302, "https://my.microsoftpersonalcontent.com/personal/mock/_layouts/15/download.aspx?tempauth=mock&UniqueId=1"},
@@ -120,6 +126,9 @@ static const struct exchange exchanges[] = {
     {GRAPH "me/drive/root:/Reading%20%231/attachments/note.png:/content", NULL, "", 302, "https://evil.invalid/data"},
     {GRAPH "me/drive/items/item%211/content", NULL, "", 404, NULL},
     {GRAPH "me/drive/root" LIST, NULL, "{\"value\":[],\"@odata.nextLink\":\"https://graph.microsoft.com.attacker.invalid/v1.0/next\"}", 200, NULL},
+    {GRAPH "me/drive/root" LIST, NULL, "{}", 429, NULL},
+    {GRAPH "me/drive/root:/Limit96:" LIST, NULL, LIST_96_JSON, 200, NULL},
+    {GRAPH "me/drive/root:/Limit97:" LIST, NULL, LIST_97_JSON, 200, NULL},
     {AUTH "token", "refresh_token=refresh%2Btoken", "{\"access_token\":\"mock-access\",\"refresh_token\":\"refresh+token\",\"expires_in\":3600}", 200, NULL},
 };
 static bool bearer, body_read;
@@ -155,8 +164,9 @@ static int64_t esp_http_client_fetch_headers(esp_http_client_handle_t server) {
         esp_http_client_event_t event = {HTTP_EVENT_ON_HEADER, "Location", server->location, active.user_data};
         assert(active.event_handler(&event) == ESP_OK);
     }
-    if (active.event_handler && server->status == 503) {
-        esp_http_client_event_t event = {HTTP_EVENT_ON_HEADER, "Retry-After", "2", active.user_data};
+    if (active.event_handler && (server->status == 503 || server->status == 429)) {
+        const char *delay = server->status == 503 ? "2" : "11";
+        esp_http_client_event_t event = {HTTP_EVENT_ON_HEADER, "Retry-After", delay, active.user_data};
         assert(active.event_handler(&event) == ESP_OK);
     }
     return strlen(server->response);
@@ -171,7 +181,7 @@ static int esp_http_client_read(esp_http_client_handle_t server, char *out, size
     body_read = true;
     return n;
 }
-static bool esp_http_client_is_complete_data_received(esp_http_client_handle_t server) { (void)server; return body_read; }
+static bool esp_http_client_is_complete_data_received(esp_http_client_handle_t server) { return body_read && strcmp(server->response, "{\"value\":["); }
 static void esp_http_client_cleanup(esp_http_client_handle_t server) { assert(server); }
 '''
 
@@ -182,27 +192,40 @@ int main(void) {
     assert(onedrive_linked() && token_writes == 1);
     cloud_entry_t entries[4];
     size_t count;
-    assert(onedrive_list("", true, entries, &count, cancelled) == ESP_OK && count == 1);
+    int status;
+    const int64_t root_start = clock_us;
+    assert(onedrive_list("", true, entries, &count, &status, cancelled, retry_notice) == ESP_OK && count == 1);
+    assert(status == 200 && retries == 1 && clock_us - root_start == 2000000);
     assert(!strcmp(entries[0].href, "Reading #1"));
     assert(onedrive_save_folder(entries[0].href) == ESP_OK);
     char folder[ONEDRIVE_PATH_MAX], url[ONEDRIVE_URL_MAX];
     onedrive_folder(folder);
     assert(!strcmp(folder, "Reading #1"));
-    assert(onedrive_list(folder, false, entries, &count, cancelled) == ESP_OK && count == 2);
+    assert(onedrive_list(folder, false, entries, &count, &status, cancelled, retry_notice) == ESP_OK && count == 2);
+    assert(status == 200 && retries == 4 && token_writes == 1);
     assert(!strcmp(entries[0].filename, "note.md") && !strcmp(entries[1].filename, "other.md"));
     assert(entries[0].bytes == 6 && !strcmp(entries[0].etag, "v1") && !strcmp(entries[0].remote_id, "item!1"));
-    int status;
     const char *id = entries[0].remote_id;
     const int64_t before = clock_us;
+    const unsigned before_retries = retries;
     assert(onedrive_download_url(folder, entries[0].href, id, url, &status, cancelled, retry_notice) == ESP_OK);
-    assert(status == 302 && retries == 1 && clock_us - before == 2000000);
+    assert(status == 302 && retries == before_retries + 1 && clock_us - before == 2000000);
     assert(!strcmp(url, "https://my.microsoftpersonalcontent.com/personal/mock/_layouts/15/download.aspx?tempauth=mock&UniqueId=1"));
     assert(onedrive_verify_file(folder, entries[0].href, id, "v1", 6, &status, cancelled, retry_notice) == ESP_OK);
     assert(onedrive_verify_file(folder, entries[0].href, id, "v1", 6, &status, cancelled, retry_notice) == ESP_ERR_INVALID_CRC);
     assert(onedrive_download_url(folder, "attachments/note.png", NULL, url, &status, cancelled, retry_notice) == ESP_ERR_INVALID_RESPONSE);
     assert(onedrive_download_url(folder, entries[0].href, id, url, &status, cancelled, retry_notice) == ESP_ERR_NOT_FOUND);
-    assert(status == 404 && retries == 1);
-    assert(onedrive_list("", true, entries, &count, cancelled) != ESP_OK && count == 0);
+    assert(status == 404 && retries == before_retries + 1);
+    assert(onedrive_list("", true, entries, &count, &status, cancelled, retry_notice) == ESP_ERR_INVALID_RESPONSE && count == 0);
+    assert(onedrive_list("", true, entries, &count, &status, cancelled, retry_notice) == ESP_ERR_TIMEOUT && count == 0);
+    assert(status == 429 && retries == before_retries + 1);
+    cloud_entry_t *full = calloc(ONEDRIVE_ENTRY_MAX, sizeof(*full));
+    assert(full);
+    assert(onedrive_list("Limit96", false, full, &count, &status, cancelled, retry_notice) == ESP_OK);
+    assert(count == ONEDRIVE_ENTRY_MAX && !strcmp(full[count - 1].filename, "note-95.md"));
+    assert(onedrive_list("Limit97", false, full, &count, &status, cancelled, retry_notice) == ESP_ERR_INVALID_SIZE);
+    assert(count == ONEDRIVE_ENTRY_MAX);
+    free(full);
     assert(!onedrive_download_url_valid("https://files.1drv.com.attacker.invalid/a"));
     assert(!onedrive_download_url_valid("https://host.1drv.com@attacker.invalid/a"));
     assert(!onedrive_download_url_valid("http://files.1drv.com/a"));
@@ -212,15 +235,20 @@ int main(void) {
     const char nul_json[] = "{\"test\":\"x\\u0000z\"}";
     assert(!json_valid_depth(nul_json, sizeof(nul_json) - 1));
     onedrive_close();
-    assert(onedrive_open(cancelled) == ESP_OK && token_writes == 1);
+    assert(onedrive_open(cancelled, retry_notice) == ESP_OK && token_writes == 1);
     cancel = true;
-    assert(onedrive_list("", false, entries, &count, cancelled) == ESP_ERR_INVALID_STATE);
+    assert(onedrive_list("", false, entries, &count, &status, cancelled, retry_notice) == ESP_ERR_INVALID_STATE);
     assert(requests == sizeof(exchanges) / sizeof(exchanges[0]));
     onedrive_close();
     assert(onedrive_unlink() == ESP_OK && !onedrive_linked());
-    puts("PASS: device authorization, token refresh/reuse, folder selection, Graph pagination, 503 Retry-After, /content redirects, version checks, CDN URL boundary and cancellation");
+    puts("PASS: device authorization, token refresh/reuse, folder selection, Graph pagination and 96-entry limit, truncated response retry, HTTP 401 token refresh, Retry-After, /content redirects, version checks, CDN URL boundary and cancellation");
 }
 '''
+def listing_response(count):
+    items = [{"name": f"note-{i:02}.md", "size": 6, "file": {}} for i in range(count)]
+    return json.dumps(json.dumps({"value": items}))
+
+PREAMBLE = PREAMBLE.replace("LIST_96_JSON", listing_response(96)).replace("LIST_97_JSON", listing_response(97))
 production = SOURCE.read_text().split("#ifndef IFINK_ONEDRIVE_CLIENT_ID", 1)
 with tempfile.TemporaryDirectory(prefix="ifink-onedrive-") as directory:
     tmp = Path(directory)

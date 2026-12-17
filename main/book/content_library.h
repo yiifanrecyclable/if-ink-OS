@@ -114,3 +114,14 @@ esp_err_t content_reading_target_load_checked(uint8_t *minutes);
 esp_err_t content_options_load_checked(bool documents, bool legacy_recent, content_options_t *options);
 esp_err_t content_markdown_sizes_checked(uint8_t sizes[4]);
 esp_err_t content_markdown_font_checked(char *path, size_t capacity);
+
+#define CONTENT_EXCERPT_PX_MIN 24
+
+bool content_excerpt_sizes_valid(const uint8_t *sizes, size_t count);
+void content_excerpt_sizes_defaults(uint8_t sizes[4]);
+esp_err_t content_excerpt_sizes_checked(uint8_t sizes[4]);
+esp_err_t content_excerpt_sizes_set(const uint8_t sizes[3]);
+esp_err_t content_excerpt_layout_load(content_document_layout_t *layout);
+esp_err_t content_excerpt_layout_save(const content_document_layout_t *layout);
+esp_err_t content_excerpt_font_checked(char *path, size_t capacity);
+esp_err_t content_excerpt_font_set(const char *path);

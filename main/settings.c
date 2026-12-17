@@ -63,7 +63,6 @@ static uint8_t s_ime_disabled;
 #define NVS_KEY_FONT "font"
 #define NVS_KEY_SYS_FONT "sys_font"
 #define NVS_KEY_SYS_SIZE "sys_size"
-#define NVS_KEY_LOCK_STYLE "lock_ui"
 #define NVS_KEY_WALLPAPER "wallpaper"
 #define NVS_KEY_WAKE "lwake"
 #define NVS_KEY_BOOT "lboot"
@@ -108,7 +107,6 @@ static uint8_t system_size_preset(uint8_t value) {
     return value < 110 ? 100 : value < 130 ? 120 : value < 150 ? 140 : 160;
 }
 static uint8_t s_system_size = 120;
-static uint8_t s_lock_style = 1;
 static char s_wallpaper[288];
 static char s_wallpaper_last[288];
 static uint8_t s_last_wake;
@@ -160,7 +158,7 @@ static bool settings_u8_valid(const char *key,uint8_t v){
     if(!strcmp(key,NVS_KEY_BOOK_PARA))return v<=75;
     if(!strcmp(key,NVS_KEY_BOOK_MARGIN))return v>=8&&v<=60;
     if (!strcmp(key, NVS_KEY_BOOK_SCREEN)) return v <= APP_BOOK_LANDSCAPE_TWO_COLUMNS;
-    const char *flags[]={NVS_KEY_SHUTDOWN_MODE,NVS_KEY_HOME_FULL,NVS_KEY_LOCK_STYLE,NVS_KEY_PICKUP,
+    const char *flags[]={NVS_KEY_SHUTDOWN_MODE,NVS_KEY_HOME_FULL,NVS_KEY_PICKUP,
         NVS_KEY_FULLSCREEN,NVS_KEY_READER_TURN,NVS_KEY_POWER_TURN,NVS_KEY_IMMERSIVE,NVS_KEY_HOLD_REFRESH,
         NVS_KEY_VERTICAL_TURN,NVS_KEY_BOOK_VERTICAL,NVS_KEY_BOOK_WIDE_DUAL,NVS_KEY_HIDE_IMAGES,NVS_KEY_SHELF_RECENT};
     for(unsigned i=0;i<sizeof(flags)/sizeof(flags[0]);++i)if(!strcmp(key,flags[i]))return v<=1;
@@ -315,9 +313,6 @@ void app_settings_init(void) {
         system_size >= 100 && system_size <= 200 && system_size % 10 == 0)
         s_system_size = system_size_preset(system_size);
     else if(s_boot_size_read==ESP_OK)s_boot_size_read=ESP_ERR_INVALID_RESPONSE;
-    uint8_t lock_style = 0;
-    if (settings_read_u8(h, NVS_KEY_LOCK_STYLE, &lock_style) == ESP_OK && lock_style <= 1)
-        s_lock_style = 1;
     size_t wallpaper_len = sizeof(s_wallpaper);
     if (settings_read_str(h, NVS_KEY_WALLPAPER, s_wallpaper, &wallpaper_len) != ESP_OK ||
         !wallpaper_card_path_valid(s_wallpaper)) s_wallpaper[0] = 0;
@@ -528,11 +523,6 @@ esp_err_t app_settings_set_system_font_size(uint8_t percent) {
     if(err==ESP_OK)s_system_size=percent;
     settings_trace_record("size_saved",err,true);
     return err;
-}
-uint8_t app_settings_lock_style(void) { return s_lock_style; }
-void app_settings_set_lock_style(uint8_t style) {
-    (void)style;
-    s_lock_style = 1;
 }
 const char* app_settings_wallpaper_path(void) { return s_wallpaper; }
 // 目录以末尾斜线存入既有字段，保持备份格式不变。/ A trailing slash encodes a directory in the existing backup field.
@@ -1052,7 +1042,7 @@ static esp_err_t backup_save_to(const char *target, const char *temporary, const
     f[BK_PICKUP] = s_pickup_wake;
     f[BK_SYS_SIZE] = s_system_size;
     f[BK_SYS_CONTRAST] = 100; // 退役字段保持旧备份格式兼容。/ Retired field preserves the legacy backup format.
-    f[BK_LOCK] = s_lock_style;
+    f[BK_LOCK] = 1; // 旧版备份要求保留壁纸编号。/ Legacy backup readers expect the wallpaper style ID.
     f[BK_BOOK_PX] = s_book_px;
     f[BK_SHAKE] = 0; // 旧备份占位，不再启用晃动翻页。/ Retired backup slot never enables shake turning.
     f[BK_FULL_PAGES] = s_reader_full_pages;
@@ -1338,11 +1328,8 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
     // 备份只含资源路径；资源已被删除时回退到安全的内建选项。
     if (backup.font[0] && !backup_file_exists(backup.font, false)) backup.font[0] = 0;
     if (backup.system_font[0] && !backup_file_exists(backup.system_font, false)) backup.system_font[0] = 0;
-    if (backup.wallpaper[0] && !backup_file_exists(backup.wallpaper, backup.wallpaper[strlen(backup.wallpaper)-1]=='/')) {
+    if (backup.wallpaper[0] && !backup_file_exists(backup.wallpaper, backup.wallpaper[strlen(backup.wallpaper)-1]=='/'))
         backup.wallpaper[0] = 0;
-        backup.flags[BK_LOCK] = 0;
-    }
-    backup.flags[BK_LOCK] = 1;
     backup.flags[BK_SYS_SIZE] = system_size_preset(backup.flags[BK_SYS_SIZE]);
     if (profile.avatar[0] && !backup_file_exists(profile.avatar, false)) profile.avatar[0] = 0;
     strlcpy(backup.books_dir, "/sdcard/books", sizeof(backup.books_dir));
@@ -1373,7 +1360,6 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
     if(err==ESP_OK)err=apply_u8(h,NVS_KEY_IDLE_SLEEP,idle_minutes);
     BACKUP_SET_U8(NVS_KEY_PICKUP, BK_PICKUP);
     BACKUP_SET_U8(NVS_KEY_SYS_SIZE, BK_SYS_SIZE);
-    BACKUP_SET_U8(NVS_KEY_LOCK_STYLE, BK_LOCK);
     BACKUP_SET_U8(NVS_KEY_BOOK_PX, BK_BOOK_PX);
     BACKUP_SET_U8(NVS_KEY_READER_FULL, BK_FULL_PAGES);
     BACKUP_SET_U8(NVS_KEY_READER_TURN, BK_TURN);
@@ -1438,7 +1424,6 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
     s_idle_sleep_minutes=idle_minutes;
     s_pickup_wake = f[BK_PICKUP];
     s_system_size = system_size_preset(f[BK_SYS_SIZE]);
-    s_lock_style = 1;
     s_book_px = f[BK_BOOK_PX];
     s_reader_full_pages = f[BK_FULL_PAGES];
     s_reader_turn_effect = f[BK_TURN];

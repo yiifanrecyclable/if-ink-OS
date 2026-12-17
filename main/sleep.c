@@ -21,7 +21,6 @@
 
 #include "app.h"
 #include "book_cover.h"
-#include "book_ticket.h"
 #include "display.h"
 #include "driver/gpio.h"
 #include "esp_log.h"

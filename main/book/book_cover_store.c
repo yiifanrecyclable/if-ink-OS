@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
- * 共享封面缓存保留旧式裁切接口，书架另用保留原图比例的有界缩略图。
- * Shared cover storage retains the legacy crop API and provides bounded aspect-preserving shelf thumbnails.
+ * 两档共享封面缓存保留原图比例，并按书架像素生成。
+ * Two shared cover sizes preserve the source aspect ratio and match the shelf pixel bounds.
  */
 #include "book_cover.h"
 #include "book_index_cache.h"
@@ -42,7 +42,7 @@ static void cover_digest_abort(cover_digest_t *h){(void)psa_hash_abort(h);}
 /* ---- 共享封面缓存 / Shared cover cache ---- */
 
 #define COVER_CACHE_MAGIC UINT32_C(0x52435042)
-#define COVER_CACHE_SCHEMA 1u
+#define COVER_CACHE_SCHEMA 3u
 #define EPUB_COVER_EXTRACTOR_VERSION (1u << 16)
 
 typedef struct {
@@ -61,27 +61,28 @@ static uint64_t cover_hash(uint64_t hash, const char *text) {
 }
 
 static bool cover_cache_key(const char *source, const char *title, const char *author,
-                            char *path, size_t cap, cover_cache_header_t *header, bool fitted,
+                            char *path, size_t cap, cover_cache_header_t *header, book_cover_size_t size,
                             bool epub) {
     struct stat st;
     if (stat(source, &st) || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
     uint64_t path_hash = cover_hash(UINT64_C(14695981039346656037), source);
     uint64_t text_hash = cover_hash(cover_hash(UINT64_C(14695981039346656037), title), author);
     *header = (cover_cache_header_t){
-        .magic = COVER_CACHE_MAGIC, .schema = fitted ? 2u : COVER_CACHE_SCHEMA,
+        .magic = COVER_CACHE_MAGIC, .schema = COVER_CACHE_SCHEMA,
         // 旧 EPUB 会话缓存可能是自动封面；持久缓存仍按实际图像字节复用。
         // Old EPUB session entries may be generated; persistent covers still reuse verified image bytes.
         .render_version = BOOK_AUTO_COVER_VERSION | (epub ? EPUB_COVER_EXTRACTOR_VERSION : 0u),
-        .width = BOOK_COVER_W, .height = BOOK_COVER_H,
+        .width = size == BOOK_COVER_LARGE ? BOOK_COVER_LARGE_W : BOOK_COVER_SMALL_W,
+        .height = size == BOOK_COVER_LARGE ? BOOK_COVER_LARGE_H : BOOK_COVER_SMALL_H,
         .file_size = (uint64_t)st.st_size, .modified = (int64_t)st.st_mtime,
         .path_hash = path_hash, .text_hash = text_hash, .media_epoch = book_index_cache_file_epoch(st.st_size, st.st_mtime),
     };
-    return snprintf(path, cap, "/sdcard/.readpico/covers/%016llx-%ux%u%s.bin",
-                    (unsigned long long)path_hash, BOOK_COVER_W, BOOK_COVER_H, fitted ? "-fit2" : "") < (int)cap;
+    return snprintf(path, cap, "/sdcard/.readpico/covers/%016llx-%ux%u-session.bin",
+                    (unsigned long long)path_hash, (unsigned)header->width, (unsigned)header->height) < (int)cap;
 }
 
 static bool cover_cache_read(const char *path, const cover_cache_header_t *expected,
-                             uint8_t out[BOOK_COVER_W * BOOK_COVER_H], unsigned *width, unsigned *height) {
+                             uint8_t *out, unsigned *width, unsigned *height) {
     SHELF_PERF_SCOPE(perf,SP_CACHE_PROBE,0,0);
     FILE *file = fopen(path, "rb");
     if (!file) return false;
@@ -90,8 +91,7 @@ static bool cover_cache_read(const char *path, const cover_cache_header_t *expec
               found.magic == expected->magic && found.schema == expected->schema &&
               found.media_epoch == expected->media_epoch && expected->media_epoch == book_index_cache_file_epoch(expected->file_size, expected->modified) &&
               found.render_version == expected->render_version &&
-              found.width > 0 && found.width <= BOOK_COVER_W && found.height > 0 && found.height <= BOOK_COVER_H &&
-              (expected->schema == 2u || (found.width == expected->width && found.height == expected->height)) &&
+              found.width > 0 && found.width <= expected->width && found.height > 0 && found.height <= expected->height &&
               found.file_size == expected->file_size && found.modified == expected->modified &&
               found.path_hash == expected->path_hash && found.text_hash == expected->text_hash &&
               fread(out, 1, found.width * found.height, file) == found.width * found.height &&
@@ -103,7 +103,7 @@ static bool cover_cache_read(const char *path, const cover_cache_header_t *expec
 }
 
 static void cover_cache_write(const char *path, const cover_cache_header_t *header,
-                              const uint8_t out[BOOK_COVER_W * BOOK_COVER_H]) {
+                              const uint8_t *out) {
     SHELF_PERF_SCOPE(perf,SP_CACHE_WRITE,0,0);
     if (mkdir("/sdcard/.readpico", 0777) && errno != EEXIST) return;
     if (mkdir("/sdcard/.readpico/covers", 0777) && errno != EEXIST) return;
@@ -124,10 +124,10 @@ static void cover_cache_write(const char *path, const cover_cache_header_t *head
 // 持久封面只跳过图像解码，不跳过新会话的源封面核验；正文索引仍使用原epoch。
 // Persistent artwork skips decoding, never fresh-session source validation or reader index epochs.
 #define COVER_PERSIST_MAGIC UINT32_C(0x33504342)
-#define COVER_PERSIST_SCHEMA 3u
+#define COVER_PERSIST_SCHEMA 4u
 #define COVER_SOURCE_PATH_MAX 288
 typedef struct {
-    uint32_t magic,schema,template_version,width,height,fitted;
+    uint32_t magic,schema,template_version,width,height,size;
     uint8_t source_id[32];
     char source[COVER_SOURCE_PATH_MAX];
     uint8_t checksum[32];
@@ -140,13 +140,13 @@ static bool cover_source_unchanged(const char *source,const cover_cache_header_t
            st.st_size>=0&&(uint64_t)st.st_size==key->file_size&&(int64_t)st.st_mtime==key->modified;
 }
 static bool cover_persist_identity(const char *source,const char *title,const char *author,
-                                    const uint8_t *image,size_t bytes,bool png,bool fitted,uint8_t out[32]){
+                                    const uint8_t *image,size_t bytes,bool png,book_cover_size_t size,uint8_t out[32]){
     if(strncmp(source,"/sdcard/",8)||strlen(source)>=COVER_SOURCE_PATH_MAX)return false;
     // 少数字符依赖可更换TTF时只用原会话缓存，避免跨启动复用错误字体的模板。
     // Keep external-font-dependent generated covers session-local rather than reuse the wrong font.
     if(!image&&(!ui_font_has_text(title)||(author&&*author&&!ui_font_has_text(author))||!ui_font_has_text("…")))return false;
     cover_digest_t hash;bool ok=cover_digest_start(&hash);
-    const uint8_t domain[]={3,image?1:0,png?1:0,fitted?1:0};
+    const uint8_t domain[]={COVER_PERSIST_SCHEMA,image?1:0,png?1:0,(uint8_t)size};
     const char *strings[]={source,title?title:"",author?author:""};
     if(ok)ok=cover_digest_add(&hash,domain,sizeof(domain));
     for(unsigned i=0;i<3&&ok;++i)ok=cover_digest_add(&hash,strings[i],strlen(strings[i])+1);
@@ -159,21 +159,21 @@ static bool cover_persist_identity(const char *source,const char *title,const ch
     if(ok)ok=cover_digest_finish(&hash,out);
     cover_digest_abort(&hash);return ok;
 }
-static bool cover_persist_path(const cover_cache_header_t *key,bool fitted,char path[120]){
-    int n=snprintf(path,120,"/sdcard/.readpico/covers/%016llx-%ux%u-%s3.bin",
-        (unsigned long long)key->path_hash,BOOK_COVER_W,BOOK_COVER_H,fitted?"fit":"crop");
+static bool cover_persist_path(const cover_cache_header_t *key,char path[120]){
+    int n=snprintf(path,120,"/sdcard/.readpico/covers/%016llx-%ux%u-fit.bin",
+        (unsigned long long)key->path_hash,(unsigned)key->width,(unsigned)key->height);
     return n>0&&n<120;
 }
 // out=NULL verifies an on-disk temporary without allocating another thumbnail.
-static bool cover_persist_read_file(const char *path,const char *source,const uint8_t id[32],bool fitted,
+static bool cover_persist_read_file(const char *path,const char *source,const uint8_t id[32],book_cover_size_t size,
                                     uint8_t *out,unsigned *width,unsigned *height){
     FILE *f=fopen(path,"rb");if(!f)return false;
     cover_persist_header_t header;
     bool ok=fread(&header,1,sizeof(header),f)==sizeof(header)&&
         header.magic==COVER_PERSIST_MAGIC&&header.schema==COVER_PERSIST_SCHEMA&&
-        header.template_version==BOOK_AUTO_COVER_VERSION&&header.fitted==(unsigned)fitted&&
-        header.width>0&&header.width<=BOOK_COVER_W&&header.height>0&&header.height<=BOOK_COVER_H&&
-        (fitted||(header.width==BOOK_COVER_W&&header.height==BOOK_COVER_H))&&
+        header.template_version==BOOK_AUTO_COVER_VERSION&&header.size==(unsigned)size&&
+        header.width>0&&header.width<=(size==BOOK_COVER_LARGE?BOOK_COVER_LARGE_W:BOOK_COVER_SMALL_W)&&
+        header.height>0&&header.height<=(size==BOOK_COVER_LARGE?BOOK_COVER_LARGE_H:BOOK_COVER_SMALL_H)&&
         memchr(header.source,0,sizeof(header.source))&&!strcmp(header.source,source)&&!memcmp(header.source_id,id,32);
     cover_digest_t hash;bool attempted=false;
     if(ok){attempted=true;ok=cover_digest_start(&hash)&&cover_digest_add(&hash,&header,offsetof(cover_persist_header_t,checksum));}
@@ -189,18 +189,18 @@ static bool cover_persist_read_file(const char *path,const char *source,const ui
     if(ok&&out){*width=header.width;*height=header.height;}
     return ok;
 }
-static bool cover_persist_read(const char *path,const char *source,const uint8_t id[32],bool fitted,
+static bool cover_persist_read(const char *path,const char *source,const uint8_t id[32],book_cover_size_t size,
                                 uint8_t *out,unsigned *width,unsigned *height){
-    SHELF_PERF_SCOPE(perf,SP_COVER_PERSIST_READ,fitted,0);
-    bool ok=cover_persist_read_file(path,source,id,fitted,out,width,height);perf.b=ok;return ok;
+    SHELF_PERF_SCOPE(perf,SP_COVER_PERSIST_READ,size,0);
+    bool ok=cover_persist_read_file(path,source,id,size,out,width,height);perf.b=ok;return ok;
 }
-static bool cover_persist_write(const char *path,const char *source,const uint8_t id[32],bool fitted,
+static bool cover_persist_write(const char *path,const char *source,const uint8_t id[32],book_cover_size_t size,
                                 unsigned width,unsigned height,const uint8_t *out){
-    SHELF_PERF_SCOPE(perf,SP_COVER_PERSIST_WRITE,fitted,0);
+    SHELF_PERF_SCOPE(perf,SP_COVER_PERSIST_WRITE,size,0);
     if(mkdir("/sdcard/.readpico",0777)&&errno!=EEXIST)goto failed;
     if(mkdir("/sdcard/.readpico/covers",0777)&&errno!=EEXIST)goto failed;
     cover_persist_header_t header={.magic=COVER_PERSIST_MAGIC,.schema=COVER_PERSIST_SCHEMA,
-        .template_version=BOOK_AUTO_COVER_VERSION,.width=width,.height=height,.fitted=fitted};
+        .template_version=BOOK_AUTO_COVER_VERSION,.width=width,.height=height,.size=size};
     memcpy(header.source_id,id,32);snprintf(header.source,sizeof(header.source),"%s",source);
     cover_digest_t hash;bool ok=cover_digest_start(&hash);
     if(ok)ok=cover_digest_add(&hash,&header,offsetof(cover_persist_header_t,checksum))&&
@@ -212,7 +212,7 @@ static bool cover_persist_write(const char *path,const char *source,const uint8_
     if(ok&&fflush(f))ok=false;
     if(ok&&fsync(fileno(f)))ok=false;
     if(fclose(f))ok=false;
-    if(ok)ok=cover_persist_read_file(temp,source,id,fitted,NULL,NULL,NULL);
+    if(ok)ok=cover_persist_read_file(temp,source,id,size,NULL,NULL,NULL);
     if(ok){if(remove(path)&&errno!=ENOENT)ok=false;}
     if(ok&&!rename(temp,path)){perf.b=1;return true;}
     (void)remove(temp);
@@ -231,19 +231,20 @@ typedef struct {
 static cover_verified_t s_verified[COVER_VERIFIED_COUNT];
 static unsigned s_verified_next;
 
-static bool cover_verified_read(const cover_cache_header_t *key, const char *source, bool fitted,
+static bool cover_verified_read(const cover_cache_header_t *key, const char *source, book_cover_size_t size,
                                 uint8_t *out, unsigned *width, unsigned *height) {
     for (size_t i = 0; i < COVER_VERIFIED_COUNT; ++i) {
         cover_verified_t *entry = &s_verified[i];
         const cover_cache_header_t *saved = &entry->key;
         if (saved->schema != key->schema || saved->media_epoch != key->media_epoch ||
+            saved->width != key->width || saved->height != key->height ||
             saved->file_size != key->file_size || saved->modified != key->modified ||
             saved->path_hash != key->path_hash || saved->text_hash != key->text_hash)
             continue;
-        SHELF_PERF_SCOPE(perf, SP_COVER_VERIFIED_HIT, fitted, 0);
+        SHELF_PERF_SCOPE(perf, SP_COVER_VERIFIED_HIT, size, 0);
         char path[120];
-        bool ok = cover_persist_path(key, fitted, path) &&
-                  cover_persist_read(path, source, entry->source_id, fitted, out, width, height) &&
+        bool ok = cover_persist_path(key, path) &&
+                  cover_persist_read(path, source, entry->source_id, size, out, width, height) &&
                   cover_source_unchanged(source, key);
         if (!ok) entry->key.schema = 0;
         perf.b = ok;
@@ -259,12 +260,13 @@ static void cover_verified_note(const cover_cache_header_t *key, const uint8_t s
     s_verified_next = (s_verified_next + 1) % COVER_VERIFIED_COUNT;
 }
 
-static bool load_cover(const char *path, const char *title, const char *author,
-                          uint8_t out[BOOK_COVER_W * BOOK_COVER_H],
-                          bool allow_decode, bool *pending, bool fitted, unsigned *width, unsigned *height) {
+bool book_cover_load_fitted_gray(const char *path, const char *title, const char *author,
+                                book_cover_size_t variant, uint8_t *out, bool allow_decode, bool *pending,
+                                unsigned *width, unsigned *height) {
     if (pending) *pending = false;
-    *width=BOOK_COVER_W; *height=BOOK_COVER_H;
-    if (!path || !*path || !out) return false;
+    if (!path || !*path || !out || !width || !height ||
+        (variant != BOOK_COVER_SMALL && variant != BOOK_COVER_LARGE)) return false;
+    *width = *height = 0;
     char canonical_title[256];
     if (book_title_from_path(path, canonical_title, sizeof(canonical_title))) title = canonical_title;
     else if (!title || !*title) return false;
@@ -272,9 +274,9 @@ static bool load_cover(const char *path, const char *title, const char *author,
     cover_cache_header_t key;
     const char *ext=strrchr(path,'.');
     bool epub=ext&&!strcasecmp(ext,".epub");
-    bool cacheable = cover_cache_key(path, title, author, cache_path, sizeof(cache_path), &key, fitted, epub);
+    bool cacheable = cover_cache_key(path, title, author, cache_path, sizeof(cache_path), &key, variant, epub);
     if (!cacheable) return false;
-    if (cover_verified_read(&key, path, fitted, out, width, height) ||
+    if (cover_verified_read(&key, path, variant, out, width, height) ||
         cover_cache_read(cache_path, &key, out, width, height)) return true;
     if (!allow_decode) { if (pending) *pending = true; return false; }
 
@@ -287,11 +289,11 @@ static bool load_cover(const char *path, const char *title, const char *author,
         // Verify actual cover bytes even when source size and mtime were preserved.
         // No full-book digest and no hashing on scan/allow_decode=false paths.
         if((source_error==ESP_OK&&data&&size)||(!epub||source_error==ESP_ERR_NOT_FOUND))
-            identity=cover_persist_identity(path,title,author,data,size,png,fitted,id)&&cover_persist_path(&key,fitted,persistent);
+            identity=cover_persist_identity(path,title,author,data,size,png,variant,id)&&cover_persist_path(&key,persistent);
         perf.b=identity;
     }
     if(!cover_source_unchanged(path,&key)){free(data);return false;}
-    if(identity&&cover_persist_read(persistent,path,id,fitted,out,width,height)){
+    if(identity&&cover_persist_read(persistent,path,id,variant,out,width,height)){
         good=cover_source_unchanged(path,&key);
         if (good) cover_verified_note(&key, id);
         free(data);return good;
@@ -299,33 +301,31 @@ static bool load_cover(const char *path, const char *title, const char *author,
     {
         SHELF_PERF_SCOPE(perf,SP_COVER_DECODE,epub,0);
         if(epub&&source_error==ESP_OK){
-            if(fitted){unsigned source_w=0,source_h=0;
-                if(book_image_dimensions(data,size,png,&source_w,&source_h)){
-                    book_cover_fit_size(source_w,source_h,BOOK_COVER_W,BOOK_COVER_H,width,height);
-                    good=book_image_grayscale(data,size,png,*width,*height,out);
-                }
-            }else good=book_cover_thumbnail(data,size,png,out);
+            unsigned source_w=0,source_h=0;
+            if(book_image_dimensions(data,size,png,&source_w,&source_h)){
+                book_cover_fit_size(source_w,source_h,key.width,key.height,width,height);
+                good=book_cover_image_grayscale(data,size,png,*width,*height,out);
+            }
             // Do not persist a temporary image-decoder fallback as a real-cover result.
             if(!good)identity=false;
         }
         if(source_error==ESP_ERR_NO_MEM)cache_result=false;
-        if(!good){*width=BOOK_COVER_W;*height=BOOK_COVER_H;good=book_auto_cover_render(path,title,author,*width,*height,out);}
+        if(!good){
+            book_cover_fit_size(BOOK_COVER_W,BOOK_COVER_H,key.width,key.height,width,height);
+            good=book_auto_cover_render(path,title,author,*width,*height,out);
+        }
         perf.b=good;
     }
     free(data);
     if(!cover_source_unchanged(path,&key))return false;
-    key.width=*width;key.height=*height;
     if(good&&cache_result){
-        cover_cache_write(cache_path,&key,out);
-        if(identity)(void)cover_persist_write(persistent,path,id,fitted,*width,*height,out);
+        // 一份经校验的派生图可同时服务当前和后续会话。/ One verified thumbnail serves this session and subsequent ones.
+        if (identity && cover_persist_write(persistent,path,id,variant,*width,*height,out)) {
+            cover_verified_note(&key,id);
+        } else {
+            key.width=*width;key.height=*height;
+            cover_cache_write(cache_path,&key,out);
+        }
     }
     return good;
-}
-
-bool book_cover_load_gray(const char *path,const char *title,const char *author,uint8_t out[BOOK_COVER_W*BOOK_COVER_H],bool allow_decode,bool *pending){
-    unsigned width,height;return load_cover(path,title,author,out,allow_decode,pending,false,&width,&height);
-}
-bool book_cover_load_fitted_gray(const char *path,const char *title,const char *author,uint8_t out[BOOK_COVER_W*BOOK_COVER_H],bool allow_decode,bool *pending,unsigned *width,unsigned *height){
-    if(!width||!height)return false;
-    return load_cover(path,title,author,out,allow_decode,pending,true,width,height);
 }

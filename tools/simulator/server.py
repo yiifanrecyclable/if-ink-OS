@@ -67,6 +67,7 @@ class Preview:
         self.storage_signature=None
         self.file_notice_key=None
         self.file_notice_due=0
+        self.excerpt_notice_due=0
         self.render()
 
     def documents(self, cloud=False):
@@ -179,7 +180,9 @@ class Preview:
             mask = view.get('mask', 0)
         aux = self.state.get('root_page', 0) if self.state['root_view'] else self.state['page']
         px = self.state.get('root_px', self.state['px']) if self.state['root_view'] else self.state['px']
-        if native.startswith('settings'):
+        if native == 'settings-40':
+            aux = self.state.get('cloud_page', 0)
+        elif native.startswith('settings'):
             aux = self.state.get('root_scroll', 0) if self.state['root_view'] else self.state['scroll']
         elif native=='cloud-0':
             aux=self.state.get('cloud_page',0)
@@ -216,6 +219,11 @@ class Preview:
         if native.startswith('settings-'):
             import os
             process_env={**(process_env or os.environ),'PICO_SIM_BATTERY_DEMO':'1'}
+            if native in ('settings-20', 'settings-40'):
+                process_env['PICO_SIM_LIVE_NUTSTORE_PICKER'] = '1'
+        if native == 'onedrive-0':
+            import os
+            process_env = {**(process_env or os.environ), 'PICO_SIM_ONEDRIVE_LINKED':'1'}
         if native.startswith('files-'):
             import os
             modes=self.state.get('root_grid_modes',0) if self.state['root_view'] else self.state.get('files_grid_modes',0)
@@ -244,6 +252,12 @@ class Preview:
             self.state['files_notice']=notice
         else:self.file_notice_key=None;self.file_notice_due=0;self.state['files_notice']=''
 
+        if info.get('excerpt_saved'):
+            if not self.excerpt_notice_due:
+                self.excerpt_notice_due=time.monotonic()+1.6
+        else:
+            self.excerpt_notice_due=0
+
         restored_cloud=info.pop('cloud_restore',None)
         if restored_cloud is not None:
             self.cloud.backup_restore(restored_cloud)
@@ -254,9 +268,11 @@ class Preview:
             self.state['firmware_path'] = info['book_path']
         route = info.get('route', -1)
         if route >= 0:
-            target = ('baseline-home', 'book-0', 'files-home', 'settings-0', 'image-list', 'transfer-methods','cloud-sync','cyber-beads','dictionary-app','onedrive-sync')[route]
-            if native=='cloud-0' and self.cloud.snapshot()['busy']:
-                self.cloud.request_cancel();self.cloud_pending_view=target;self.state.update(events=[],root_view=None);return self.render()
+            target = ('baseline-home', 'book-0', 'files-home', 'settings-0', 'image-list', 'transfer-methods','cloud-sync','cyber-beads','dictionary-app','onedrive-sync','reading-excerpts')[route]
+            if native in ('cloud-0', 'settings-40'):
+                self.cloud.dismiss_folder_picker()
+                if self.cloud.snapshot()['busy']:
+                    self.cloud.request_cancel();self.cloud_pending_view=target;self.state.update(events=[],root_view=None);return self.render()
             if route==3 and info.get('cloud_settings_requested'):
                 target='settings-20';self.state['open_cloud_config']=True
             if route==3 and info.get('onedrive_settings_requested'):target='settings-36'
@@ -289,7 +305,26 @@ class Preview:
                 elif command==2:self.cloud.toggle(info.get('cloud_index',-1))
                 elif command==3:self.cloud.start(download=True)
                 elif command==4:self.cloud.request_cancel()
+                elif command==7:self.cloud.browse_folder(info['cloud_folder_path'])
+                elif command==8:self.cloud.select_folder(info['cloud_folder_path'])
+                elif command==9:self.cloud.dismiss_folder_picker()
                 return self.render()
+        if native in ('settings-20', 'settings-40'):
+            command = info.get('cloud_command')
+            if command in (7, 8, 9):
+                self.state.update(screen='settings-40' if command == 7 else 'settings-20',
+                                  cloud_page=0, events=[], root_view=None)
+                self.replay_origin = None
+                if command == 7:
+                    self.cloud.browse_folder(info['cloud_folder_path'])
+                elif command == 8:
+                    self.cloud.select_folder(info['cloud_folder_path'], refresh=False)
+                else:
+                    self.cloud.dismiss_folder_picker()
+                return self.render()
+            if info.get('settings_page') == 40:
+                self.state.update(cloud_page=info.get('cloud_page', 0), events=[], root_view=None)
+                self.replay_origin = None
         if native.startswith('settings-') and info.get('cloud_command')==5:self.state['message']='请使用页面下方的坚果云连接配置。';self.state['open_cloud_config']=True
         if info.get('settings_page', -1) >= 0:
             self.state['screen'] = next((v["id"] for v in VIEWS.values() if v["native"]==f"settings-{info['settings_page']}"),"settings-0")
@@ -313,6 +348,8 @@ class Preview:
                 self.state['screen'] = next((v['id'] for v in VIEWS.values() if v['native']=='book-1' and v['mask']==mask), 'reader')
             elif n == 2:
                 self.state['screen'] = 'reader-toc-jump' if info.get('toc_jump') else 'reader-toc'
+            elif n == 8 and info.get('excerpt_catalog'):
+                self.state['screen'] = 'reading-excerpts'
             else:
                 self.state['screen'] = next((v['id'] for v in VIEWS.values() if v['native']==f'book-{n}'), 'book-0')
             self.state['page'] = info['reader_page']
@@ -356,6 +393,11 @@ class Preview:
                 if self.state.get('root_view'):
                     self.state['events'].append('n,4000,0,0,0')
                     self.render()
+            if getattr(self,'excerpt_notice_due',0) and time.monotonic()>=self.excerpt_notice_due:
+                self.excerpt_notice_due=0
+                if self.state.get('root_view'):
+                    self.state['events'].append('w,1600,0,0,0')
+                    self.render()
             current=self.sources_signature()
             if current != self.signature and current!=self.failed_signature:
                 self.render()
@@ -382,6 +424,8 @@ class Preview:
             raise CloudError('同步进行中，请先取消同步。')
         if action=='cloud-cancel':self.cloud.request_cancel();self.render();return self.snapshot()
         if action in ("home", "cloud", "shelf", "settings",'files','contents'):
+            if action != 'cloud':
+                self.cloud.dismiss_folder_picker()
             if self.cloud.snapshot()["busy"] and action!="cloud":
                 self.cloud.request_cancel();self.cloud_pending_view={"home":"baseline-home","shelf":"shelf","settings":"settings-0","files":"files-home","contents":"book-0"}[action];self.render();return self.snapshot()
             self.state["screen"] = {'home':'baseline-home','settings':'settings-0','cloud':'cloud-sync','files':'files-home','contents':'book-0'}.get(action,action)
@@ -397,6 +441,8 @@ class Preview:
             if key=='power':
                 self.state['power_return']=self.state['screen']
                 shutil.copyfile(BUILD/'frame.bin',BUILD/'power-background.bin')
+            if key != 'cloud-sync':
+                self.cloud.dismiss_folder_picker()
             if self.cloud.snapshot()['busy'] and key!='cloud-sync':
                 self.cloud.request_cancel();self.cloud_pending_view=key;self.render();return self.snapshot()
             self.state.update(screen=key,page=0,scroll=0,events=[],root_view=None,files_resume=None)
@@ -406,7 +452,10 @@ class Preview:
             if action=='key':
                 key=data.get('key')
                 if type(key) is not int or not 0<=key<=2:raise ValueError('按键无效')
-                event=f'k,{key},0,0,0'
+                held = data.get('held', False)
+                if type(held) is not bool or (held and (key != 1 or not screen.startswith('reader'))):
+                    raise ValueError('当前界面无法长按此键')
+                event=f'{"K" if held else "k"},{key},0,0,0'
             else:
                 kind=data.get('type')
                 coords=[data.get(k) for k in ('x','y','xx','yy')]
@@ -415,6 +464,10 @@ class Preview:
             native = VIEWS.get(screen, {}).get('native', '')
             if native=='cloud-0':
                 self.state.update(events=[event],root_view=None)
+            elif native=='onedrive-0':
+                if len(self.state['events']) >= 500:
+                    raise ValueError('当前模拟会话过长，请重新进入该界面')
+                self.state['events'].append(event)
             elif self.cloud.snapshot()['busy']:
                 raise CloudError('同步进行中，请先取消同步。')
             elif native.startswith(('settings-', 'book-', 'files-', 'transfer-', 'image-')) or native in ('baseline-home','power','menu','cyber-beads','dictionary-app'):
@@ -603,13 +656,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.origin_ok():
             return self.reply(403, {"error": "origin denied"})
         path = urlsplit(self.path).path
+        # 中文：首页探活不等待渲染锁。 / English: Keep the homepage responsive during rendering.
+        if path in ("/", "/index.html"):
+            return self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
         with LOCK:
             if path == "/api/state":
                 return self.reply(200, PREVIEW.snapshot())
             if path == "/api/frame":
                 return self.reply(200, (BUILD / "frame.bin").read_bytes(), "application/octet-stream")
-            if path in ("/", "/index.html"):
-                return self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):

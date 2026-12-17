@@ -72,3 +72,8 @@ esp_err_t book_epub_metadata(const char *path, char *title, size_t title_cap, ch
 /// Read an existing metadata cache only; the lock path must not open or parse an EPUB.
 esp_err_t book_epub_metadata_cached(const char *path, char *title, size_t title_cap,
                                     char *author, size_t author_cap);
+
+bool book_epub_excerpt_heading(book_epub_t *book, size_t chapter, unsigned target,
+                               char parent[BOOK_SUBTOC_TITLE_BYTES],
+                               char title[BOOK_SUBTOC_TITLE_BYTES],
+                               unsigned *section_chapter, size_t *section_offset);

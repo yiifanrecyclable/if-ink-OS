@@ -8,7 +8,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define CLOUD_ENTRY_MAX 96
 #define CLOUD_MANIFEST_MAX 32768
 #define CLOUD_XML_MAX (512 * 1024)
 typedef struct {

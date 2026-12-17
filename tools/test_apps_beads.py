@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
         state=render('files-0',tap(*centers[i]),-1);assert state['route']==route,(i,state)
     assert render('files-0',tap(342,549),-1)['route']==8
     assert render('files-0',tap(570,549),-1)['route']==9
+    assert render('files-0',tap(114,863),-1)['route']==10
     assert render('onedrive-0',tap(342,540))['onedrive_settings_requested']
     assert render('settings-36',tap(58,90))['settings_page']==0
     render('settings-36')
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     for x,y in centers:
         assert any(grid_tone(ix,iy)<9 for ix in range(x-38,x+39) for iy in range(y-66,y+8))
         assert grid_tone(x-53,y-32)==grid_tone(x+53,y-32)==15
-    for event in (tap(114,863),tap(342,863),tap(570,863),tap(64,1092),tap(620,1092),
+    for event in (tap(342,863),tap(570,863),tap(64,1092),tap(620,1092),
                   'k,0,0,0,0','k,2,0,0,0','a,550,600,110,600','t,114,236,342,236'):
         state=render('files-0',event,-1)
         assert state['route']==-1 and state['files_folder']==-1,event
@@ -163,6 +164,7 @@ with tempfile.TemporaryDirectory(prefix='apps-beads-',dir=ROOT/'build') as tmp:
     class Cloud:
         def snapshot(self):return {'busy':False,'revision':0}
         def start(self,**_):pass
+        def dismiss_folder_picker(self):pass
     server.CloudController=lambda **_:Cloud()
     (out/'render').symlink_to(ROOT/'build/simulator/render')
     env.pop('PICO_TEST_RENAME_FAIL_TO')

@@ -93,7 +93,8 @@ void simulator_files(uint8_t *fb,int view,int folder,const char *dir,const char 
   s_status_area=(EpdRect){0,0,684,56};on_enter(&ctx);assert(!s_status_area.height);
  }
  storage_close_walk();prepare_thumbnails();render(&ctx,fb);
- if(ctx.request_app)simulator_route=app_index_of(ctx.request_app);
+ extern bool simulator_excerpts_requested(void);
+ if(ctx.request_app)simulator_route=simulator_excerpts_requested()?10:app_index_of(ctx.request_app);
  simulator_files_view=s_view;simulator_files_folder=s_folder;snprintf(simulator_files_dir,sizeof(simulator_files_dir),"%s",s_dir);
 }
 

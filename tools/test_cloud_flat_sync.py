@@ -4,6 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 from xml.sax.saxutils import escape
 import base64, hashlib, io, json, os, subprocess, sys, tempfile, unittest, urllib.parse, zipfile
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'simulator'))
 import cloud_client as cloud
@@ -19,6 +21,7 @@ class MemoryCloud:
     def __init__(self):
         self.files = {}; self.calls = []; self.tag = 'bare-token'; self.get_tag = None
         self.change_on_verification = False
+        self.modified = {}
     def open(self, request, timeout):
         method = request.get_method(); path = urllib.parse.unquote(urllib.parse.urlsplit(request.full_url).path)
         relative = path.removeprefix('/dav/PicoBox/')
@@ -31,6 +34,8 @@ class MemoryCloud:
             for name, body in entries.items():
                 xml += '<d:response><d:href>/dav/PicoBox/'+escape(urllib.parse.quote(name,safe='/'))+'</d:href><d:propstat><d:prop>'
                 xml += '<d:resourcetype>'+('<d:collection/>' if name.endswith('/') else '')+'</d:resourcetype><d:getetag>'+escape(self.tag)+'</d:getetag><d:getcontentlength>'+str(len(body))+'</d:getcontentlength>'
+                if name in self.modified:
+                    xml += '<d:getlastmodified>' + self.modified[name] + '</d:getlastmodified>'
                 xml += '<d:creationdate>2026-10-09T00:00:00Z</d:creationdate></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
             return Response((xml+'</d:multistatus>').encode(),207,'')
         assert method == 'GET' and relative in self.files, (method,relative)
@@ -66,6 +71,74 @@ class FlatSyncTests(unittest.TestCase):
         self.assertEqual({item['filename'] for item in items},{'手动.md','Book.EPUB','note.TXT','壁纸.PNG','照片.jpg','图.JPEG','字.TTF'})
         self.assertTrue(all(item['selectable'] and not item['manifest'] for item in items))
         self.assertEqual(self.remote.calls,[('PROPFIND','',None)])
+    def test_large_listing_keeps_only_newest_by_modified_time(self):
+        self.remote.files = {f'note-{i:03}.txt': b'text' for i in range(745)}
+        base = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        for i, name in enumerate(self.remote.files):
+            self.remote.modified[name] = format_datetime(base + timedelta(minutes=i), usegmt=True)
+
+        entries = self.client.listing()
+        self.assertEqual([item['filename'] for item in entries], [f'note-{i:03}.txt' for i in range(744, 644, -1)])
+        self.assertFalse(self.client.listing_partial)
+        self.assertEqual(self.client.listing_total, 748)
+        self.assertEqual(self.remote.calls, [('PROPFIND', '', None)])
+
+        self.remote.files['one-more.txt'] = b'text'
+        self.remote.modified['one-more.txt'] = format_datetime(base + timedelta(days=1), usegmt=True)
+        entries = self.client.listing()
+        self.assertTrue(self.client.listing_partial)
+        self.assertEqual(self.client.listing_total, 749)
+        self.assertEqual((len(entries), entries[0]['filename']), (100, 'one-more.txt'))
+
+    def test_folder_listing_accepts_only_direct_collections(self):
+        data = """<d:multistatus xmlns:d="DAV:">
+            <d:response><d:href>/dav/</d:href><d:resourcetype><d:collection/></d:resourcetype></d:response>
+            <d:response><d:href>/dav/PicoBox/</d:href><d:propstat><d:prop>
+              <d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status>
+            </d:propstat></d:response>
+            <d:response><d:href>https://dav.jianguoyun.com/dav/%E9%98%85%E8%AF%BB</d:href>
+              <d:resourcetype><d:collection/></d:resourcetype></d:response>
+            <d:response><d:href>/dav/PicoBox/Inbox/</d:href><d:resourcetype><d:collection/></d:resourcetype></d:response>
+            <d:response><d:href>/dav/book.epub</d:href><d:getcontentlength>3</d:getcontentlength></d:response>
+            <d:response><d:href>/dav/%2e%2e/</d:href><d:resourcetype><d:collection/></d:resourcetype></d:response>
+            <d:response><d:href>https://other.example/dav/Out/</d:href>
+              <d:resourcetype><d:collection/></d:resourcetype></d:response>
+            <d:response><d:href>/dav/Unavailable/</d:href><d:propstat><d:prop>
+              <d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 404 Not Found</d:status>
+            </d:propstat></d:response>
+        </d:multistatus>"""
+        f = self.work/'folders.xml'
+        f.write_text(data)
+        root = self.bridge.require('folders', f, '/dav/')
+        inner = self.bridge.require('folders', f, '/dav/PicoBox/')
+        self.assertEqual([row['href'] for row in root['entries']], ['PicoBox', '阅读'])
+        self.assertEqual([row['href'] for row in inner['entries']], ['Inbox'])
+        self.assertEqual(inner['total_items'], 1)
+
+    def test_empty_length_for_folders_and_failed_properties_keeps_valid_files(self):
+        root = '<d:multistatus xmlns:d="DAV:">'
+        def prop(data, status):
+            return f'<d:propstat><d:prop>{data}</d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat>'
+
+        def response(href, data):
+            return f'<d:response><d:href>/dav/PicoBox/{href}</d:href>{data}</d:response>'
+
+        empty_length = '<d:getcontentlength/>'
+        valid_length = '<d:getcontentlength>42</d:getcontentlength>'
+        folder = response('attachments/', prop('<d:resourcetype><d:collection/></d:resourcetype>' + empty_length, '200 OK'))
+        note = response('note.txt', prop(empty_length, '404 Not Found') + prop(valid_length, '200 OK') +
+                        prop('<d:getetag>"version"</d:getetag>', '200 OK'))
+        path = self.work/'listing.xml'
+        path.write_text(root + folder + note + '</d:multistatus>')
+        entries = self.bridge.require('listing', path, '/dav/PicoBox/')['entries']
+        self.assertEqual([(entry['href'], entry['bytes'], entry['etag']) for entry in entries], [('note.txt', 42, '"version"')])
+
+        for invalid in (root + note, root + response('note.txt', prop(empty_length, '200 OK')) + '</d:multistatus>'):
+            path.write_text(invalid)
+            parsed = self.bridge.call('listing', path, '/dav/PicoBox/')
+            self.assertNotEqual(parsed['error'], 0)
+            self.assertEqual(parsed['entries'], [])
+
     def test_images_and_fonts_use_standard_folders_and_reject_bad_replacements(self):
         picture=(REPO/'assets/banner/default-banner.png').read_bytes()
         font=(REPO/'main/assets/builtin.ttf').read_bytes()

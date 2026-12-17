@@ -26,6 +26,9 @@ esp_err_t content_english_system_font_set(const char *path){(void)path;saved_slo
 esp_err_t content_english_system_font_checked(char *path,size_t capacity){assert(capacity);path[0]=0;return ESP_OK;}
 esp_err_t content_vietnamese_font_checked(char *path,size_t capacity){assert(capacity);path[0]=0;return ESP_OK;}
 esp_err_t content_vietnamese_font_set(const char *path){(void)path;saved_slot=4;return ESP_OK;}
+static char excerpt_face[TTF_FONT_PATH_MAX];
+esp_err_t content_excerpt_font_checked(char *path,size_t capacity){strlcpy(path,excerpt_face,capacity);return ESP_OK;}
+esp_err_t content_excerpt_font_set(const char *path){strlcpy(excerpt_face,path,sizeof(excerpt_face));saved_slot=5;return ESP_OK;}
 const char *content_english_font(bool document){(void)document;return "";}
 unsigned book_store_revision(void){return store_revision;}
 uint32_t record_store_media_epoch(void){return media_epoch;}

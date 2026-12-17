@@ -1650,6 +1650,54 @@ static bool subtoc_child_heading(book_epub_t *book, size_t chapter, char title[B
         subtoc_heading(book, chapter, "h2", NULL, title, BOOK_SUBTOC_TITLE_BYTES);
 }
 
+static void copy_excerpt_heading(char out[BOOK_SUBTOC_TITLE_BYTES],const char *name) {
+    size_t length = strnlen(name,BOOK_SUBTOC_TITLE_BYTES-1);
+    while (length && ((unsigned char)name[length] & 0xc0) == 0x80) --length;
+    memcpy(out,name,length);
+    out[length] = 0;
+}
+bool book_epub_excerpt_heading(book_epub_t *book, size_t chapter, unsigned target,
+                               char parent[BOOK_SUBTOC_TITLE_BYTES],
+                               char title[BOOK_SUBTOC_TITLE_BYTES],
+                               unsigned *section_chapter, size_t *section_offset) {
+    if (!book || chapter >= book->count) return false;
+    const nav_entry_t *entry = target && target <= book->authored_count ?
+                               &book->navigation[target-1] : NULL;
+    if (!entry) {
+        for (size_t i=0; i<book->authored_count; ++i) {
+            const nav_entry_t *row = &book->navigation[i];
+            if (!row->valid || !row->title || front_matter_title(row->title) || row->chapter > chapter)
+                continue;
+            if (row->chapter == chapter && (row->anchor[0] || row->source_offset != UINT32_MAX))
+                continue;
+            if (!entry || row->chapter >= entry->chapter) entry = row;
+        }
+    }
+    if (!entry || !entry->title || !entry->title[0]) return false;
+    *section_chapter = entry->chapter;
+    *section_offset = (unsigned)(entry - book->navigation) + 1;
+    const nav_entry_t *ancestor = entry->parent && entry->parent <= book->authored_count ?
+                                  &book->navigation[entry->parent-1] : NULL;
+    if (ancestor && ancestor->title) {
+        copy_excerpt_heading(parent,ancestor->title);
+    } else if (chapter > entry->chapter && chapter < subtoc_end(book,entry) &&
+               entry->subtoc_first != UINT16_MAX) {
+        if (!book->subtoc_prefix) book->subtoc_prefix = psram(SUBTOC_PREFIX_BYTES);
+        if (book->subtoc_prefix && subtoc_child_heading(book,chapter,title)) {
+            char root[BOOK_SUBTOC_TITLE_BYTES];
+            if (subtoc_heading(book,entry->chapter,"h1",entry->anchor,root,sizeof(root)) &&
+                !strcmp(root,entry->title)) {
+                memcpy(parent,root,strlen(root)+1);
+                *section_chapter = (unsigned)chapter;
+                *section_offset = 0;
+                return true;
+            }
+        }
+    }
+    copy_excerpt_heading(title,entry->title);
+    return true;
+}
+
 book_subtoc_update_t book_epub_subtoc_probe(book_epub_t *book, size_t position) {
     if (book_epub_outline_item(book, position).children) return BOOK_SUBTOC_IDLE;
     nav_entry_t *entry = navigation_entry(book, position);
@@ -1894,7 +1942,8 @@ static html_toc_target_t *chapter_page_targets(const book_epub_t *book, size_t c
         const nav_entry_t *entry = &book->navigation[i];
         if (!has_page_target(entry, chapter)) continue;
         targets[next++] = (html_toc_target_t){.anchor = entry->anchor,
-            .source_offset = entry->source_offset == UINT32_MAX ? SIZE_MAX : entry->source_offset};
+            .source_offset = entry->source_offset == UINT32_MAX ? SIZE_MAX : entry->source_offset,
+            .entry = (uint16_t)(i+1)};
     }
     return targets;
 }
@@ -1915,6 +1964,7 @@ static void mark_toc_pages(html_text_t *text, const html_toc_target_t *targets, 
         if (lo == text->count) continue;
         blk_t *block = &text->blocks[lo];
         block->page_break_before = true;
+        block->toc_entry = targets[i].entry;
         if (destination == offset) *anchor_offset = block->offset;
     }
 }

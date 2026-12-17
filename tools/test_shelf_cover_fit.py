@@ -4,9 +4,9 @@
 from pathlib import Path
 import json,os,struct,subprocess,tempfile,zipfile,zlib,io
 R=Path(__file__).resolve().parents[1]
-def png(w,h,value=64):
+def png(w,h,value=64,white_bottom=False):
     def chunk(t,d):return struct.pack('!I',len(d))+t+d+struct.pack('!I',zlib.crc32(t+d)&0xffffffff)
-    pixels=b''.join(b'\0'+bytes([value])*w for _ in range(h))
+    pixels=b''.join(b'\0'+bytes([255 if white_bottom and y>=3*h//4 else value])*w for y in range(h))
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!IIBBBBB',w,h,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
     base=Path(tmp);card=base/'card';out=base/'build/simulator';out.mkdir(parents=True)
@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
             z.writestr('mimetype','application/epub+zip')
             z.writestr('META-INF/container.xml','<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>')
             z.writestr('OPS/content.opf','<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>'+name+'</dc:title><meta name="cover" content="cover"/></metadata><manifest><item id="cover" href="cover.png" media-type="image/png"/><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>')
-            z.writestr('OPS/cover.png',png(w,h));z.writestr('OPS/chapter.xhtml','<html><body><p>Reading test.</p></body></html>')
+            z.writestr('OPS/cover.png',png(w,h,white_bottom=name=='B-square.epub'));z.writestr('OPS/chapter.xhtml','<html><body><p>Reading test.</p></body></html>')
     (card/'books/D-coverless.txt').write_text('Coverless book.');sizes['D-coverless.txt']=(176,240)
     (out/'titles.txt').write_text('');env={**os.environ,'PICO_SIM_CARD_ROOT':str(card)}
     def frame(view='book-0',path=''):
@@ -31,10 +31,12 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
     for name,g in zip(state['book_items'],geometries):
         source_w,source_h=sizes[Path(name).name];x,y,w,h=g[4:8]
         assert abs(w*source_h-h*source_w)<=max(source_w,source_h),(name,g)
-        assert g[8]<=176 and g[9]<=240 and w<=g[2]-12
+        assert g[8:10]==[w,h] and w<=200 and h<=216 and w<=g[2]-12,(name,g)
         assert tone(data,x,y)==15 and tone(data,x+w-1,y)==15 and tone(data,x,y+h-1)==15 and tone(data,x+w-1,y+h-1)==15,(name,g)
         assert tone(data,x+7,y)==0 and tone(data,x+10,y+10)<15,(name,g)
         assert tone(data,x+2,y)==15,(name,g)
+        if Path(name).name=='B-square.epub':
+            assert {tone(data,x+w//2+dx,y+7*h//8+dy) for dx in range(4) for dy in range(4)}=={15}
         centers.setdefault(g[1],set()).add(y+h//2)
         tracks.append(g[10:14])
         assert g[10]==g[0]+(g[2]-g[12])//2 and g[12]<g[2]-12 and g[13]==4,g
@@ -44,21 +46,15 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
     assert tracks[0][2]==geometries[0][7]*176//240,tracks
     assert geometries[0][7]>geometries[1][7]>geometries[2][7]
     assert tracks[0][1]==geometries[0][1]+geometries[0][7]+8
-    cache=card/'.readpico/covers';fitted=list(cache.glob('*-fit2.bin'));assert len(fitted)==4
-    # 每次渲染模拟冷启动；命中后两类磁盘文件都保持原样。
-    # Each renderer starts cold. A persistent hit leaves both files unchanged.
-    def payload(p):
-        raw=p.read_bytes();w,h=struct.unpack_from("=II",raw,12);return (w,h,raw[-w*h:])
-    persistent=list(cache.glob('*-fit3.bin'));assert len(persistent)==4
+    cache=card/'.readpico/covers'
+    # 每次渲染模拟冷启动；命中后磁盘文件保持原样。/ Each renderer starts cold; verified hits leave the files unchanged.
+    persistent=list(cache.glob('*-200x216-fit.bin'));assert len(persistent)==4
     stable={p.name:p.read_bytes() for p in persistent}
     unchanged_stat={p.name:(p.stat().st_ino,p.stat().st_mtime_ns) for p in persistent}
-    session_files={p.name:(p.stat().st_ino,p.stat().st_mtime_ns,p.read_bytes()) for p in fitted}
-    before={p.name:payload(p) for p in fitted};frame()
-    assert session_files=={p.name:(p.stat().st_ino,p.stat().st_mtime_ns,p.read_bytes()) for p in fitted}
+    frame()
     assert stable=={p.name:p.read_bytes() for p in persistent}
     assert unchanged_stat=={p.name:(p.stat().st_ino,p.stat().st_mtime_ns) for p in persistent} # A fresh-process hit does not rewrite persistent artwork.
-    assert before=={p.name:payload(p) for p in fitted}
-    # 首页使用同一个完整比例缓存，覆盖三种比例及无封面书。/ Home shares full-cover caches across portrait, square, landscape and coverless books.
+    # 首页复用四宫格封面，覆盖三种比例及无封面书。/ Home reuses the large shelf cover across three aspect ratios and coverless books.
     for name,(source_w,source_h) in sizes.items():
         frame('book-1','/sdcard/books/'+name)
         home,pixels=frame('baseline-home');x,y,w,h,sw,sh=home['home_cover_geometry']
@@ -68,16 +64,28 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
         assert tone(pixels,x,y)==15 and tone(pixels,x+w-1,y+h-1)==15
         assert tone(pixels,x+2,y)==15 and tone(pixels,x+7,y)==0
         assert tone(pixels,x+w//2,y+h//2)<15
-    assert not [p for p in cache.glob('*.bin') if not p.name.endswith(('-fit2.bin','-fit3.bin'))]
-    assert before=={p.name:payload(p) for p in fitted}
+    assert len(list(cache.glob('*-284x300-fit.bin')))==4
+    assert all(p.name.endswith(('-200x216-fit.bin','-284x300-fit.bin')) for p in cache.glob('*.bin'))
+    assert stable=={p.name:p.read_bytes() for p in persistent}
+    # 同一网格的两档字号复用同一图像尺寸。/ Both text sizes within a grid share its cover dimensions.
+    nvs=out/'nvs/read_pico';nvs.mkdir(parents=True,exist_ok=True)
+    small_sizes=None
+    for scale in (100,120):
+        (nvs/'sys_size').write_bytes(bytes([scale]))
+        small,_=frame()
+        resized={path:g[6:10] for path,g in zip(small['book_items'],small['shelf_geometry'])}
+        if small_sizes is not None:
+            assert resized==small_sizes,(scale,resized,small_sizes)
+        small_sizes=resized
+        assert all(g[6:8]==g[8:10] for g in small['shelf_geometry'][:4])
     # 大字模式仍使用两列并限制封面不超出单元格。/ Large type retains two columns and bounded covers.
-    nvs=out/'nvs/read_pico';nvs.mkdir(parents=True,exist_ok=True);(nvs/'sys_size').write_bytes(bytes([140]))
     for scale in (140,160):
         (nvs/'sys_size').write_bytes(bytes([scale]))
         large,pixels=frame();grid=large['shelf_geometry']
         assert grid[0][0]==40 and grid[4]==[0]*14
         for g in grid[:4]:
             x,y,w,h=g[4:8]
+            assert g[8:10]==[w,h] and w<=284 and h<=300,g
             assert x>=g[0] and x+w<=g[0]+g[2]
             assert tone(pixels,x,y)==15 and tone(pixels,x+w-1,y+h-1)==15
             assert tone(pixels,x+2,y)==15 and tone(pixels,x+7,y)==0
@@ -105,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
     assert tone(pixels,g[4]+g[6]//2,g[5]+g[7]//2)>old_tone
     assert source.stat().st_size==st.st_size and source.stat().st_mtime_ns==st.st_mtime_ns
     # Corrupt the real persistent payload and confirm deterministic regeneration.
-    disk=next(p for p in cache.glob('*-fit3.bin') if p.read_bytes()[56:344].split(b'\0')[0]==b'/sdcard/books/A-tall.epub')
+    disk=next(p for p in cache.glob('*-284x300-fit.bin') if p.read_bytes()[56:344].split(b'\0')[0]==b'/sdcard/books/A-tall.epub')
     correct=disk.read_bytes();disk.write_bytes(correct[:-1]+bytes([correct[-1]^255]))
     frame();assert disk.read_bytes()==correct
     disk_state=(disk.stat().st_ino,disk.stat().st_mtime_ns);frame();assert disk_state==(disk.stat().st_ino,disk.stat().st_mtime_ns)

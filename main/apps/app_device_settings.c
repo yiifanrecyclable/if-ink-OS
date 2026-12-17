@@ -55,11 +55,12 @@
 #include "read_pico_search.h"
 #include "book_store.h"
 #include "book_index_cache.h"
-#include "book_ticket.h"
+#include "book_reading_stats.h"
 #include "content_library.h"
 #include "ui_banner.h"
 #include "ui_bitmap.h"
 #include "assets/firmware_logo.h"
+#include "assets/onedrive_app_icon.h"
 #include "assets/support_case.h"
 #include "assets/support_qr.h"
 #include "battery_history.h"
@@ -97,7 +98,7 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
 #ifdef IFINK_BLE_PAGER
                , SETTINGS_BLE_PAGER
 #endif
-               , SETTINGS_FIRMWARE_SUPPORT = 39
+               , SETTINGS_FIRMWARE_SUPPORT = 39, SETTINGS_NUTSTORE_FOLDERS
 } settings_page_t;
 static settings_page_t s_page;
 static int s_font_page, s_cloud_scroll;
@@ -155,8 +156,13 @@ static int s_quote_font_catalog_count;
 static bool s_quote_font_extra;
 
 static bool s_scroll_drag_consumed, s_content_present_pending;
+static const char cloud_folder_size_tip[] = UI_MSG("建议同步文件夹少于 700 项（含子文件夹）");
+static const char cloud_recent_files_tip[] = UI_MSG("仅显示最近修改的 100 个可同步文件");
 static const char *const cloud_guide[]={
-            UI_MSG("同步文件夹填写坚果云根目录下已存在的文件夹"),
+            cloud_folder_size_tip,
+            cloud_recent_files_tip,
+            UI_MSG("坚果云单次最多返回 750 项"),
+            UI_MSG("保存账号和应用密码后，选择已有的同步文件夹"),
             UI_MSG("账号为坚果云账号"),
             UI_MSG("应用密码不是账户密码，在 设置-第三方应用管理 中添加生成"),
             UI_MSG("支持md/txt/epub、PNG/JPEG图片及TTF字体，自动分类保存"),
@@ -206,10 +212,12 @@ void app_device_settings_request_home_quote(void){s_home_quote_requested=true;}
 bool app_device_settings_home_quote_requested(void){return s_home_quote_requested;}
 static int s_cloud_editor;
 static bool s_cloud_requested, s_onedrive_requested;
-static unsigned s_onedrive_seen;
-static int s_onedrive_page;
-static int64_t s_onedrive_drawn_at;
-static char s_onedrive_browse_path[ONEDRIVE_PATH_MAX];
+static unsigned s_cloud_settings_seen;
+static int s_cloud_folder_page;
+static int64_t s_cloud_settings_drawn_at;
+static char s_cloud_browse_path[ONEDRIVE_PATH_MAX];
+static cloud_folder_picker_t s_settings_nutstore_picker;
+static bool s_cloud_browse_started;
 void app_device_settings_request_onedrive_config(void){s_onedrive_requested=true;}
 bool app_device_settings_onedrive_requested(void){return s_onedrive_requested;}
 void app_device_settings_request_cloud_config(void){s_cloud_requested=true;}
@@ -226,7 +234,7 @@ static void quote_preview_clear(void){free(s_quote_preview);s_quote_preview=NULL
 // 草稿只在最终保存时写NVS；字体栅格化和图片解码只在进入/松手/确认时执行。/ Only final Save writes NVS; rasterize/decode on entry, release or confirmation.
 static bool banner_preview_apply(const content_banner_config_t *next,bool require_fit){
     if(!s_banner_draft_ready){strlcpy(s_notice,UI_MSG("设置读取失败，请重新进入后重试"),sizeof(s_notice));return false;}
-    uint32_t days[30],day=0;bool valid=book_ticket_recent_days(days,&day);s_quote_preview_attempted=true;
+    uint32_t days[30],day=0;bool valid=book_reading_recent_days(days,&day);s_quote_preview_attempted=true;
 #ifdef PICO_HOST_SIMULATOR
     const char *sample=getenv("PICO_SIM_HOME_DAY");if(sample){unsigned long d=strtoul(sample,NULL,10);if(d>=19723&&d<50000){day=(uint32_t)d;valid=true;}}
 #endif
@@ -403,10 +411,9 @@ static void cloud_editor_open(int field) {
     cloud_config_t cfg;
     if(cloud_config_load_checked(&cfg)!=ESP_OK){strlcpy(s_notice,UI_MSG("设置读取失败，请重试"),sizeof(s_notice));return;}
     profile_editor_open(false); s_cloud_editor=field;
-    ui_snprintf(s_editor,sizeof(s_editor),"%s",field==1?cfg.folder:field==2?cfg.account:"");
+    ui_snprintf(s_editor,sizeof(s_editor),"%s",field==2?cfg.account:"");
     memset(cfg.password,0,sizeof(cfg.password));
-    ui_text_input_open(&s_text_input,s_editor,field==1?241:field==2?129:257,
-        field==1,field==3,field==1?UI_INPUT_CHINESE:UI_INPUT_ENGLISH);
+    ui_text_input_open(&s_text_input,s_editor,field==2?129:257,false,field==3,UI_INPUT_ENGLISH);
 }
 
 static int days_in_month(int year, int month) {
@@ -697,7 +704,12 @@ static void settings_main_draw(uint8_t *fb) {
         EpdRect area = settings_list_row_rect(i, row_height);
         int y = area.y + row_height / 2;
         if (i) epd_fill_rect((EpdRect){area.x, area.y, area.width, 2}, UI_GRAY_ITEM_LINE, fb);
-        ui_draw_icon(fb, 67, y, SETTINGS_ICON_PX, item->icon, SETTINGS_ICON_INK);
+        if (item->id == SETTING_ONEDRIVE) {
+            int size = ONEDRIVE_SETTINGS_ICON_SIZE;
+            ui_bitmap_draw(fb, (EpdRect){67 - size / 2, y - size / 2, size, size}, onedrive_settings_icon);
+        } else {
+            ui_draw_icon(fb, 67, y, SETTINGS_ICON_PX, item->icon, SETTINGS_ICON_INK);
+        }
         char value_buf[96];
         const char *value = ui_message(settings_item_value(item, version, value_buf, sizeof(value_buf)));
         int caption_px = ui_text_fit_px(UI_TEXT_CAPTION, value, 265, row_height - 12);
@@ -1122,14 +1134,14 @@ static void settings_draw_config(uint8_t *fb) {
     ui_nav_draw(fb, 3);
 }
 
-static bool onedrive_settings_page(void) {
-    return s_page == SETTINGS_ONEDRIVE || s_page == SETTINGS_ONEDRIVE_FOLDERS;
+static bool cloud_settings_page(void) {
+    return s_page == SETTINGS_ONEDRIVE || s_page == SETTINGS_ONEDRIVE_FOLDERS || s_page == SETTINGS_NUTSTORE_FOLDERS;
 }
 
 static void onedrive_settings_open(void) {
     cloud_use_service(CLOUD_ONEDRIVE);
-    s_onedrive_seen = 0;
-    s_onedrive_drawn_at = 0;
+    s_cloud_settings_seen = 0;
+    s_cloud_settings_drawn_at = 0;
     s_page = SETTINGS_ONEDRIVE;
 }
 
@@ -1137,24 +1149,34 @@ static EpdRect onedrive_button(int index) {
     return (EpdRect){36, UI_PAGE_Y(310) + index * 106, 612, 74};
 }
 
-static EpdRect onedrive_folder_select_button(void) {
+static EpdRect cloud_folder_select_button(void) {
     return (EpdRect){36, UI_PAGE_Y(980), 612, 74};
 }
 
-static int onedrive_folder_rows(void) {
-    return ui_list_visible_rows(UI_PAGE_Y(282), UI_PAGE_Y(902), ui_list_row_height(false));
+static int cloud_folder_list_top(void) {
+    return UI_PAGE_Y(282);
 }
 
-static int onedrive_folder_pages(unsigned count) {
-    int rows = onedrive_folder_rows();
+static int cloud_folder_rows(void) {
+    return ui_list_visible_rows(cloud_folder_list_top(), UI_PAGE_Y(902), ui_list_row_height(false));
+}
+
+static int cloud_folder_pages(unsigned count) {
+    int rows = cloud_folder_rows();
     return count ? (count + rows - 1) / rows : 1;
 }
 
-static void onedrive_center(uint8_t *fb, int y, int px, const char *value) {
+static void cloud_settings_center(uint8_t *fb, int y, int px, const char *value) {
     ui_text_fixed_vc(fb, 342, UI_PAGE_Y(y), ui_text_fit_px(px, value, 612, 42), value, EPD_DRAW_ALIGN_CENTER, false);
 }
 
-static void onedrive_settings_draw(uint8_t *fb) {
+static void cloud_settings_draw(uint8_t *fb) {
+    if (s_page == SETTINGS_NUTSTORE_FOLDERS) {
+        back_header(fb, UI_MSG("默认文件夹"));
+        cloud_folder_picker_draw(&s_settings_nutstore_picker, fb);
+        ui_nav_draw(fb, 3);
+        return;
+    }
     cloud_status_t status;
     cloud_get_status(&status);
     if (s_page == SETTINGS_ONEDRIVE) {
@@ -1163,91 +1185,120 @@ static void onedrive_settings_draw(uint8_t *fb) {
         onedrive_folder(folder);
         bool linked = onedrive_linked();
         if (!onedrive_available()) {
-            onedrive_center(fb, 248, UI_TEXT_BODY, UI_MSG("当前固件未配置 OneDrive"));
+            cloud_settings_center(fb, 248, UI_TEXT_BODY, UI_MSG("当前固件未配置 OneDrive"));
         } else if (status.busy) {
             if (status.auth_code[0]) {
-                onedrive_center(fb, 274, UI_TEXT_BODY, UI_MSG("请在手机或电脑打开以下地址"));
-                onedrive_center(fb, 340, UI_TEXT_BODY, status.auth_site);
-                onedrive_center(fb, 420, UI_TEXT_TITLE, status.auth_code);
-            } else onedrive_center(fb, 274, UI_TEXT_BODY, status.message);
-            ui_draw_button(fb, onedrive_folder_select_button(), UI_MSG("取消"), false);
+                cloud_settings_center(fb, 274, UI_TEXT_BODY, UI_MSG("请在手机或电脑打开以下地址"));
+                cloud_settings_center(fb, 340, UI_TEXT_BODY, status.auth_site);
+                cloud_settings_center(fb, 420, UI_TEXT_TITLE, status.auth_code);
+            } else cloud_settings_center(fb, 274, UI_TEXT_BODY, status.message);
+            ui_draw_button(fb, cloud_folder_select_button(), UI_MSG("取消"), false);
         } else {
-            onedrive_center(fb, 216, UI_TEXT_BODY, linked ? UI_MSG("已获微软授权") : UI_MSG("需要微软授权"));
+            cloud_settings_center(fb, 216, UI_TEXT_BODY, linked ? UI_MSG("已获微软授权") : UI_MSG("需要微软授权"));
             ui_draw_button(fb, onedrive_button(0), linked ? UI_MSG("重新授权") : UI_MSG("微软授权"), true);
             if (linked) {
                 ui_draw_button(fb, onedrive_button(1), UI_MSG("选择拉取目录"), false);
-                onedrive_center(fb, 529, UI_TEXT_CAPTION, folder[0] ? folder : UI_MSG("OneDrive 根目录"));
+                cloud_settings_center(fb, 529, UI_TEXT_CAPTION, folder[0] ? folder : UI_MSG("OneDrive 根目录"));
+                char limit[96];
+                ui_snprintf(limit, sizeof(limit), ui_message(UI_MSG("设备最多列出 %u 个可同步文件")), ONEDRIVE_ENTRY_MAX);
+                cloud_settings_center(fb, 572, UI_TEXT_CAPTION, limit);
                 ui_draw_button(fb, onedrive_button(3), UI_MSG("解除授权"), false);
             }
-            onedrive_center(fb, 754, UI_TEXT_BODY, status.message);
+            cloud_settings_center(fb, 754, UI_TEXT_BODY, status.message);
         }
     } else {
         back_header(fb, UI_MSG("选择拉取目录"));
-        onedrive_center(fb, 204, UI_TEXT_CAPTION, s_onedrive_browse_path[0] ? s_onedrive_browse_path : UI_MSG("OneDrive 根目录"));
-        if (s_onedrive_browse_path[0] && !status.busy) {
+        cloud_settings_center(fb, 204, UI_TEXT_CAPTION, s_cloud_browse_path[0] ? s_cloud_browse_path : UI_MSG("OneDrive 根目录"));
+        if (s_cloud_browse_path[0] && !status.busy) {
             ui_draw_icon(fb, 70, UI_PAGE_Y(250), 30, UI_ICON_CHEVRON_LEFT, UI_GRAY_BLACK);
             ui_text_vc(fb, 98, UI_PAGE_Y(250), UI_TEXT_CAPTION, UI_MSG("上一级"), EPD_DRAW_ALIGN_LEFT, false);
         }
-        if (status.busy || !status.folders_ready) {
-            onedrive_center(fb, 426, UI_TEXT_BODY, status.message);
-            ui_draw_button(fb, onedrive_folder_select_button(), status.busy ? UI_MSG("取消") : UI_MSG("重试"), false);
+        if (status.busy || !status.folders_ready || !s_cloud_browse_started) {
+            cloud_settings_center(fb, 426, UI_TEXT_BODY, status.message[0] ? status.message : UI_MSG("读取失败，请重试"));
+            ui_draw_button(fb, cloud_folder_select_button(), status.busy ? UI_MSG("取消") : UI_MSG("重试"), false);
         } else {
-            int rows = onedrive_folder_rows(), step = ui_list_row_height(false);
+            int rows = cloud_folder_rows(), step = ui_list_row_height(false);
             for (int i = 0; i < rows; ++i) {
                 cloud_entry_t entry;
-                if (!cloud_get_entry(s_onedrive_page * rows + i, &entry)) break;
-                int top = UI_PAGE_Y(282) + i * step;
+                if (!cloud_get_entry(s_cloud_folder_page * rows + i, &entry)) break;
+                int top = cloud_folder_list_top() + i * step;
                 ui_draw_icon(fb, 60, top + step / 2, 30, UI_ICON_FOLDER, UI_GRAY_BLACK);
                 fit_value(entry.name, 484);
                 ui_text_vc(fb, 93, top + step / 2, UI_TEXT_BODY, entry.name, EPD_DRAW_ALIGN_LEFT, false);
                 ui_draw_icon(fb, 612, top + step / 2, 26, UI_ICON_CHEVRON_RIGHT, 0x60);
                 ui_hairline(fb, top + step - 1, 36, 648, 0xc0);
             }
-            if (!status.count) onedrive_center(fb, 426, UI_TEXT_BODY, UI_MSG("没有子文件夹"));
-            ui_nav_draw_page_arrows(fb, UI_PAGE_Y(936), s_onedrive_page,
-                                    onedrive_folder_pages(status.count), ui_text_effective_px(UI_TEXT_CAPTION));
-            ui_draw_button(fb, onedrive_folder_select_button(), UI_MSG("使用此文件夹"), true);
+            if (!status.count)
+                cloud_settings_center(fb, 426, UI_TEXT_BODY, UI_MSG("没有子文件夹"));
+            if (status.listing_partial)
+                cloud_settings_center(fb, 1080, UI_TEXT_CAPTION, UI_MSG("云端目录未全部返回"));
+            ui_nav_draw_page_arrows(fb, UI_PAGE_Y(936), s_cloud_folder_page,
+                                    cloud_folder_pages(status.count), ui_text_effective_px(UI_TEXT_CAPTION));
+            ui_draw_button(fb, cloud_folder_select_button(), UI_MSG("使用此文件夹"), true);
         }
     }
     ui_nav_draw(fb, 3);
 }
 
-static app_redraw_t onedrive_settings_back(void) {
-    cloud_close();
-    if (s_page == SETTINGS_ONEDRIVE_FOLDERS) onedrive_settings_open();
+static app_redraw_t cloud_settings_back(void) {
+    cloud_leave();
+    if (s_page == SETTINGS_NUTSTORE_FOLDERS) s_page = SETTINGS_CLOUD;
+    else if (s_page == SETTINGS_ONEDRIVE_FOLDERS) onedrive_settings_open();
     else s_page = SETTINGS_MAIN;
     return APP_REDRAW_PAGE;
 }
 
-static app_redraw_t onedrive_settings_turn(int direction) {
+static app_redraw_t cloud_settings_turn(int direction) {
+    if (s_page == SETTINGS_NUTSTORE_FOLDERS)
+        return cloud_folder_picker_turn(&s_settings_nutstore_picker, direction);
     if (s_page != SETTINGS_ONEDRIVE_FOLDERS) return APP_REDRAW_NONE;
     cloud_status_t status;
     cloud_get_status(&status);
-    int page = s_onedrive_page + direction;
-    if (status.busy || !status.folders_ready || page < 0 || page >= onedrive_folder_pages(status.count))
+    int page = s_cloud_folder_page + direction;
+    if (status.busy || !status.folders_ready || !s_cloud_browse_started || page < 0 || page >= cloud_folder_pages(status.count))
         return APP_REDRAW_NONE;
-    s_onedrive_page = page;
+    s_cloud_folder_page = page;
     return APP_REDRAW_PAGE;
 }
 
-static app_redraw_t onedrive_settings_browse(void) {
-    s_onedrive_page = 0;
+static app_redraw_t cloud_settings_browse(void) {
+    s_cloud_folder_page = 0;
     s_page = SETTINGS_ONEDRIVE_FOLDERS;
-    cloud_onedrive_browse(s_onedrive_browse_path);
+    s_cloud_browse_started = cloud_onedrive_browse(s_cloud_browse_path) == ESP_OK;
     return APP_REDRAW_PAGE;
 }
 
-static app_redraw_t onedrive_settings_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+static app_redraw_t nutstore_folder_picker_open(void) {
+    cloud_use_service(CLOUD_NUTSTORE);
+    s_cloud_settings_seen = 0;
+    s_cloud_settings_drawn_at = 0;
+    s_page = SETTINGS_NUTSTORE_FOLDERS;
+    cloud_folder_picker_open(&s_settings_nutstore_picker, CLOUD_NUTSTORE);
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t cloud_settings_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+    if (s_page == SETTINGS_NUTSTORE_FOLDERS) {
+        if (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_L)
+            return cloud_settings_turn(1);
+        if (ev->type == UI_GESTURE_SWIPE_D || ev->type == UI_GESTURE_SWIPE_R)
+            return cloud_settings_turn(-1);
+    }
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
-    if (settings_close_hit(ev)) return onedrive_settings_back();
+    if (settings_close_hit(ev)) return cloud_settings_back();
     int tab = ui_nav_hit(ev->x0, ev->y0);
     if (tab >= 0 && tab != 3 && tab == ui_nav_hit(ev->x, ev->y)) {
         ui_nav_request(ctx, tab);
         return APP_REDRAW_NONE;
     }
+    if (s_page == SETTINGS_NUTSTORE_FOLDERS) {
+        cloud_folder_picker_result_t result = cloud_folder_picker_tap(&s_settings_nutstore_picker, ctx, ev->x0, ev->y0);
+        if (result == CLOUD_FOLDER_PICKER_CLOSE) return cloud_settings_back();
+        return result == CLOUD_FOLDER_PICKER_REDRAW ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    }
     cloud_status_t status;
     cloud_get_status(&status);
-    bool footer = ui_rect_hit(onedrive_folder_select_button(), ev->x0, ev->y0);
+    bool footer = ui_rect_hit(cloud_folder_select_button(), ev->x0, ev->y0);
     if (status.busy) {
         if (!footer) return APP_REDRAW_NONE;
         cloud_cancel();
@@ -1261,8 +1312,8 @@ static app_redraw_t onedrive_settings_gesture(app_ctx_t *ctx, const ui_gesture_e
         }
         if (!onedrive_linked()) return APP_REDRAW_NONE;
         if (ui_rect_hit(onedrive_button(1), ev->x0, ev->y0)) {
-            onedrive_folder(s_onedrive_browse_path);
-            return onedrive_settings_browse();
+            onedrive_folder(s_cloud_browse_path);
+            return cloud_settings_browse();
         }
         if (ui_rect_hit(onedrive_button(3), ev->x0, ev->y0)) {
             esp_err_t result = onedrive_unlink();
@@ -1272,35 +1323,36 @@ static app_redraw_t onedrive_settings_gesture(app_ctx_t *ctx, const ui_gesture_e
         }
         return APP_REDRAW_NONE;
     }
-    if (s_onedrive_browse_path[0] && ev->y0 >= UI_PAGE_Y(224) && ev->y0 < UI_PAGE_Y(282) && ev->x0 < 265) {
-        char *parent = strrchr(s_onedrive_browse_path, '/');
+    if (s_cloud_browse_path[0] && ev->y0 >= UI_PAGE_Y(224) && ev->y0 < UI_PAGE_Y(282) && ev->x0 < 265) {
+        char *parent = strrchr(s_cloud_browse_path, '/');
         if (parent) *parent = '\0';
-        else s_onedrive_browse_path[0] = '\0';
-        return onedrive_settings_browse();
+        else s_cloud_browse_path[0] = '\0';
+        return cloud_settings_browse();
     }
     if (footer) {
-        if (!status.folders_ready) return onedrive_settings_browse();
-        if (onedrive_save_folder(s_onedrive_browse_path) != ESP_OK) {
+        if (!status.folders_ready || !s_cloud_browse_started) return cloud_settings_browse();
+        esp_err_t saved = onedrive_save_folder(s_cloud_browse_path);
+        if (saved != ESP_OK) {
             ui_nav_notice_show(UI_MSG("设置保存失败，请重试"), ctx->now_ms);
             return APP_REDRAW_PAGE;
         }
-        return onedrive_settings_back();
+        return cloud_settings_back();
     }
-    if (!status.folders_ready) return APP_REDRAW_NONE;
+    if (!status.folders_ready || !s_cloud_browse_started) return APP_REDRAW_NONE;
     for (int direction = -1; direction <= 1; direction += 2)
         if (ui_rect_hit(ui_nav_page_arrow_rect(direction, UI_PAGE_Y(936)), ev->x0, ev->y0))
-            return onedrive_settings_turn(direction);
-    int y = ev->y0 - UI_PAGE_Y(282);
-    if (y >= 0 && y < onedrive_folder_rows() * ui_list_row_height(false)) {
+            return cloud_settings_turn(direction);
+    int y = ev->y0 - cloud_folder_list_top();
+    if (y >= 0 && y < cloud_folder_rows() * ui_list_row_height(false)) {
         cloud_entry_t entry;
-        int index = s_onedrive_page * onedrive_folder_rows() + y / ui_list_row_height(false);
+        int index = s_cloud_folder_page * cloud_folder_rows() + y / ui_list_row_height(false);
         if (cloud_get_entry(index, &entry)) {
             char path[ONEDRIVE_PATH_MAX];
-            int n = ui_snprintf(path, sizeof(path), "%s%s%s", s_onedrive_browse_path,
-                                s_onedrive_browse_path[0] ? "/" : "", entry.href);
+            int n = ui_snprintf(path, sizeof(path), "%s%s%s", s_cloud_browse_path,
+                                s_cloud_browse_path[0] ? "/" : "", entry.href);
             if (n > 0 && n < (int)sizeof(path) && cloud_relative_path(path)) {
-                strcpy(s_onedrive_browse_path, path);
-                return onedrive_settings_browse();
+                strcpy(s_cloud_browse_path, path);
+                return cloud_settings_browse();
             }
             ui_nav_notice_show(UI_MSG("文件夹路径过长"), ctx->now_ms);
             return APP_REDRAW_PAGE;
@@ -1321,7 +1373,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
 #endif
     if (s_page == SETTINGS_DICTIONARY) { ui_dictionary_catalog_draw(fb); return; }
     if (s_page == SETTINGS_INPUT) { ui_standard_font_draw(fb); return; }
-    if (onedrive_settings_page()) { onedrive_settings_draw(fb); return; }
+    if (cloud_settings_page()) { cloud_settings_draw(fb); return; }
     if(s_page==SETTINGS_BATTERY){draw_battery(fb);return;}
     if(s_page==SETTINGS_FIRMWARE_INFO){firmware_info_draw(fb);return;}
     if(s_page==SETTINGS_FIRMWARE_SUPPORT){firmware_support_draw(fb);return;}
@@ -1329,7 +1381,11 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     if(s_page==SETTINGS_CLOUD){
         cloud_config_t cfg;cloud_config_load(&cfg);
         char folder[241],account[129];ui_snprintf(folder,sizeof(folder),"%s",cfg.folder);ui_snprintf(account,sizeof(account),"%s",cfg.account[0]?cfg.account:UI_MSG("未设置"));fit_value(folder,330);fit_value(account,330);
-        row(fb,cloud_row_y(0)-s_cloud_scroll,UI_MSG("同步文件夹"),folder);row(fb,cloud_row_y(1)-s_cloud_scroll,UI_MSG("账号"),account);row(fb,cloud_row_y(2)-s_cloud_scroll,UI_MSG("应用密码"),cloud_config_valid(&cfg,true)?UI_MSG("已保存  ›"):UI_MSG("未设置  ›"));memset(cfg.password,0,sizeof(cfg.password));
+        row(fb, cloud_row_y(0)-s_cloud_scroll, UI_MSG("账号"), account);
+        row(fb, cloud_row_y(1)-s_cloud_scroll, UI_MSG("应用密码"),
+            cloud_config_valid(&cfg,true) ? UI_MSG("已保存  ›") : UI_MSG("未设置  ›"));
+        row(fb, cloud_row_y(2)-s_cloud_scroll, UI_MSG("默认文件夹"), folder);
+        memset(cfg.password, 0, sizeof(cfg.password));
         ui_text(fb,44,cloud_guide_heading()-s_cloud_scroll,UI_TEXT_TITLE,UI_MSG("使用说明"),EPD_DRAW_ALIGN_LEFT,false);
 
         int guide_y=cloud_guide_top()-s_cloud_scroll;
@@ -1363,7 +1419,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     if(banner_picker_page()){banner_picker_draw(fb);return;}
     if (s_page == SETTINGS_TEXT_EDIT) {
         ui_text_input_draw(fb,&s_text_input,
-            s_home_quote_editor?UI_MSG("首页格言"):s_cloud_editor==1?UI_MSG("同步文件夹"):s_cloud_editor==2?UI_MSG("坚果云账号"):s_cloud_editor==3?UI_MSG("应用密码"):UI_MSG("状态栏签名"),
+            s_home_quote_editor?UI_MSG("首页格言"):s_cloud_editor==2?UI_MSG("坚果云账号"):s_cloud_editor==3?UI_MSG("应用密码"):UI_MSG("状态栏签名"),
             s_home_quote_editor?UI_MSG("最多四行，超出请缩短后保存；留空隐藏"):s_cloud_editor?UI_MSG("应用密码独立于坚果云登录密码"):UI_MSG("状态栏中间显示，留空则隐藏"),
             NULL,UI_MSG("完成"),s_editor_notice);
         return;
@@ -1604,13 +1660,15 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
 #ifdef IFINK_BLE_PAGER
     if (s_page == SETTINGS_BLE_PAGER) return ble_pager_tick(ctx);
 #endif
-    if (onedrive_settings_page()) {
+    if (cloud_settings_page()) {
         read_pico_transfer_service_poll();
+        if (s_page == SETTINGS_NUTSTORE_FOLDERS && ui_nav_notice_tick(ctx->now_ms))
+            return APP_REDRAW_PAGE;
         cloud_status_t status;
         cloud_get_status(&status);
-        if (status.revision != s_onedrive_seen && ctx->now_ms - s_onedrive_drawn_at >= 1000) {
-            s_onedrive_seen = status.revision;
-            s_onedrive_drawn_at = ctx->now_ms;
+        if (status.revision != s_cloud_settings_seen && ctx->now_ms - s_cloud_settings_drawn_at >= 1000) {
+            s_cloud_settings_seen = status.revision;
+            s_cloud_settings_drawn_at = ctx->now_ms;
             return APP_REDRAW_PAGE;
         }
     }
@@ -1762,8 +1820,7 @@ static app_redraw_t profile_editor_gesture(app_ctx_t *ctx,const ui_gesture_event
     if(s_cloud_editor){
         cloud_config_t cfg;
         if(cloud_config_load_checked(&cfg)!=ESP_OK){strlcpy(s_editor_notice,UI_MSG("设置读取失败，请重试"),sizeof(s_editor_notice));return APP_REDRAW_PAGE;}
-        if(s_cloud_editor==1)strlcpy(cfg.folder,s_editor,sizeof(cfg.folder));
-        else if(s_cloud_editor==2){if(strcmp(cfg.account,s_editor))memset(cfg.password,0,sizeof(cfg.password));strlcpy(cfg.account,s_editor,sizeof(cfg.account));}
+        if(s_cloud_editor==2){if(strcmp(cfg.account,s_editor))memset(cfg.password,0,sizeof(cfg.password));strlcpy(cfg.account,s_editor,sizeof(cfg.account));}
         else if(s_editor[0])ui_snprintf(cfg.password,sizeof(cfg.password),"%s",s_editor);
         esp_err_t e=cloud_config_save(&cfg);memset(cfg.password,0,sizeof(cfg.password));
         if(e!=ESP_OK){ui_snprintf(s_editor_notice,sizeof(s_editor_notice),"%s",e==ESP_ERR_NOT_SUPPORTED?UI_MSG("模拟器请使用页面下方连接配置"):UI_MSG("内容无效或保存失败"));return APP_REDRAW_PAGE;}
@@ -1990,7 +2047,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 #ifdef IFINK_BLE_PAGER
     if (s_page == SETTINGS_BLE_PAGER) return ble_pager_gesture(ctx,ev);
 #endif
-    if (onedrive_settings_page()) return onedrive_settings_gesture(ctx, ev);
+    if (cloud_settings_page()) return cloud_settings_gesture(ctx, ev);
     if (s_page == SETTINGS_CONFIG && s_reset_confirm) return settings_reset_gesture(ev);
     if (s_page == SETTINGS_INPUT) {
         if (ev->type == UI_GESTURE_TAP && !input_dictionary_status().busy &&
@@ -2251,7 +2308,12 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if(s_page==SETTINGS_CLOUD){
         int content_y=y+s_cloud_scroll;
-        for(int i=0;i<3;++i)if(content_y>=cloud_row_y(i)&&content_y<cloud_row_y(i)+SETTINGS_ROW_H){cloud_editor_open(i+1);break;}
+        for (int i = 0; i < 3; ++i) {
+            if (content_y < cloud_row_y(i) || content_y >= cloud_row_y(i) + SETTINGS_ROW_H) continue;
+            if (i == 2) return nutstore_folder_picker_open();
+            cloud_editor_open(i + 2);
+            break;
+        }
         return APP_REDRAW_PAGE;
     }
     if(s_page==SETTINGS_IDLE_SLEEP){
@@ -2334,8 +2396,8 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
         return APP_REDRAW_PAGE;
     }
 #endif
-    if (onedrive_settings_page())
-        return key == UI_KEY_2 ? onedrive_settings_back() : onedrive_settings_turn(key == UI_KEY_1 ? -1 : 1);
+    if (cloud_settings_page())
+        return key == UI_KEY_2 ? cloud_settings_back() : cloud_settings_turn(key == UI_KEY_1 ? -1 : 1);
     if (s_page == SETTINGS_INPUT) {
         if (key != UI_KEY_2) return APP_REDRAW_NONE;
         app_redraw_t redraw = ui_standard_font_back();
@@ -2396,7 +2458,7 @@ static app_redraw_t on_key_long(app_ctx_t *ctx, int key) {
     return APP_REDRAW_NONE;
 }
 static void settings_exit(app_ctx_t *ctx) {
-    if (onedrive_settings_page()) cloud_close();
+    if (cloud_settings_page()) cloud_leave();
     s_reset_confirm = false;
     ui_standard_font_leave(STANDARD_FONT_SETTINGS);
     ui_standard_font_leave(STANDARD_INPUT_SETTINGS);
@@ -2405,7 +2467,7 @@ static void settings_exit(app_ctx_t *ctx) {
     (void)ctx;app_files_wallpaper_close();banner_picker_clear();online_close();quote_preview_clear();s_quote_dragging=false;s_banner_height_drag=0;ui_text_input_clear(&s_text_input);memset(s_editor,0,sizeof(s_editor));
 }
 static void on_before_lock(app_ctx_t *ctx) {
-    if (onedrive_settings_page()) cloud_close();
+    if (cloud_settings_page()) cloud_close();
     s_reset_confirm = false;
     ui_standard_font_interrupt(STANDARD_FONT_SETTINGS);
     ui_standard_font_interrupt(STANDARD_INPUT_SETTINGS);
@@ -2501,6 +2563,7 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
 }
 
 static void settings_media_lost(app_ctx_t *ctx){
+    if (s_page == SETTINGS_NUTSTORE_FOLDERS) cloud_close();
     ui_standard_font_media_changed(STANDARD_FONT_SETTINGS,false);
     ui_standard_font_media_changed(STANDARD_INPUT_SETTINGS,false);
     ui_dictionary_catalog_interrupt();
@@ -2522,7 +2585,7 @@ static void settings_media_ready(app_ctx_t *ctx){
 static bool settings_prevent_idle_sleep(app_ctx_t *ctx){
     (void)ctx;if_update_status_t status;if_update_get_status(&status);
     cloud_status_t onedrive = {0};
-    if (onedrive_settings_page()) cloud_get_status(&onedrive);
+    if (cloud_settings_page()) cloud_get_status(&onedrive);
     return onedrive.busy||status.busy||s_local_pending||s_upgrade_restart||standard_font_status().busy;
 }
 const app_desc_t app_device_settings = {

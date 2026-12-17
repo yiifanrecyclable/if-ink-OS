@@ -5,13 +5,21 @@
 
 #define BOOK_COVER_W 176
 #define BOOK_COVER_H 240
+#define BOOK_COVER_SMALL_W 200
+#define BOOK_COVER_SMALL_H 216
+#define BOOK_COVER_LARGE_W 284
+#define BOOK_COVER_LARGE_H 300
 
-// Output is one grayscale byte per pixel (0=black, 255=white).
-bool book_cover_thumbnail(const uint8_t *data, size_t size, bool png,
-                          uint8_t out[BOOK_COVER_W * BOOK_COVER_H]);
+typedef enum { BOOK_COVER_SMALL, BOOK_COVER_LARGE } book_cover_size_t;
+static inline size_t book_cover_capacity(book_cover_size_t size) {
+    return size == BOOK_COVER_LARGE ? BOOK_COVER_LARGE_W * BOOK_COVER_LARGE_H : BOOK_COVER_SMALL_W * BOOK_COVER_SMALL_H;
+}
 // Decode an image to a chosen grayscale size; output is one byte per pixel.
 bool book_image_grayscale(const uint8_t *data, size_t size, bool png,
                           unsigned out_width, unsigned out_height, uint8_t *out);
+/// 封面按已算好的等比尺寸取样，保留整张图。/ Sample the entire cover at its fitted target size.
+bool book_cover_image_grayscale(const uint8_t *data, size_t size, bool png,
+                                unsigned width, unsigned height, uint8_t *out);
 bool book_image_dimensions(const uint8_t *data, size_t size, bool png,
                            unsigned *width, unsigned *height);
 
@@ -33,9 +41,10 @@ book_crop_t book_cover_crop(unsigned src_width, unsigned src_height,
 /// Generated covers that depend on external glyphs remain session-local. Missing/bad derived
 /// caches fall back to the existing decoder/template; source books and progress are never edited.
 /// 仅缓存探测不提取EPUB；新介质会话延后核对实际封面内容后复用。外部字形模板仍按会话缓存。
-bool book_cover_load_gray(const char *path, const char *title, const char *author,
-                          uint8_t out[BOOK_COVER_W * BOOK_COVER_H],
-                          bool allow_decode, bool *pending);
+/// 容量由尺寸档位确定，返回紧密排列的实际宽高。/ Capacity follows the size tier; return tightly packed pixels and their actual dimensions.
+bool book_cover_load_fitted_gray(const char *path, const char *title, const char *author,
+                                book_cover_size_t size, uint8_t *out, bool allow_decode, bool *pending,
+                                unsigned *width, unsigned *height);
 
 /// 完整封面等比缩入边界，不裁切；输出至少1像素。/ Contain the entire source within bounds without cropping, at least one pixel.
 static inline void book_cover_fit_size(unsigned source_w,unsigned source_h,unsigned max_w,unsigned max_h,unsigned *width,unsigned *height){
@@ -54,8 +63,3 @@ static inline bool book_cover_pixel_inside(int x,int y,int width,int height){
     int cy=y<radius?radius:y>=height-radius?height-1-radius:y;
     int dx=x-cx,dy=y-cy;return dx*dx+dy*dy<=radius*radius;
 }
-/// 缓冲容量仍为176x240，实际像素紧密排列，宽高随图返回；独立版本缓存避开旧裁切缩略图。
-/// Keep the 176x240 capacity but return tightly packed pixels and actual dimensions; use a separate cache revision from cropped thumbnails.
-bool book_cover_load_fitted_gray(const char *path,const char *title,const char *author,
-                                uint8_t out[BOOK_COVER_W*BOOK_COVER_H],bool allow_decode,bool *pending,
-                                unsigned *width,unsigned *height);

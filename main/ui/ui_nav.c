@@ -183,15 +183,26 @@ void ui_nav_draw(uint8_t *fb, int active) {
     }
 }
 
+EpdRect ui_nav_pager_button(EpdRect band, int direction) {
+    return (EpdRect){band.x + (direction < 0 ? 16 : band.width-116),band.y,100,band.height};
+}
 EpdRect ui_nav_pager_rect(int direction) {
-    return (EpdRect){direction<0?16:568,UI_NAV_PAGER_TOP,100,64};
+    return ui_nav_pager_button((EpdRect){0,UI_NAV_PAGER_TOP,UI_LOCK_WIDTH,64},direction);
+}
+void ui_nav_draw_pager_band(uint8_t *fb, EpdRect band, int count, const char *unit, int page, int pages) {
+    char label[80];
+    if (unit)
+        ui_snprintf(label,sizeof(label),ui_i18n_english()?"%d %s · %02d/%02d":"%d%s · %02d/%02d",count,unit,page+1,pages);
+    else
+        ui_snprintf(label,sizeof(label),"%02d/%02d",page+1,pages);
+    int y = band.y + band.height/2 + 6;
+    int px = ui_text_fit_px(UI_TEXT_CAPTION,label,band.width-240,44);
+    ui_text_fixed_vc(fb,band.x+band.width/2,y,px,label,EPD_DRAW_ALIGN_CENTER,false);
+    ui_draw_icon(fb,band.x+58,y,28,UI_ICON_CHEVRON_LEFT,page>0?0:0x90);
+    ui_draw_icon(fb,band.x+band.width-58,y,28,UI_ICON_CHEVRON_RIGHT,page+1<pages?0:0x90);
 }
 void ui_nav_draw_pager(uint8_t *fb,int count,const char *unit,int page,int pages) {
-    char label[80];ui_snprintf(label,sizeof(label),ui_i18n_english()?"%d %s · %02d/%02d":"%d%s · %02d/%02d",count,unit,page+1,pages);
-    int y=UI_NAV_PAGER_TOP+38,px=ui_text_fit_px(UI_TEXT_CAPTION,label,444,44);
-    ui_text_fixed_vc(fb,342,y,px,label,EPD_DRAW_ALIGN_CENTER,false);
-    ui_draw_icon(fb,58,y,28,UI_ICON_CHEVRON_LEFT,page>0?0:0x90);
-    ui_draw_icon(fb,626,y,28,UI_ICON_CHEVRON_RIGHT,page+1<pages?0:0x90);
+    ui_nav_draw_pager_band(fb,(EpdRect){0,UI_NAV_PAGER_TOP,UI_LOCK_WIDTH,64},count,unit,page,pages);
 }
 
 EpdRect ui_nav_page_arrow_rect(int direction, int center_y) {

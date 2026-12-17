@@ -53,7 +53,7 @@ static void history_load_page(void) {
     }
 }
 static void history_show(void) {
-    s_history_save_failed=!book_ticket_archive_days();
+    s_history_save_failed=!book_reading_archive_days();
     s_history_today=s_reading_days_valid?s_reading_end_day:0;
     s_history_first=reading_history_first(s_history_today);
     for(unsigned i=0;i<30&&s_reading_days_valid;++i)if(s_reading_days[i]){

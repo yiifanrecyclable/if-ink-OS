@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "book_ticket.h"
+#include "book_reading_stats.h"
 #include "reading_history_store.h"
 #include "record_store_media.h"
 #include "nvs.h"
@@ -22,29 +22,29 @@ int main(void){
     heat[1+slot]=jan1-1;heat[31+slot]=1200;
     assert(nvs_set_blob(h,"heatmap",heat,sizeof(heat))==ESP_OK);nvs_close(h);
     record_store_media(true);
-    book_ticket_archive_days();assert(reading_history_read(jan1-1)==1200);
+    book_reading_archive_days();assert(reading_history_read(jan1-1)==1200);
     assert(reading_history_first(jan1)==jan1-1);
-    assert(book_ticket_record(60,1)==ESP_OK);assert(book_ticket_record(70,1)==ESP_OK);
+    assert(book_reading_record(60,1)==ESP_OK);assert(book_reading_record(70,1)==ESP_OK);
     assert(reading_history_read(jan1)==130);
-    for(uint32_t day=jan1+1;day<=jan1+65;++day){at(day);assert(book_ticket_record(30,1)==ESP_OK);}
+    for(uint32_t day=jan1+1;day<=jan1+65;++day){at(day);assert(book_reading_record(30,1)==ESP_OK);}
     assert(reading_history_read(jan1)==130); /* Older than 30 days remains archived. */
-    uint32_t recent[30],end;assert(book_ticket_recent_days(recent,&end)&&end==jan1+65);
+    uint32_t recent[30],end;assert(book_reading_recent_days(recent,&end)&&end==jan1+65);
     assert(recent[0]==30&&recent[29]==30);
     char *card=strdup(getenv("PICO_SIM_CARD_ROOT"));assert(card);
     setenv("PICO_SIM_CARD_ROOT","missing-card",1);
     record_store_media(false);
-    assert(book_ticket_record(90,0)!=ESP_OK); /* Keep pending time in the caller while the card is absent. */
+    assert(book_reading_record(90,0)!=ESP_OK); /* Keep pending time in the caller while the card is absent. */
     setenv("PICO_SIM_CARD_ROOT",card,1);free(card);
     record_store_media(true);
-    assert(book_ticket_record(90,0)==ESP_OK);
-    book_ticket_archive_days();assert(reading_history_read(jan1+65)==120);
+    assert(book_reading_record(90,0)==ESP_OK);
+    book_reading_archive_days();assert(reading_history_read(jan1+65)==120);
     assert(reading_history_merge(jan1+65,40));assert(reading_history_read(jan1+65)==120);
     /* Tear the newer 120-second copy; the earlier 30-second copy survives. */
     FILE *f=fopen("/sdcard/.readpico/reading/2026.bin","r+b");assert(f);
     long offset=65*32+16+12;assert(!fseek(f,offset,SEEK_SET));uint32_t bad=0;
     assert(fwrite(&bad,1,4,f)==4);assert(!fclose(f));
     assert(reading_history_read(jan1+65)==30);
-    book_ticket_archive_days();assert(reading_history_read(jan1+65)==120);
+    book_reading_archive_days();assert(reading_history_read(jan1+65)==120);
     const uint32_t leapday=19782;
     assert(reading_history_merge(leapday,42));assert(reading_history_read(leapday)==42);
     assert(reading_history_first(jan1)==leapday);
@@ -58,25 +58,25 @@ int main(void){
     assert(tail[0]==30&&tail[1]==120&&!tail[2]&&!tail[3]);
     /* A settings reset retains the card-backed Home heatmap. */
     assert(nvs_open("rp_ticket",NVS_READWRITE,&h)==ESP_OK);assert(nvs_erase_key(h,"heatmap")==ESP_OK);nvs_close(h);
-    assert(book_ticket_recent_days(recent,&end)&&recent[29]==120&&recent[0]==30);
+    assert(book_reading_recent_days(recent,&end)&&recent[29]==120&&recent[0]==30);
     assert(reading_history_merge(23011,99)); /* 2033-01-01; no fixed retention window. */
     assert(reading_history_read(23011)==99&&reading_history_first(23011)==leapday);
     /* NVS namespace unavailable: card history still advances and survives recovery. */
     at(jan1+66);
     assert(!rename("build/simulator/nvs/rp_ticket","build/simulator/nvs/rp_ticket-old"));
     FILE *blocked=fopen("build/simulator/nvs/rp_ticket","wb");assert(blocked);fclose(blocked);
-    assert(book_ticket_record(61,1)==ESP_OK);
-    assert(book_ticket_record(62,1)==ESP_OK);
+    assert(book_reading_record(61,1)==ESP_OK);
+    assert(book_reading_record(62,1)==ESP_OK);
     assert(reading_history_read(jan1+66)==123);
-    assert(book_ticket_recent_days(recent,&end)&&recent[29]==123);
+    assert(book_reading_recent_days(recent,&end)&&recent[29]==123);
     setenv("PICO_SIM_CARD_ROOT","missing-card",1);
     record_store_media(false);
-    assert(book_ticket_record(63,1)!=ESP_OK);
+    assert(book_reading_record(63,1)!=ESP_OK);
     setenv("PICO_SIM_CARD_ROOT",getenv("HISTORY_TEST_CARD"),1);
     assert(!remove("build/simulator/nvs/rp_ticket"));
     assert(!rename("build/simulator/nvs/rp_ticket-old","build/simulator/nvs/rp_ticket"));
     record_store_media(true);
-    assert(book_ticket_record(64,1)==ESP_OK);
+    assert(book_reading_record(64,1)==ESP_OK);
     assert(reading_history_read(jan1+66)==187);
     puts("reading history storage: migration, accumulation, 30-day rollover, missing card recovery, torn-copy recovery, leap year and multi-year retention OK");
     return 0;

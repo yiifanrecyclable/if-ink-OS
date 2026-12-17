@@ -183,7 +183,8 @@ static esp_err_t request_http(const char *url, const char *body, const char *tok
         used += (size_t)received;
     }
     if (cancelled()) e = ESP_ERR_INVALID_STATE;
-    if (result && e == ESP_OK && !esp_http_client_is_complete_data_received(client)) e = ESP_ERR_INVALID_SIZE;
+    if (result && e == ESP_OK && !esp_http_client_is_complete_data_received(client))
+        e = used == OD_JSON_CAP ? ESP_ERR_INVALID_SIZE : ESP_FAIL;
     if (client) esp_http_client_cleanup(client);
     if (result && e == ESP_OK) {
         text[used] = 0;
@@ -204,6 +205,31 @@ static esp_err_t request(const char *url, const char *body, const char *token,
     return request_http(url, body, token, status, result, NULL, cancelled);
 }
 
+static esp_err_t request_retry(const char *url, const char *body, const char *token,
+                               int *status, cJSON **result, char *location,
+                               onedrive_cancel_fn cancelled, onedrive_retry_fn retry) {
+    esp_err_t e;
+    for (unsigned attempt = 0; ; ++attempt) {
+        download_headers_t headers = {.location = location, .retry_seconds = 1u << attempt};
+        if (location) *location = 0;
+        e = request_http(url, body, token, status, result, &headers, cancelled);
+        const bool transport_error = (e == ESP_FAIL || e == ESP_ERR_TIMEOUT) &&
+                                     (*status == 0 || *status == 200 || *status == 302);
+        const bool temporary_status = *status == 408 || *status == 429 || *status == 500 ||
+                                      *status == 502 || *status == 503 || *status == 504;
+        if ((!transport_error && !temporary_status) || attempt == 2 || headers.retry_seconds > 10 || cancelled())
+            break;
+        if (result) {
+            cJSON_Delete(*result);
+            *result = NULL;
+        }
+        if (retry) retry();
+        for (unsigned tick = 0; tick < headers.retry_seconds * 10 && !cancelled(); ++tick)
+            vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return cancelled() ? ESP_ERR_INVALID_STATE : e;
+}
+
 static esp_err_t status_error(int status) {
     if (status == 401 || status == 403) return ESP_ERR_NOT_ALLOWED;
     if (status == 404) return ESP_ERR_NOT_FOUND;
@@ -212,15 +238,19 @@ static esp_err_t status_error(int status) {
 }
 
 static esp_err_t token_request(const char *grant, const char *key, const char *secret,
-                               const char *old_refresh, bool *pending, unsigned *interval, onedrive_cancel_fn cancelled) {
+                               const char *old_refresh, bool *pending, unsigned *interval,
+                               onedrive_cancel_fn cancelled, onedrive_retry_fn retry) {
     const size_t cap = strlen(secret) * 3 + 256;
     char *form = malloc(cap);
     if (!form) return ESP_ERR_NO_MEM;
     int n = snprintf(form, cap, "client_id=%s&grant_type=%s&%s=", IFINK_ONEDRIVE_CLIENT_ID, grant, key);
     cJSON *response = NULL;
     int status = 0;
-    esp_err_t e = n > 0 && (size_t)n < cap && encode_form(secret, form + n, cap - n)
-        ? request(OD_AUTH "token", form, NULL, &status, &response, cancelled) : ESP_ERR_INVALID_SIZE;
+    esp_err_t e = ESP_ERR_INVALID_SIZE;
+    if (n > 0 && (size_t)n < cap && encode_form(secret, form + n, cap - n)) {
+        e = old_refresh ? request_retry(OD_AUTH "token", form, NULL, &status, &response, NULL, cancelled, retry)
+                        : request(OD_AUTH "token", form, NULL, &status, &response, cancelled);
+    }
     wipe(form, cap);
     free(form);
     const char *error = value(response, "error");
@@ -289,7 +319,7 @@ esp_err_t onedrive_authorize(onedrive_cancel_fn cancelled, onedrive_code_fn show
             if (esp_timer_get_time() / 1000 >= deadline) { e = ESP_ERR_TIMEOUT; break; }
             pending = false;
             e = token_request("urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code",
-                              "device_code", secret, NULL, &pending, &interval, cancelled);
+                              "device_code", secret, NULL, &pending, &interval, cancelled, NULL);
         } while (e == ESP_OK && pending);
     }
     if (*secret) wipe((char *)secret, strlen(secret));
@@ -297,7 +327,7 @@ esp_err_t onedrive_authorize(onedrive_cancel_fn cancelled, onedrive_code_fn show
     return e;
 }
 
-esp_err_t onedrive_open(onedrive_cancel_fn cancelled) {
+static esp_err_t onedrive_open(onedrive_cancel_fn cancelled, onedrive_retry_fn retry) {
     if (cancelled()) return ESP_ERR_INVALID_STATE;
     if (s_access && esp_timer_get_time() < s_access_deadline) return ESP_OK;
     onedrive_close();
@@ -311,7 +341,7 @@ esp_err_t onedrive_open(onedrive_cancel_fn cancelled) {
         e = nvs_get_str(handle, "refresh", refresh, &size);
         nvs_close(handle);
     }
-    if (e == ESP_OK) e = token_request("refresh_token", "refresh_token", refresh, refresh, NULL, NULL, cancelled);
+    if (e == ESP_OK) e = token_request("refresh_token", "refresh_token", refresh, refresh, NULL, NULL, cancelled, retry);
     wipe(refresh, OD_TOKEN_CAP);
     free(refresh);
     return e;
@@ -338,22 +368,44 @@ static bool graph_url(const char *folder, const char *path, const char *suffix, 
     return length > 0 && length < ONEDRIVE_URL_MAX;
 }
 
+static esp_err_t graph_get(const char *url, char *location, cJSON **result, int *status,
+                           onedrive_cancel_fn cancelled, onedrive_retry_fn retry) {
+    if (result) *result = NULL;
+    for (unsigned auth_attempt = 0; ; ++auth_attempt) {
+        *status = 0;
+        esp_err_t e = onedrive_open(cancelled, retry);
+        if (e != ESP_OK) return e;
+        e = request_retry(url, NULL, s_access, status, result, location, cancelled, retry);
+        if (cancelled()) return ESP_ERR_INVALID_STATE;
+        if (*status != 401 || auth_attempt != 0) {
+            if (*status && *status != (location ? 302 : 200)) return status_error(*status);
+            return e;
+        }
+        if (result) {
+            cJSON_Delete(*result);
+            *result = NULL;
+        }
+        onedrive_close();
+        if (retry) retry();
+    }
+}
+
 esp_err_t onedrive_list(const char *folder, bool folders, cloud_entry_t *catalog, size_t *count,
-                        onedrive_cancel_fn cancelled) {
+                        int *http_status, onedrive_cancel_fn cancelled, onedrive_retry_fn retry) {
     *count = 0;
-    esp_err_t auth = onedrive_open(cancelled);
-    if (auth != ESP_OK) return auth;
+    *http_status = 0;
     char *url = malloc(ONEDRIVE_URL_MAX);
     if (!url) return ESP_ERR_NO_MEM;
     esp_err_t e = graph_url(folder, "", "/children?$select=id,name,size,eTag,createdDateTime,lastModifiedDateTime,folder,file&$top=24", url)
         ? ESP_OK : ESP_ERR_INVALID_ARG;
     for (unsigned page = 0; e == ESP_OK && *url && !cancelled(); ++page) {
         if (page == OD_RESULT_LIMIT) { e = ESP_ERR_INVALID_SIZE; break; }
-        int status;
         cJSON *response;
-        e = request(url, NULL, s_access, &status, &response, cancelled);
-        if (e != ESP_OK) break;
-        if (status != 200) e = status_error(status);
+        e = graph_get(url, NULL, &response, http_status, cancelled, retry);
+        if (e != ESP_OK) {
+            cJSON_Delete(response);
+            break;
+        }
         const cJSON *items = cJSON_GetObjectItemCaseSensitive(response, "value");
         if (e == ESP_OK && !cJSON_IsArray(items)) e = ESP_ERR_INVALID_RESPONSE;
         for (const cJSON *item = e == ESP_OK ? items->child : NULL; item; item = item->next) {
@@ -366,7 +418,7 @@ esp_err_t onedrive_list(const char *folder, bool folders, cloud_entry_t *catalog
             const cJSON *size = cJSON_GetObjectItemCaseSensitive(item, "size");
             if (!folders && (!cJSON_IsNumber(size) || size->valuedouble < 0 ||
                              size->valuedouble > 9007199254740991.0)) continue;
-            if (*count == CLOUD_ENTRY_MAX) { e = ESP_ERR_INVALID_SIZE; break; }
+            if (*count == ONEDRIVE_ENTRY_MAX) { e = ESP_ERR_INVALID_SIZE; break; }
             cloud_entry_t *entry = &catalog[(*count)++];
             const char *id = value(item, "id");
             if (strlen(id) < sizeof(entry->remote_id) && !strchr(id, '/') && cloud_relative_path(id)) strcpy(entry->remote_id, id);
@@ -421,34 +473,6 @@ static bool item_url(const char *folder, const char *path, const char *id, const
     return n > 0 && n < ONEDRIVE_URL_MAX;
 }
 
-static esp_err_t get_file_endpoint(const char *url, char *location, cJSON **result, int *status,
-                                   onedrive_cancel_fn cancelled, onedrive_retry_fn retry) {
-    *status = 0;
-    if (result) *result = NULL;
-    esp_err_t e = onedrive_open(cancelled);
-    if (e != ESP_OK) return e;
-    for (unsigned attempt = 0; attempt < 3; ++attempt) {
-        download_headers_t headers = {.location = location, .retry_seconds = attempt + 1};
-        if (location) *location = 0;
-        e = request_http(url, NULL, s_access, status, result, &headers, cancelled);
-        const bool transient = ((e == ESP_FAIL || e == ESP_ERR_TIMEOUT) &&
-                                (*status == 0 || *status == 200 || *status == 302)) ||
-                               *status == 408 || *status == 429 || *status == 500 ||
-                               *status == 502 || *status == 503 || *status == 504;
-        if (!transient || attempt == 2 || headers.retry_seconds > 10 || cancelled()) break;
-        if (result) {
-            cJSON_Delete(*result);
-            *result = NULL;
-        }
-        if (retry) retry();
-        for (unsigned tick = 0; tick < headers.retry_seconds * 10 && !cancelled(); ++tick)
-            vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    if (cancelled()) return ESP_ERR_INVALID_STATE;
-    if (*status && *status != (location ? 302 : 200)) return status_error(*status);
-    return e;
-}
-
 esp_err_t onedrive_download_url(const char *folder, const char *path, const char *id,
                                char url[ONEDRIVE_URL_MAX], int *status, onedrive_cancel_fn cancelled,
                                onedrive_retry_fn retry) {
@@ -457,7 +481,7 @@ esp_err_t onedrive_download_url(const char *folder, const char *path, const char
     char *endpoint = malloc(ONEDRIVE_URL_MAX);
     if (!endpoint) return ESP_ERR_NO_MEM;
     esp_err_t e = item_url(folder, path, id, "/content", endpoint) ?
-        get_file_endpoint(endpoint, url, NULL, status, cancelled, retry) : ESP_ERR_INVALID_ARG;
+        graph_get(endpoint, url, NULL, status, cancelled, retry) : ESP_ERR_INVALID_ARG;
     free(endpoint);
     if (e == ESP_OK && !onedrive_download_url_valid(url)) e = ESP_ERR_INVALID_RESPONSE;
     return e;
@@ -478,7 +502,7 @@ esp_err_t onedrive_verify_file(const char *folder, const char *path, const char 
     char *query = strchr(endpoint, '?');
     if (query && query[-1] == ':') memmove(query - 1, query, strlen(query) + 1);
     cJSON *response;
-    esp_err_t e = get_file_endpoint(endpoint, NULL, &response, status, cancelled, retry);
+    esp_err_t e = graph_get(endpoint, NULL, &response, status, cancelled, retry);
     free(endpoint);
     if (e == ESP_OK) {
         const cJSON *size = cJSON_GetObjectItemCaseSensitive(response, "size");

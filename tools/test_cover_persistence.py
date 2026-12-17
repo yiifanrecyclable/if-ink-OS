@@ -26,33 +26,31 @@ esp_err_t book_epub_cover(const char *p,uint8_t **out,size_t *n,bool *png){
  *out=malloc(size);assert(*out);memcpy(*out,bytes,size);*n=size;*png=true;return ESP_OK;
 }
 bool book_image_dimensions(const uint8_t *d,size_t n,bool png,unsigned *w,unsigned *h){(void)png;if(!n)return false;*w=120+d[0]%10;*h=240;return true;}
-bool book_image_grayscale(const uint8_t *d,size_t n,bool png,unsigned w,unsigned h,uint8_t *out){(void)n;(void)png;++decodes;if(getenv("COVER_DECODE_FAIL"))return false;memset(out,d[0],(size_t)w*h);return true;}
-bool book_cover_thumbnail(const uint8_t *d,size_t n,bool png,uint8_t *out){return book_image_grayscale(d,n,png,BOOK_COVER_W,BOOK_COVER_H,out);}
+bool book_cover_image_grayscale(const uint8_t *d,size_t n,bool png,unsigned w,unsigned h,uint8_t *out){(void)n;(void)png;++decodes;if(getenv("COVER_DECODE_FAIL"))return false;memset(out,d[0],(size_t)w*h);return true;}
 bool book_auto_cover_render(const char *path,const char *title,const char *author,unsigned w,unsigned h,uint8_t *out){(void)path;(void)title;(void)author;++generated;memset(out,222,(size_t)w*h);return true;}
 int main(int argc,char **argv){
- assert(argc==6);epoch=strtoul(argv[1],NULL,10);bool fitted=atoi(argv[3]);
- uint8_t out[BOOK_COVER_W*BOOK_COVER_H];memset(out,0xaa,sizeof(out));unsigned w=0,h=0;bool pending=false;
- bool probe=fitted?book_cover_load_fitted_gray(argv[2],"ignored",argv[4],out,false,&pending,&w,&h):book_cover_load_gray(argv[2],"ignored",argv[4],out,false,&pending);
+ assert(argc==6);epoch=strtoul(argv[1],NULL,10);book_cover_size_t size=atoi(argv[3]) ? BOOK_COVER_LARGE : BOOK_COVER_SMALL;
+ uint8_t out[book_cover_capacity(size)];memset(out,0xaa,sizeof(out));unsigned w=0,h=0;bool pending=false;
+ bool probe=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,false,&pending,&w,&h);
  assert(!extracts&&!decodes&&!generated); /* No source extraction, hashing, or decoding during list/cache-only probes. */
- bool ok=fitted?book_cover_load_fitted_gray(argv[2],"ignored",argv[4],out,true,&pending,&w,&h):book_cover_load_gray(argv[2],"ignored",argv[4],out,true,&pending);
- if(!fitted){w=BOOK_COVER_W;h=BOOK_COVER_H;}
+ bool ok=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,true,&pending,&w,&h);
  unsigned first=ok?out[0]:0;unsigned e=extracts,d=decodes,g=generated;
  if(ok&&!getenv("COVER_EXTRACT_OOM")){
   for(size_t i=0;i<(size_t)w*h;++i)assert(out[i]==first);
-  bool again=fitted?book_cover_load_fitted_gray(argv[2],"ignored",argv[4],out,false,&pending,&w,&h):book_cover_load_gray(argv[2],"ignored",argv[4],out,false,&pending);
+  bool again=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,false,&pending,&w,&h);
   assert(again&&extracts==e&&decodes==d&&generated==g);
   if(getenv("COVER_WARM_CORRUPT")){
    FILE *f=fopen(argv[5],"wb");assert(f&&fwrite("broken",1,6,f)==6&&!fclose(f));
-   assert(!book_cover_load_fitted_gray(argv[2],"ignored",argv[4],out,false,&pending,&w,&h)&&pending);
+   assert(!book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,false,&pending,&w,&h)&&pending);
    assert(extracts==e&&decodes==d);
-   assert(book_cover_load_fitted_gray(argv[2],"ignored",argv[4],out,true,&pending,&w,&h));
+   assert(book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,true,&pending,&w,&h));
    assert(extracts==e+1&&decodes==d+1&&out[0]==first);
   }
   if(getenv("COVER_WARM_NEW_EPOCH")){
    ++epoch;
-   assert(!book_cover_load_fitted_gray(argv[2],"ignored",argv[4],out,false,&pending,&w,&h)&&pending);
+   assert(!book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,false,&pending,&w,&h)&&pending);
    assert(extracts==e&&decodes==d);
-   assert(book_cover_load_fitted_gray(argv[2],"ignored",argv[4],out,true,&pending,&w,&h));
+   assert(book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,true,&pending,&w,&h));
    assert(extracts==e+1&&decodes==d&&out[0]==first);
   }
  }
@@ -67,20 +65,19 @@ with tempfile.TemporaryDirectory(prefix='cover-persist-',dir=R/'build') as tmp:
  card=p/'card';(card/'books').mkdir(parents=True);path='/sdcard/books/A.epub';source=card/'books/A.epub';source.write_bytes(b'A-image-source!!')
  env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'PICO_TEST_FATFS_RENAME':'1','ASAN_OPTIONS':'detect_leaks=0'}
  epoch=0;cases=0
- def run(path=path,fitted=True,author='Author',fault_target='unused',**fault):
+ def run(path=path,large=False,author='Author',fault_target='unused',**fault):
   global epoch,cases
   epoch+=1;cases+=1
-  v=subprocess.run([str(binary),str(epoch),path,str(int(fitted)),author,fault_target],env={**env,**fault},capture_output=True,text=True)
+  v=subprocess.run([str(binary),str(epoch),path,str(int(large)),author,fault_target],env={**env,**fault},capture_output=True,text=True)
   assert v.returncode==0,v.stderr+v.stdout
   return json.loads(v.stdout)
  cache=card/'.readpico/covers'
  target=None
- def persistent():return target if target is not None else next(cache.glob('*-fit3.bin'))
+ def persistent():return target if target is not None else next(cache.glob('*-200x216-fit.bin'))
  def assert_decode(v,first=65):assert v['ok'] and not v['probe'] and v['extract']==1 and v['decode']==1 and v['first']==first,v
  def assert_reuse(v,first=65):assert v['ok'] and not v['probe'] and v['extract']==1 and v['decode']==0 and v['auto']==0 and v['first']==first,v
  assert_decode(run());target=persistent();blob=persistent().read_bytes()
- raw=next(cache.glob('*-fit2.bin'))
- raw.unlink()
+ raw=next(cache.glob('*-200x216-fit.bin')).with_name(persistent().name.replace('-fit.bin','-session.bin'))
  assert set(cache.iterdir())=={persistent()}
  assert_reuse(run())
  assert set(cache.iterdir())=={persistent()} and persistent().read_bytes()==blob
@@ -88,20 +85,24 @@ with tempfile.TemporaryDirectory(prefix='cover-persist-',dir=R/'build') as tmp:
  assert not raw.exists()
  assert_reuse(run(COVER_WARM_CORRUPT='1',fault_target='/sdcard/.readpico/covers/'+persistent().name))
  assert persistent().read_bytes()==blob
- raw.unlink()
  assert_reuse(run());assert not raw.exists()
  # Cross-process restart, same size and mtime replacement: content must win.
  st=source.stat();source.write_bytes(b'B-image-source!!');os.utime(source,ns=(st.st_atime_ns,st.st_mtime_ns));assert_decode(run(),66);assert_reuse(run(),66)
  source.write_bytes(b'A-image-source!!');os.utime(source,ns=(st.st_atime_ns,st.st_mtime_ns));assert_decode(run());assert_reuse(run())
  # Corruption in dimensions, source/path/digest/payload, truncation and trailing garbage.
- for mutate in [lambda b:b[:7],lambda b:b[:-1],lambda b:b+b'x',lambda b:b[:12]+struct.pack('<I',177)+b[16:],lambda b:b[:12]+struct.pack('<II',120,240)+b[20:],lambda b:b[:52]+bytes([b[52]^1])+b[53:],lambda b:b[:24]+bytes([b[24]^1])+b[25:],lambda b:b[:-1]+bytes([b[-1]^1])]:
+ for mutate in [lambda b:b[:7],lambda b:b[:-1],lambda b:b+b'x',lambda b:b[:12]+struct.pack('<I',201)+b[16:],lambda b:b[:12]+struct.pack('<II',120,240)+b[20:],lambda b:b[:52]+bytes([b[52]^1])+b[53:],lambda b:b[:24]+bytes([b[24]^1])+b[25:],lambda b:b[:-1]+bytes([b[-1]^1])]:
   persistent().write_bytes(mutate(blob));assert_decode(run());assert_reuse(run())
  # Copy a valid cache to another path: full path and SHA identity prevent collisions/misbinding.
  other=card/'books/Other.epub';other.write_bytes(source.read_bytes());assert_decode(run('/sdcard/books/Other.epub'))
- other_cache=[x for x in cache.glob('*-fit3.bin') if x.name!=persistent().name][0]
+ other_cache=[x for x in cache.glob('*-200x216-fit.bin') if x.name!=persistent().name][0]
  other_cache.write_bytes(blob);assert_decode(run('/sdcard/books/Other.epub'))
- # Fitted and cropped layouts never share a persistent entry.
- assert_decode(run(fitted=False));assert_reuse(run(fitted=False));assert len(list(cache.glob('*-crop3.bin')))==1
+ # The two shelf sizes have separate payloads, and crossed files are rejected.
+ small=run()
+ large=run(large=True);assert_decode(large);assert_reuse(run(large=True))
+ assert (small['height'],large['height'])==(216,300)
+ large_disk=next(cache.glob('*-284x300-fit.bin'))
+ large_disk.write_bytes(persistent().read_bytes());assert_decode(run(large=True))
+ assert not raw.exists()
  # Author changes invalidate template/source identity rather than accepting a hash/path match.
  assert_decode(run(author='New author'));assert_reuse(run(author='New author'));assert_decode(run())
  # Missing source never displays old cache or invokes decoder.
@@ -136,4 +137,4 @@ with tempfile.TemporaryDirectory(prefix='cover-persist-',dir=R/'build') as tmp:
  # Cached raw data binds template/format, and old epoch cache cannot act as a cross-session proof.
  assert all(not x.name.endswith('.tmp') for x in cache.iterdir())
  assert 'No full-book digest and no hashing on scan/allow_decode=false paths' in (R/'main/book/book_cover_store.c').read_text()
- print(f'PASS {cases} fresh-process cover cases: write-free verified hits, same-session corruption and epoch rollover, same-size/mtime replacement, current raw image SHA, crop/fit isolation, full path/author, corruption and truncation, missing source, decoder/OOM fallback, fsync/open/rename failures, epoch race, generated art and conservative external-font handling; no heavy cache-only probes.')
+ print(f'PASS {cases} fresh-process cover cases: write-free verified hits, same-session corruption and epoch rollover, same-size/mtime replacement, current raw image SHA, two-size isolation, full path/author, corruption and truncation, missing source, decoder/OOM fallback, fsync/open/rename failures, epoch race, generated art and conservative external-font handling; no heavy cache-only probes.')

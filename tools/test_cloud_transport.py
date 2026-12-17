@@ -143,34 +143,40 @@ int main(void){
         requests=closed=cleaned=notices=failures=0;cancel=false;s_session_fatal=false;
         FILE *f=fopen("body","wb");assert(f);fwrite("old",1,3,f);fclose(f);
         char hash[65];uint64_t bytes=0;
-        esp_err_t e=fetch_url("https://example.invalid/article.md",false,"body",scenario==9?3:100,6,"good","token",hash,&bytes,NULL);
+        esp_err_t e=fetch_url("https://example.invalid/article.md",false,true,"body",scenario==9?3:100,6,"good","token",hash,&bytes,NULL);
         assert(closed==requests&&cleaned==requests);
         if(scenario<=3||scenario==11||scenario==12){assert(e==ESP_OK&&bytes==6&&!strcmp(hash,"good")&&failures==0);assert(requests==(scenario>=11?1:2));}
         else {assert(e!=ESP_OK);assert(requests==(scenario==7?3:1));}
         if(scenario==4||scenario==5||scenario==8||scenario==9){f=fopen("body","rb");char b[4]={0};fread(b,1,3,f);fclose(f);assert(!strcmp(b,"old"));}
         if(scenario==7||scenario==8)assert(failures==1);
     }
+    scenario=12;
+    s_status.bytes_done=4;s_status.bytes_total=8;unsigned revision=s_status.revision;
+    assert(fetch_url("https://example.invalid/article.md",false,false,"body",100,6,"good",NULL,NULL,NULL,NULL)==ESP_OK);
+    assert(s_status.bytes_done==4&&s_status.bytes_total==8&&s_status.revision==revision);
     s_service=CLOUD_ONEDRIVE; scenario=12; cancel=false;
     char location[ONEDRIVE_URL_MAX];
     cloud_download_response_t response={.location=location};
-    assert(fetch_url("https://public.dm.files.1drv.com/mock",false,"body",100,6,"good",NULL,NULL,NULL,&response)==ESP_OK);
+    assert(fetch_url("https://public.dm.files.1drv.com/mock",false,false,"body",100,6,"good",NULL,NULL,NULL,&response)==ESP_OK);
     assert(response.status==200);
+    assert(s_status.bytes_done==4&&s_status.bytes_total==8&&s_status.revision==revision);
     scenario=13;
-    assert(fetch_url("https://public.dm.files.1drv.com/mock",false,"body",100,6,NULL,NULL,NULL,NULL,&response)!=ESP_OK);
+    assert(fetch_url("https://public.dm.files.1drv.com/mock",false,true,"body",100,6,NULL,NULL,NULL,NULL,&response)!=ESP_OK);
     assert(response.status==302&&!strcmp(location,"https://public.dm.files.1drv.com/next"));
     scenario=14;
-    assert(fetch_url("https://public.dm.files.1drv.com/mock",false,"body",100,6,NULL,NULL,NULL,NULL,&response)!=ESP_OK);
+    assert(fetch_url("https://public.dm.files.1drv.com/mock",false,true,"body",100,6,NULL,NULL,NULL,NULL,&response)!=ESP_OK);
     assert(response.status==403&&!*location);
     scenario=15;requests=0; failures=0; s_notice_error=false;
-    assert(fetch_onedrive("note.md","item!1","body",100,6,"good","etag",NULL,NULL)==ESP_OK);
+    assert(fetch_onedrive("note.md","item!1",true,"body",100,6,"good","etag",NULL,NULL)==ESP_OK);
     assert(requests==3&&new_links==2&&version_checks==1&&failures==0);
+    assert(s_status.bytes_done==6&&s_status.bytes_total==6&&s_status.revision>revision);
     scenario=16;requests=0;failures=0;
     char long_url[ONEDRIVE_URL_MAX];
     const char *signed_url="https://my.microsoftpersonalcontent.com/personal/mock/_layouts/15/download.aspx?tempauth=";
     strcpy(long_url,signed_url);
     memset(long_url+strlen(signed_url),'x',sizeof(long_url)-strlen(signed_url)-1);
     long_url[sizeof(long_url)-1]=0;
-    assert(fetch_url(long_url,false,"body",100,6,"good",NULL,NULL,NULL,&response)==ESP_OK);
+    assert(fetch_url(long_url,false,true,"body",100,6,"good",NULL,NULL,NULL,&response)==ESP_OK);
     assert(requests==1&&failures==0);
     puts("PASS: OneDrive signed request fits the TX buffer up to the supported URL limit.");
     puts("PASS: OneDrive follows the CDN redirect, refreshes an expired link and checks version before commit.");

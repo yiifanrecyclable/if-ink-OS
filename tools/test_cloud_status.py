@@ -46,12 +46,13 @@ class StatusTests(unittest.TestCase):
         controller.start();self.assertEqual(controller.snapshot()['indicator'],'未配置账号')
         controller.config={'account':'fixture@example.invalid','folder':'PicoBox','configured':True};controller.worker(False,[])
         self.assertEqual(controller.snapshot()['indicator'],'目录已读取，共0项内容');self.assertIn('没有可读',controller.snapshot()['message'])
-    def draw(self,indicator):
+    def draw(self,indicator,**status):
         snapshot={'folder':'PicoBox','configured':True,'count':1,'busy':False,'indicator':indicator,'message':'fixture details','entries':[{'name':'fixture.md','filename':'fixture.md','selectable':True,'selected':False,'bytes':12}]}
+        snapshot.update(status)
         source=self.root/'snapshot.json';source.write_text(json.dumps(snapshot));frame=self.root/'frame.bin'
         subprocess.run([str(cloud.BUILD/'render'),'cloud-0',str(source),'0','48',str(frame),str(source),'0','0,0,0,0,0,0,0','builtin'],cwd=cloud.ROOT,capture_output=True,check=True,timeout=30)
         return frame.read_bytes()
-    def test_header_status_changes_only_left_of_refresh_not_under_article(self):
+    def test_header_status_stays_in_the_right_column_above_the_list(self):
         before=self.draw('目录已读取，共1项内容');after=self.draw('未连接WiFi')
         header=(cloud.ROOT/'main/ui/ui_kit.h').read_text()
         shift=80-int(re.search(r'#define UI_STATUS_HEIGHT (\d+)',header)[1])
@@ -60,5 +61,22 @@ class StatusTests(unittest.TestCase):
             for x in range(684):
                 i=y*684+x;a=before[i//2]>>(4*(i%2))&15;b=after[i//2]>>(4*(i%2))&15
                 if a!=b:changed.append((x,y))
-        self.assertTrue(changed);self.assertTrue(all(240<=x<540 and 175-shift<=y<230-shift for x,y in changed))
+        self.assertTrue(changed);self.assertTrue(all(240<=x<650 and 175-shift<=y<244-shift for x,y in changed))
+    def test_transfer_only_extends_filled_track_and_leaves_other_rows_alone(self):
+        header=(cloud.ROOT/'main/ui/ui_kit.h').read_text()
+        shift=80-int(re.search(r'#define UI_STATUS_HEIGHT (\d+)',header)[1])
+        width, stride, top = 684, 342, 513-shift
+        before=self.draw('正在同步…',busy=True,total=1,bytes_done=1024,bytes_total=4096)
+        after=self.draw('正在同步…',busy=True,total=1,bytes_done=2048,bytes_total=4096)
+        self.assertEqual(before[130*stride:top*stride],after[130*stride:top*stride])
+        self.assertEqual(before[(top+74)*stride:],after[(top+74)*stride:])
+        for y in range(top,top+12):
+            row=y*stride
+            first=before[row:row+width//2]
+            second=after[row:row+width//2]
+            self.assertEqual(first[:100],second[:100])
+            self.assertEqual(first[171:],second[171:])
+            self.assertNotEqual(first[101:171],second[101:171])
+        listing=self.draw('正在读取目录…',busy=True,total=0,bytes_done=1024,bytes_total=4096)
+        self.assertEqual(listing[top*stride:(top+12)*stride],b'\xff'*(12*stride))
 if __name__=='__main__':unittest.main()

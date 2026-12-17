@@ -22,11 +22,13 @@ static app_redraw_t reader_show_tab(app_ctx_t *ctx,int tab){
     return reader_show_panel(tab==2?READER_PANEL_FONT_SETTINGS:tab==3?READER_PANEL_LAYOUT_SETTINGS:READER_PANEL_REFRESH_SETTINGS);
 }
 static app_redraw_t reader_change_size(app_ctx_t *ctx,int direction){
-    int next=s_px+direction*BOOK_PX_STEP;if(next<BOOK_PX_MIN)next=BOOK_PX_MIN;if(next>BOOK_PX_MAX)next=BOOK_PX_MAX;
+    int min = reader_markdown_size_min(0);
+    int next=s_px+direction*BOOK_PX_STEP;if(next<min)next=min;if(next>BOOK_PX_MAX)next=BOOK_PX_MAX;
     if(next==s_px)return APP_REDRAW_NONE;
     if(book_kind()!=BOOK_KIND_MARKDOWN)return apply_reader_layout(ctx,next,s_margin,reader_layout().line,reader_layout().paragraph);
     memcpy(s_md_draft,s_md_sizes,4);s_md_draft[0]=(uint8_t)next;
-    for(int i=1;i<4;++i){int px=(s_md_sizes[i]*next+s_px/2)/s_px;s_md_draft[i]=px<24?24:px>96?96:px;}
+    if (!book_excerpt_path(s_path))
+        for(int i=1;i<4;++i){int px=(s_md_sizes[i]*next+s_px/2)/s_px;s_md_draft[i]=px<24?24:px>96?96:px;}
     return apply_markdown_sizes(ctx);
 }
 static app_redraw_t reader_toggle_orientation(void) {
@@ -72,11 +74,12 @@ static app_redraw_t reader_quick_action(app_ctx_t *ctx, int button) {
         return toggle_reader_fullscreen(ctx);
     }
     if (button == 2) { (void)bookmark_toggle(); return APP_REDRAW_PAGE; }
+    if (book_excerpt_path(s_path)) return APP_REDRAW_NONE;
     if (s_view == TOC) {
         s_toc_jump_open = s_toc_jump_drag = false;
         set_reader_view(READING);
     }
-    return reader_manual_refresh(ctx);
+    return reader_excerpt_list(ctx);
 }
 static app_redraw_t reader_layout_mode_action(EpdRect grid, uint16_t x, uint16_t y) {
     if (!ui_rect_hit(grid, x, y)) return APP_REDRAW_NONE;
@@ -192,7 +195,8 @@ static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
             return APP_REDRAW_PAGE;}
         return APP_REDRAW_NONE;
     }
-    if((s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel())&&ui_rect_hit(reader_hyphen_row(),x,y))
+    if(!book_excerpt_path(s_path) &&
+       (s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel())&&ui_rect_hit(reader_hyphen_row(),x,y))
         return toggle_reader_hyphenation(ctx);
     if(reader_markdown_font_panel()){
         if(ui_rect_hit(reader_markdown_font_row(),x,y))return reader_show_panel(READER_PANEL_FONT_PICKER);

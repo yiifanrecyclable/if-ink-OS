@@ -9,7 +9,7 @@
 #include "ui_wallpaper.h"
 #include "ui_kit.h"
 #include "book_cover.h"
-#include "book_ticket.h"
+#include "book_reading_stats.h"
 #include "ttf_font.h"
 #include "../font/font_path_policy.h"
 #include "cJSON.h"
@@ -116,7 +116,7 @@ static bool font_usable(const content_banner_config_t *cfg){
     if(ttf_font_open(saved)!=ESP_OK)ttf_font_open_builtin();
     ttf_set_weight(weight);return ok;
 }
-static void date_now(uint32_t *day,bool *valid){uint32_t days[30];*valid=book_ticket_recent_days(days,day);}
+static void date_now(uint32_t *day,bool *valid){uint32_t days[30];*valid=book_reading_recent_days(days,day);}
 static cJSON *banner_json(const content_banner_config_t *cfg){
     cJSON *o=cJSON_CreateObject();if(!o)return NULL;
     cJSON_AddBoolToObject(o,"background",cfg->mode);cJSON_AddStringToObject(o,"image",cfg->image);

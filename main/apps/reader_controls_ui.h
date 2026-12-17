@@ -221,7 +221,9 @@ static void reader_status(uint8_t *fb, const char *title, bool landscape) {
     if (restore_reading) app_font_restore_reading(face);
 }
 static void reader_page_status(uint8_t *fb) {
-    reader_status(fb,s_book_title[0] ? s_book_title : s_title,false);
+    char title[144];
+    reader_header_title(title,sizeof(title));
+    reader_status(fb,title,false);
 }
 
 static void reader_control_header(uint8_t *fb,const char *title){
@@ -299,11 +301,18 @@ static void draw_reader_tools(uint8_t *fb){
     for(int i=0;i<3;++i){int cx=114+i*228;reader_control_text(fb,cx,values_y,UI_TEXT_TITLE,values[i],EPD_DRAW_ALIGN_CENTER,false);reader_control_text(fb,cx,values_y+title/2+caption/2+14,UI_TEXT_CAPTION,labels[i],EPD_DRAW_ALIGN_CENTER,false);}
     reader_control_progress(fb);
     int ay=reader_actions_y(),h=reader_actions_height(),body=reader_px(UI_TEXT_BODY);
-    const char *first[]={UI_MSG("退出"),!s_reader_fullscreen?UI_MSG("常规"):s_reader_immersive?UI_MSG("沉浸"):UI_MSG("普通"),bookmark_is_current()?UI_MSG("取消"):UI_MSG("添加"),UI_MSG("立刻")};
-    const char *second[]={reader_exit_subject(),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("刷新")};
+    const char *first[]={UI_MSG("退出"),!s_reader_fullscreen?UI_MSG("常规"):s_reader_immersive?UI_MSG("沉浸"):UI_MSG("普通"),bookmark_is_current()?UI_MSG("取消"):UI_MSG("添加"),UI_MSG("阅读")};
+    const char *second[]={reader_exit_subject(),!s_reader_fullscreen?UI_MSG("布局"):UI_MSG("全屏"),UI_MSG("书签"),UI_MSG("摘录")};
     if(ui_i18n_english()){first[2]=bookmark_is_current()?"Remove":"Add";second[2]="bookmark";}
-    int above=0,below=0;ui_text_fixed_measure_px(body,UI_MSG("退出全屏阅读书签列表立刻刷新"),&above,&below);int text_step=(body+6+above+below+1)/2;
-    for(int i=0;i<4;++i){int cx=(2*i+1)*684/8;if(i)epd_fill_rect((EpdRect){i*684/4,ay+12,1,h-24},UI_GRAY_ITEM_LINE,fb);reader_control_text(fb,cx,ay+h/2-text_step/2,UI_TEXT_BODY,first[i],EPD_DRAW_ALIGN_CENTER,false);reader_control_text(fb,cx,ay+h/2+(text_step+1)/2,UI_TEXT_BODY,second[i],EPD_DRAW_ALIGN_CENTER,false);}
+    int above=0,below=0;ui_text_fixed_measure_px(body,UI_MSG("退出全屏阅读书签列表摘录"),&above,&below);int text_step=(body+6+above+below+1)/2;
+    bool excerpt_document = book_excerpt_path(s_path);
+    for (int i=0;i<4;++i) {
+        int cx=(2*i+1)*684/8;
+        if (i) epd_fill_rect((EpdRect){i*684/4,ay+12,1,h-24},UI_GRAY_ITEM_LINE,fb);
+        uint8_t ink = i == 3 && excerpt_document ? 9 : UI_INK_BLACK;
+        ui_text_fixed_vc_gray(fb,cx,ay+h/2-text_step/2,body,first[i],EPD_DRAW_ALIGN_CENTER,ink,UI_INK_WHITE);
+        ui_text_fixed_vc_gray(fb,cx,ay+h/2+(text_step+1)/2,body,second[i],EPD_DRAW_ALIGN_CENTER,ink,UI_INK_WHITE);
+    }
 }
 // 标签白描边，淡化底图保持真实阅读区域可见。/ White halos keep labels legible over the faded reading page.
 static void reader_help_label_aligned(uint8_t *fb,int x,int y,int px,const char *text,int align){
@@ -427,12 +436,14 @@ static void draw_reader_hyphen_option(uint8_t *fb,EpdRect row){
 }
 static EpdRect reader_font_sample_rect(void){
     if(!reader_markdown_font_panel())return (EpdRect){24,reader_control_row(3).y+60,636,280};
+    if (book_excerpt_path(s_path)) return (EpdRect){24,574,636,470};
     EpdRect option=reader_hyphen_row();
     return (EpdRect){24,option.y+option.height+44,636,108};
 }
 static const char *reader_markdown_heading_name(int index){
     static const char *const names[]={UI_MSG("正文"),UI_MSG("一级标题"),UI_MSG("二级标题"),UI_MSG("三级标题")};
     static const char *const english[]={"", "H1", "H2", "H3"};
+    if (index && book_excerpt_path(s_path)) return index == 3 ? UI_MSG("摘录时间") : UI_MSG("章节标题");
     return s_reader_english&&index?english[index]:names[index];
 }
 static void reader_markdown_label(uint8_t *fb,int index,int px){
@@ -442,11 +453,37 @@ static void reader_markdown_label(uint8_t *fb,int index,int px){
     ttf_draw_text_px(fb,48,row.y+49+(above-below)/2,px,ui_message(reader_markdown_heading_name(index)),EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
 }
 static void reader_markdown_slider(uint8_t *fb,int index,const uint8_t sizes[4]){
-    int slider=5+index,px=sizes[index],min=index?24:BOOK_PX_MIN,max=index?96:BOOK_PX_MAX;char value[16];ui_snprintf(value,sizeof(value),"%d",px);
-    EpdRect r=reader_slider_rect(slider);if(!index)reader_control_text(fb,48,r.y-22,UI_TEXT_BODY,UI_MSG("正文"),EPD_DRAW_ALIGN_LEFT,false);
+    int slider=5+index,px=sizes[index],min=reader_markdown_size_min(index),max=reader_markdown_size_max(index);
+    char value[16];ui_snprintf(value,sizeof(value),"%d",px);
+    EpdRect r=reader_slider_rect(slider);
+    if (!index || book_excerpt_path(s_path))
+        reader_control_text(fb,48,r.y-22,UI_TEXT_BODY,reader_markdown_heading_name(index),EPD_DRAW_ALIGN_LEFT,false);
     draw_pill_slider(fb,r,"","",value,px-min,max-min+1,0,0);EpdRect row=reader_markdown_row(index);ui_hairline(fb,row.y+row.height-1,36,612,UI_GRAY_ITEM_LINE);
 }
+static void reader_excerpt_font_sample(uint8_t *fb) {
+    const uint8_t *sizes = s_reader_slider >= 5 ? s_md_draft : s_md_sizes;
+    int y = reader_font_sample_rect().y + 18;
+    const char *lines[] = {
+        s_reader_english ? "Chapter (1)" : "第一章 （1）",
+        "2026-12-17",
+        s_reader_english ? "A short quote." : "摘自原文。",
+        s_reader_english ? "Worth saving." : "保留此刻。",
+    };
+    const int size_slots[] = {2,3,0,0};
+    for (size_t i=0; i<sizeof(size_slots)/sizeof(size_slots[0]); ++i) {
+        int px = sizes[size_slots[i]];
+        char line[64];
+        copy_text(line,sizeof(line),lines[i]);
+        fit_fixed_text(line,px,600);
+        int above = 0, below = 0;
+        ttf_measure_line_px(px,line,&above,&below);
+        ttf_draw_text_px(fb,36,y+above,px,line,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+        y += px + 14;
+    }
+}
+
 static void reader_control_font_sample(uint8_t *fb){
+        if (book_excerpt_path(s_path)) { reader_excerpt_font_sample(fb); return; }
         int px=reader_markdown_font_panel()?(s_reader_slider==5?s_md_draft[0]:s_md_sizes[0]):s_reader_slider==0?s_reader_preview_px:s_px;
         if(reader_markdown_font_panel()){
             char line[128];copy_text(line,sizeof(line),s_reader_english?"The quick brown fox jumps 0123":"清风明月，阅读此刻。Aa 0123");size_t n=strlen(line);
@@ -498,8 +535,9 @@ static EpdRect reader_control_preview(uint8_t *fb,int slider){
     }
     if(system_controls)app_font_restore_reading(reader_face);
     ui_text_set_system_scale(false);
-    if(slider>=6&&reader_markdown_font_panel())reader_markdown_label(fb,slider-5,s_md_draft[slider-5]);
-    if(slider==0||(slider==5&&reader_markdown_font_panel())){EpdRect sample=reader_font_sample_rect();epd_fill_rect(sample,UI_GRAY_WHITE,fb);reader_control_font_sample(fb);dirty=ui_rect_union(dirty,sample);}
+    bool excerpt_sample = slider>=5 && reader_markdown_font_panel() && book_excerpt_path(s_path);
+    if(slider>=6&&reader_markdown_font_panel()&&!excerpt_sample)reader_markdown_label(fb,slider-5,s_md_draft[slider-5]);
+    if(slider==0||(slider==5&&reader_markdown_font_panel())||excerpt_sample){EpdRect sample=reader_font_sample_rect();epd_fill_rect(sample,UI_GRAY_WHITE,fb);reader_control_font_sample(fb);dirty=ui_rect_union(dirty,sample);}
     return dirty;
 }
 static const char *reader_panel_notice(void) {
@@ -524,17 +562,19 @@ static void draw_reader_panel(uint8_t *fb){
         ui_text_set_system_scale(true);
         reader_control_header(fb,title);
         int rows=reader_control_rows(),first=s_control_page*rows;
-        if(s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel())
+        if(!book_excerpt_path(s_path) && (s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel()))
             draw_reader_hyphen_option(fb,reader_hyphen_row());
         if(s_reader_panel==READER_PANEL_BASIC){draw_reader_basic(fb);}
         else if(reader_markdown_font_panel()){
             const uint8_t *sizes=s_reader_slider>=5?s_md_draft:s_md_sizes;
             reader_control_label(fb,reader_markdown_font_row(),reader_font_label(),s_reader_face_label);
-            for(int i=1;i<4;++i)reader_markdown_slider(fb,i,sizes);
+            bool excerpt_document = book_excerpt_path(s_path);
+            for(int i=excerpt_document?2:1;i<4;++i) reader_markdown_slider(fb,i,sizes);
             reader_markdown_slider(fb,0,sizes);
             EpdRect sample=reader_font_sample_rect();
-            reader_control_text(fb,36,sample.y-20,UI_TEXT_CAPTION,UI_MSG("正文效果"),EPD_DRAW_ALIGN_LEFT,false);
-            if(s_md_notice[0])reader_control_text(fb,36,sample.y+sample.height+24,UI_TEXT_CAPTION,s_md_notice,EPD_DRAW_ALIGN_LEFT,false);
+            if (!excerpt_document)
+                reader_control_text(fb,36,sample.y-20,UI_TEXT_CAPTION,UI_MSG("正文效果"),EPD_DRAW_ALIGN_LEFT,false);
+            if(s_md_notice[0])reader_control_text(fb,36,excerpt_document?1064:sample.y+sample.height+24,UI_TEXT_CAPTION,s_md_notice,EPD_DRAW_ALIGN_LEFT,false);
         }else if(s_reader_panel==READER_PANEL_FONT_SETTINGS){
             int px=s_reader_slider>=0?s_reader_preview_px:s_px;char value[32];ui_snprintf(value,sizeof(value),"%d",px);
             reader_control_slider(fb,0,UI_MSG("正文字号"),value,px-BOOK_PX_MIN,BOOK_PX_MAX-BOOK_PX_MIN+1);
@@ -618,5 +658,8 @@ static void draw_reader_panel(uint8_t *fb){
     if(system_controls)app_font_restore_reading(reader_face);
     ui_text_set_system_scale(false);
     if(s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel())reader_control_font_sample(fb);
-    if(reader_markdown_font_panel()){const uint8_t *sizes=s_reader_slider>=5?s_md_draft:s_md_sizes;for(int i=1;i<4;++i)reader_markdown_label(fb,i,sizes[i]);}
+    if(reader_markdown_font_panel() && !book_excerpt_path(s_path)){
+        const uint8_t *sizes=s_reader_slider>=5?s_md_draft:s_md_sizes;
+        for(int i=1;i<4;++i)reader_markdown_label(fb,i,sizes[i]);
+    }
 }

@@ -37,7 +37,9 @@ int main(int argc, char **argv) {
     assert(book_jpeg_frame(data, (size_t)length, &sof, &w, &h, &components));
     assert((sof == 0xc0 && components == 1) || sof == 0xc2);
     uint8_t *gray = malloc((size_t)w * h);
-    assert(gray && jpeg_gray(data, (size_t)length, w, h, gray));
+    const bool fitted = strstr(argv[2], "fitted") != NULL;
+    if (fitted) { w /= 2; h /= 2; }
+    assert(gray && jpeg_gray(data, (size_t)length, w, h, gray, fitted));
     file = fopen(argv[2], "wb");
     assert(file && fwrite(gray, 1, (size_t)w * h, file) == (size_t)w * h && fclose(file) == 0);
     free(gray);
@@ -68,6 +70,8 @@ def main():
         drawing = ImageDraw.Draw(gray)
         drawing.rectangle((16, 16, 80, 80), fill=15)
         drawing.rectangle((320, 320, 377, 408), fill=185)
+        for column in range(100, 150):
+            drawing.line((column, 16, column, 80), fill=255 if column % 2 else 0)
         for progressive in (False, True):
             source = work / "fixture.jpg"
             output = work / "decoded.gray"
@@ -77,6 +81,13 @@ def main():
             assert result.getpixel((40, 40)) < 30
             assert result.getpixel((200, 200)) > 230
             assert 165 < result.getpixel((377, 408)) < 205
+            fitted = work / "fitted.gray"
+            subprocess.run([str(tool), str(source), str(fitted)], check=True)
+            thumb = Image.frombytes("L", (189, 204), fitted.read_bytes())
+            assert thumb.getpixel((20, 20)) < 30
+            assert 100 < thumb.getpixel((60, 20)) < 155
+            assert thumb.getpixel((100, 100)) > 230
+            assert 165 < thumb.getpixel((188, 203)) < 205
     print("PASS: production grayscale JPEG routing, baseline/progressive and odd right/bottom edges")
 
 

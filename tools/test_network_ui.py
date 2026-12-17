@@ -60,8 +60,22 @@ typedef struct {void *hl; uint8_t *fb;} app_ctx_t;
 enum {MODE_GL16=5};
 enum {UI_LOCK_WIDTH=684, UI_LOCK_HEIGHT=1216};
 static int E0470_WAVEFORM, presented, rendered;
+static int progress_draws;
+static bool progress_phase, progress_changed;
+typedef struct {unsigned revision;} cloud_status_t;
+static cloud_status_t s_cloud_drawn;
+static const EpdRect cloud_progress_area={36,489,612,74};
+static void cloud_get_status(cloud_status_t *status){status->revision=42;}
+static bool cloud_progress_only(const cloud_status_t *status){assert(status->revision==42);return progress_phase;}
+static bool cloud_progress_changed(const cloud_status_t *status){assert(status->revision==42);return progress_changed;}
+static void cloud_draw_progress(uint8_t *fb,const cloud_status_t *status){assert(fb&&status->revision==42);++progress_draws;}
 static void render(app_ctx_t *ctx,uint8_t *fb){assert(ctx->fb==fb);++rendered;}
-static int update_display_area_diff_with(void *hl,const int *waveform,int mode,EpdRect area){assert(hl&&waveform==&E0470_WAVEFORM&&mode==MODE_GL16);assert(area.x==0&&area.y==0&&area.width==684&&area.height==1216);++presented;return 0;}
+static int update_display_area_diff_with(void *hl,const int *waveform,int mode,EpdRect area){
+    assert(hl&&waveform==&E0470_WAVEFORM&&mode==MODE_GL16);
+    EpdRect expected=progress_phase ? cloud_progress_area : (EpdRect){0,0,684,1216};
+    assert(area.x==expected.x&&area.y==expected.y&&area.width==expected.width&&area.height==expected.height);
+    ++presented;return 0;
+}
 static void guard_draw_result(void *hl,int result){assert(hl&&result==0);}
 '''
 code += function("main/apps/app_cloud.c", "static bool present(app_ctx_t *ctx,app_redraw_t redraw)")
@@ -88,6 +102,13 @@ int main(void){
     for(int i=0;i<200;++i)assert(present(&ctx,APP_REDRAW_PAGE));
     assert(presented==200&&rendered==200);
     assert(!present(&ctx,APP_REDRAW_FULL)&&presented==200);
+    progress_phase=true;
+    assert(present(&ctx,APP_REDRAW_AREA)&&presented==200&&progress_draws==0);
+    progress_changed=true;
+    assert(present(&ctx,APP_REDRAW_AREA)&&presented==201&&progress_draws==1);
+    assert(rendered==200&&s_cloud_drawn.revision==42);
+    progress_phase=false;
+    assert(present(&ctx,APP_REDRAW_AREA)&&presented==202&&rendered==201);
     puts("network UI: known SSID skips password, new SSID prompts, busy/error blocks; cloud uses gray differences and preserves explicit full refresh");
 }
 '''

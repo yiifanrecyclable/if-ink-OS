@@ -8,11 +8,14 @@ base=(R/'tools/test_navigation_perf.py').read_text().split('# Home-only harness'
 ns={'__file__':str(R/'tools/test_navigation_perf.py')};exec(base,ns)
 function=ns['function'];unit=ns['unit'];book=(Path(sys.argv[1]) if len(sys.argv)>1 else R/'main/apps/app_book.c').read_text()
 nav=(R/'main/ui/ui_nav.c').read_text()
+controls=(R/'main/apps/reader_controls_ui.h').read_text()
 unit=unit.replace("static void ui_text_set_system_scale(bool b){assert(b);step('S',0);}","static bool s_system_text_scale;static void ui_text_set_system_scale(bool b){s_system_text_scale=b;}")
 unit=unit.replace('static bool active=true,s_home_force_full_once,s_history_open;', 'static bool active=true;').replace('static EpdRect s_area;', '')
 unit=unit.replace("static bool app_font_activate_system(void){step('F',11);return true;}", "")
 unit+=r'''
 #include "book/content_language.h"
+#undef UI_MSG
+#include "ui/ui_i18n.h"
 #define UI_PAGE_Y(y) ((y)-24)
 #define UI_LOCK_HEIGHT 1216
 #define UI_GRAY_SECTION_LINE 0x58
@@ -26,6 +29,11 @@ static int header_px,physical_header,prepared_header;
 static bool fullscreen,cleanup,prepare,landscape;
 static bool reader_landscape(void){return landscape;}
 static char s_book_title[128]="A readable title",s_title[128]="Chapter";
+static char s_path[80], drawn_title[144];
+static bool book_excerpt_path(const char *path){return !strncmp(path,"/sdcard/excerpts/",17);}
+static void reader_status(uint8_t *fb,const char *title,bool wide){
+    (void)fb;assert(!wide);snprintf(drawn_title,sizeof(drawn_title),"%s",title);
+}
 static const char *s_font_path="/sdcard/fonts/Reader.ttf";
 static bool s_reader_english,use_reader_face=true,header_uses_reader_face;
 static content_language_t s_reader_language;
@@ -38,14 +46,16 @@ static void epd_fill_rect(EpdRect r,int gray,uint8_t *f){(void)f;assert(!landsca
 static void ui_hairline(uint8_t *f,int y,int x,int w,int gray){(void)f;assert(landscape&&y==69&&x==0&&w==1216&&gray==UI_GRAY_SECTION_LINE);}
 static int ttf_text_width_px(int px,const char *text){return px*(int)strlen(text)/2;}
 static void ttf_measure_line_px(int px,const char *s,int *above,int *below){assert(px==32&&ttf_text_width_px(px,s)<=450);*above=22;*below=6;}
-static void ttf_draw_text_px(uint8_t *f,int x,int y,int px,const char *s,int align,int fg,int bg){(void)f;(void)s;assert(x==(landscape?608:342)&&y==(landscape?44:98)&&align==EPD_DRAW_ALIGN_CENTER&&fg==0&&bg==15);header_px=px;header_uses_reader_face=use_reader_face;}
+static void ttf_draw_text_px(uint8_t *f,int x,int y,int px,const char *s,int align,int fg,int bg){(void)f;snprintf(drawn_title,sizeof(drawn_title),"%s",s);assert(x==(landscape?608:342)&&y==(landscape?44:98)&&align==EPD_DRAW_ALIGN_CENTER&&fg==0&&bg==15);header_px=px;header_uses_reader_face=use_reader_face;}
 '''
 unit+=function(nav,'EpdRect ui_nav_subpage_close_rect(void) {')
 unit+=function(nav,'void ui_nav_subpage_frame(uint8_t *fb) {')
 unit+=function(book,'static void fit_ttf_text(char* text, int px, int width) {')
 unit+=function(book,'static EpdRect reader_portrait_close_rect(void) {')
 unit+=function(book,'static EpdRect reader_close_rect(void) {')
+unit+=function(book,'static void reader_header_title(char *title, size_t capacity) {')
 unit+=function(book,'static void draw_reader_header(uint8_t *fb) {')
+unit+=function(controls,'static void reader_page_status(uint8_t *fb) {')
 prefix=book.split('static bool present(app_ctx_t* ctx, app_redraw_t redraw) {',1)[1].split('    if (s_presented_view',1)[0]
 unit+='static bool book_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;'+prefix+r'''
  if(prepare&&!fullscreen){draw_reader_header(ctx->fb);prepared_header=header_px;}
@@ -80,11 +90,19 @@ int main(void){
  draw_reader_header(ctx.fb);assert(!header_uses_reader_face&&use_reader_face&&header_px==32);
  s_reader_english=false;s_reader_language=CONTENT_LANGUAGE_VIETNAMESE;
  draw_reader_header(ctx.fb);assert(!header_uses_reader_face&&use_reader_face&&header_px==32);
+ landscape=false;
+ strcpy(s_path,"/sdcard/excerpts/Sample.md");
+ draw_reader_header(ctx.fb);assert(!strcmp(drawn_title,"摘录·中文书名"));
+ reader_page_status(ctx.fb);assert(!strcmp(drawn_title,"摘录·中文书名"));
+ ui_i18n_set_english(true);
+ strcpy(s_book_title,"A book");
+ draw_reader_header(ctx.fb);assert(!strcmp(drawn_title,"Excerpts · A book"));
+ reader_page_status(ctx.fb);assert(!strcmp(drawn_title,"Excerpts · A book"));
  s_view=SHELF;app_present(&ctx,&book,APP_REDRAW_NONE);assert(s_system_text_scale);
  puts("PASS fixed reader TTF header, full-width rule, close alignment, and periodic refresh typography");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='reader-type-',dir=R/'build') as tmp:
  p=Path(tmp);(p/'test.c').write_text(unit)
- subprocess.run(['cc','-std=gnu11','-DSHELF_PERF_HOST_TEST','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(R/'main'),str(p/'test.c'),'-o',str(p/'test')],check=True)
+ subprocess.run(['cc','-std=gnu11','-DSHELF_PERF_HOST_TEST','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(R/'main'),str(p/'test.c'),str(R/'main/ui/ui_i18n.c'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

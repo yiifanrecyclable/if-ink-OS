@@ -72,6 +72,8 @@ size_t book_layout_page_count(void);
 /// 使用建立布局时的宽高与字号绘图；不匹配或越界时不绘制。/ Draw with the built dimensions and size; mismatches or invalid pages do nothing.
 void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px);
 void book_layout_set_links(const html_link_t *links, size_t count);
+/// 借用当前章节已排序、互不重叠的摘录范围，仅影响绘制。/ Borrow sorted, disjoint excerpt ranges for painting only.
+void book_layout_set_excerpts(const book_text_range_t *ranges, size_t count);
 /// 返回借用的目标；同距离的重叠命中标为歧义。/ Return a borrowed target and flag equidistant overlaps.
 const html_link_t *book_layout_link_at(size_t page, EpdRect rect, int px, int x, int y, bool *ambiguous);
 /// 查找横排正文中命中的中英文字原文偏移。/ Find the source offset of a tapped Chinese or English glyph in horizontal text.

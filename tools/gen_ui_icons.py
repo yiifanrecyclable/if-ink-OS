@@ -64,7 +64,6 @@ ICONS = (
     "wifi",              # 状态栏无线、无线连接 / status wifi, wireless setting
     "type",              # 系统字体 / system font
     "a-large-small",     # 系统字号 / system font size
-    "ticket",            # 锁屏样式·阅读票根 / lock style ticket
     "clock",             # 日期与时间 / date and time
     "contrast",          # 系统对比度 / system contrast
     "copy",              # 保存与恢复 / save and restore

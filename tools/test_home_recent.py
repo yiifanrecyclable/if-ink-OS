@@ -67,7 +67,7 @@ static int s_cover_next,scans,refreshes,probes;
 static bool card_mounted = true, replace_during_scan;
 static uint32_t media_epoch = 1;
 static char latest[BOOK_STORE_PATH_MAX];
-static bool book_ticket_recent_days(uint32_t *out,uint32_t *end){(void)out;*end=1;return true;}
+static bool book_reading_recent_days(uint32_t *out,uint32_t *end){(void)out;*end=1;return true;}
 static esp_err_t read_pico_sd_get_info(read_pico_sd_info_t *out){
     *out=(read_pico_sd_info_t){.present=true,.mounted=card_mounted};
     return card_mounted ? ESP_OK : ESP_ERR_NOT_FINISHED;

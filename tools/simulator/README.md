@@ -8,6 +8,21 @@ python3 tools/simulator/server.py --port 8765
 
 在聊天旁的浏览器面板打开 http://127.0.0.1:8765/。
 
+## macOS 自动重启
+
+在仓库根目录安装用户级预览服务
+
+```sh
+python3 tools/simulator/preview_service.py install --take-over
+```
+
+服务在登录后启动，预览退出或连续多次无响应时自动重启。首次安装会接管本仓库中手动启动的 8765 预览；其他进程占用该端口时会等待。项目所在磁盘需保持挂载。安装会创建本机 Pico Preview 应用，以便 macOS 管理外置磁盘访问权限。若系统询问，请允许该应用访问项目磁盘。日志位于 `~/Library/Logs/PicoPreview/`。
+
+```sh
+python3 tools/simulator/preview_service.py status
+python3 tools/simulator/preview_service.py uninstall
+```
+
 当前重点是 rc83 原有使用界面（含微读与蓝牙设置）：四个主页面、阅读工具、内容管理、应用与存储卡管理、设置子页、配网和传输、图片、系统菜单、启动与锁屏。界面选择器可直接查看各页；屏幕支持点击、长按和滑动，屏幕外三个按钮调用原固件的触控键回调。
 
 基线界面直接编译 main/apps 的绘制和手势逻辑，以及真实 TXT/EPUB/Markdown 书源、分页、字体、阅读进度和设置代码。屏幕使用 684 × 1216、16 级灰度原生帧；底栏为 Lucide 图标的「首页、内容、应用、设置」，无文字、80像素高，选中项白底黑图标，其余灰底白图标。应用页仅有存储卡管理、WiFi/热点、USB连接、坚果云同步、数字拼豆五行。存储卡管理进入完整目录浏览；数字拼豆直接运行真机C状态机、绘图和PNG导出代码，输出仍限制在模拟卡。

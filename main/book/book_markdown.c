@@ -4,6 +4,7 @@
  file I/O occurs only during open/load.
  */
 #include "book_markdown.h"
+#include "book_excerpts.h"
 #include "markdown_text.h"
 #include "book_index_cache.h"
 #include <stdio.h>
@@ -21,7 +22,7 @@ typedef struct {
 static html_text_t s_text;
 static heading_t *s_headings;
 static size_t *s_visible, s_count, s_visible_count;
-static bool s_active;
+static bool s_active, s_excerpt;
 static content_language_t s_language;
 static char s_path[512];
 static void visibility(void) {
@@ -44,7 +45,7 @@ void book_markdown_close(void) {
     s_headings = NULL;
     s_visible = NULL;
     s_count = s_visible_count = 0;
-    s_active = false;
+    s_active = s_excerpt = false;
     s_language = CONTENT_LANGUAGE_UNKNOWN;
     s_path[0] = 0;
 }
@@ -57,18 +58,23 @@ esp_err_t book_markdown_open(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f)
         return ESP_FAIL;
-    char *input = malloc((size_t)st.st_size + 1);
-    if (!input) {
-        fclose(f);
-        return ESP_ERR_NO_MEM;
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+    if (book_excerpt_path(path)) {
+        err = book_excerpt_document_load(f,&s_text);
+        s_excerpt = err == ESP_OK;
     }
-    size_t n = fread(input, 1, (size_t)st.st_size, f);
-    bool bad = ferror(f) || n != (size_t)st.st_size;
+    if (err == ESP_ERR_NOT_SUPPORTED) {
+        char *input = malloc((size_t)st.st_size + 1);
+        if (!input) {
+            fclose(f);
+            return ESP_ERR_NO_MEM;
+        }
+        size_t n = fread(input, 1, (size_t)st.st_size, f);
+        err = ferror(f) || n != (size_t)st.st_size ? ESP_FAIL : markdown_to_blocks(input, n, &s_text);
+        free(input);
+    }
     fclose(f);
-    esp_err_t err = bad ? ESP_FAIL : markdown_to_blocks(input, n, &s_text);
-    free(input);
-    if (err != ESP_OK)
-        return err;
+    if (err != ESP_OK) return err;
     for (size_t i = 0; i < s_text.count; i++)
         if (s_text.blocks[i].heading_level)
             s_count++;
@@ -176,6 +182,20 @@ esp_err_t book_markdown_navigation_title(size_t index, char *out, size_t cap) {
     out[n] = 0;
     return ESP_OK;
 }
+bool book_markdown_excerpt_active(void) { return s_excerpt; }
+
+bool book_markdown_navigation_date(size_t index, char date[11]) {
+    size_t i = entry(index);
+    if (!s_excerpt || i == SIZE_MAX) return false;
+    size_t next = s_headings[i].block + 1;
+    if (next >= s_text.count) return false;
+    const blk_t *b = &s_text.blocks[next];
+    if (!b->small_caption || b->len != 10) return false;
+    memcpy(date,s_text.utf8+b->offset,10);
+    date[10] = 0;
+    return true;
+}
+
 size_t book_markdown_navigation_offset(size_t index) {
     size_t i = entry(index);
     return i == SIZE_MAX ? 0 : s_text.blocks[s_headings[i].block].offset;

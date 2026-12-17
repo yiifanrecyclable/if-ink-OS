@@ -25,12 +25,44 @@ int main(int argc,char **argv){
     else if(argc==3&&!strcmp(argv[1],"refresh")){bool changed;error=document_store_refresh(argv[2],&changed);}
     else if(argc==3&&!strcmp(argv[1],"progress-save")){struct stat st;if(!stat(argv[2],&st)){book_progress_t p={.file_size=st.st_size,.px=48,.pct=33,.byte_off=1};error=book_progress_save(argv[2],&p);}}
     else if(argc==3&&!strcmp(argv[1],"progress-load")){struct stat st;book_progress_t p={0};bool present=!stat(argv[2],&st)&&book_progress_load(argv[2],st.st_size,&p);printf("{\"error\":0,\"present\":%s,\"pct\":%u}\n",present?"true":"false",p.pct);return 0;}
-    else if(argc==4&&!strcmp(argv[1],"listing")){
-        FILE *f=fopen(argv[2],"rb");cloud_dav_entry_t *entries=calloc(CLOUD_ENTRY_MAX,sizeof(*entries));size_t count=0;bool truncated=false;
-        if(f&&entries)error=cloud_dav_parse(f,argv[3],entries,CLOUD_ENTRY_MAX,&count,&truncated);if(f)fclose(f);
-        cJSON *result=cJSON_CreateObject(),*array=cJSON_CreateArray();if(result&&array){cJSON_AddNumberToObject(result,"error",error);cJSON_AddBoolToObject(result,"truncated",truncated);cJSON_AddItemToObject(result,"entries",array);
-            for(size_t i=0;i<count;++i){cJSON *entry=cJSON_CreateObject();cJSON_AddStringToObject(entry,"href",entries[i].href);cJSON_AddStringToObject(entry,"etag",entries[i].etag);cJSON_AddStringToObject(entry,"created_at",entries[i].created_at);cJSON_AddStringToObject(entry,"modified",entries[i].modified);cJSON_AddNumberToObject(entry,"bytes",entries[i].bytes);cJSON_AddBoolToObject(entry,"manifest",entries[i].manifest);cJSON_AddItemToArray(array,entry);}char *output=cJSON_PrintUnformatted(result);if(output){puts(output);free(output);}cJSON_Delete(result);
-        }else{cJSON_Delete(result);cJSON_Delete(array);}free(entries);return 0;
+    else if (argc == 4 && (!strcmp(argv[1], "listing") || !strcmp(argv[1], "folders"))) {
+        bool folders = !strcmp(argv[1], "folders");
+        size_t capacity = folders ? CLOUD_DAV_ENTRY_MAX : CLOUD_DAV_RECENT_MAX;
+        FILE *f = fopen(argv[2], "rb");
+        cloud_dav_entry_t *entries = calloc(capacity, sizeof(*entries));
+        cloud_dav_listing_t listing = {0};
+        if (f && entries)
+            error = cloud_dav_parse(f, argv[3], entries, capacity, folders, &listing);
+        if (f)
+            fclose(f);
+        cJSON *result = cJSON_CreateObject(), *array = cJSON_CreateArray();
+        if (result && array) {
+            cJSON_AddNumberToObject(result, "error", error);
+            cJSON_AddBoolToObject(result, "truncated", listing.partial);
+            cJSON_AddNumberToObject(result, "total_items", listing.total_items);
+            cJSON_AddItemToObject(result, "entries", array);
+            for (size_t i = 0; i < listing.count; ++i) {
+                const cloud_dav_entry_t *item = &entries[i];
+                cJSON *entry = cJSON_CreateObject();
+                cJSON_AddStringToObject(entry, "href", item->href);
+                cJSON_AddStringToObject(entry, "etag", item->etag);
+                cJSON_AddStringToObject(entry, "created_at", item->created_at);
+                cJSON_AddStringToObject(entry, "modified", item->modified);
+                cJSON_AddNumberToObject(entry, "date_ms", item->date_ms);
+                cJSON_AddBoolToObject(entry, "date_fallback", item->date_fallback);
+                cJSON_AddNumberToObject(entry, "bytes", item->bytes);
+                cJSON_AddBoolToObject(entry, "manifest", item->manifest);
+                cJSON_AddItemToArray(array, entry);
+            }
+            char *output = cJSON_PrintUnformatted(result);
+            if (output) {
+                puts(output);
+                free(output);
+            }
+        } else cJSON_Delete(array);
+        cJSON_Delete(result);
+        free(entries);
+        return 0;
     }
     else if(argc==2&&!strcmp(argv[1],"links")){
         document_sync_asset_t *assets=calloc(64,sizeof(*assets));size_t count=0;error=assets?document_store_sync_collect_assets(assets,&count):ESP_ERR_NO_MEM;

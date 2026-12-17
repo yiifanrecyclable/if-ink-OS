@@ -24,6 +24,12 @@ static uint8_t luminance(uint8_t r, uint8_t g, uint8_t b) {
     return (uint8_t)(((unsigned)r * 77 + (unsigned)g * 150 + (unsigned)b * 29) >> 8);
 }
 
+// 封面在像素覆盖范围的 1/4 和 3/4 处各采样一次，减少缩小时细线漏采和锯齿。
+// Sample at a quarter and three quarters of the output footprint to preserve fine lines when reducing covers.
+static unsigned cover_sample(unsigned at, unsigned source, unsigned target, unsigned quarter) {
+    return ((4u * at + quarter) * source) / (4u * target);
+}
+
 book_crop_t book_cover_crop(unsigned src_width, unsigned src_height,
                             unsigned dst_width, unsigned dst_height) {
     book_crop_t crop = {0, 0, src_width, src_height};
@@ -86,7 +92,7 @@ extern int jpegdec_gray_decode(const uint8_t *data, int size, JPEG_DRAW_CALLBACK
 // 渐进式只取 1/8；非渐进灰度图优先保留原始细节。/ Progressive uses 1/8; baseline grayscale keeps full detail when possible.
 static bool jpegdec_gray(const uint8_t *data, size_t size, unsigned frame_width,
                          unsigned frame_height, unsigned out_width, unsigned out_height,
-                         uint8_t *out, bool reduced) {
+                         uint8_t *out, bool reduced, bool fitted) {
     if (!data || size < 4 || size > INT32_MAX || !frame_width || !frame_height) return false;
     jpegdec_plane_t plane = {
         .stride = reduced ? (frame_width + 7) / 8 : frame_width,
@@ -101,12 +107,21 @@ static bool jpegdec_gray(const uint8_t *data, size_t size, unsigned frame_width,
     bool ok = false;
     if (decoded) {
         // 灰度平面按长边铺满并居中裁剪。/ Fill the longer side and centre-crop the luma plane.
-        const book_crop_t crop = book_cover_crop(plane.stride, plane.height, out_width, out_height);
+        const book_crop_t crop = fitted ? (book_crop_t){0,0,plane.stride,plane.height} :
+            book_cover_crop(plane.stride, plane.height, out_width, out_height);
         for (unsigned y = 0; y < out_height; ++y) {
-            unsigned sy = crop.y + (unsigned)((uint64_t)y * crop.height / out_height);
+            unsigned sy = crop.y + cover_sample(y, crop.height, out_height, fitted ? 1 : 0);
+            unsigned sy2 = fitted ? cover_sample(y, crop.height, out_height, 3) : sy;
+            const uint8_t *row = plane.plane + (size_t)sy * plane.stride;
+            const uint8_t *row2 = plane.plane + (size_t)sy2 * plane.stride;
             for (unsigned x = 0; x < out_width; ++x) {
-                unsigned sx = crop.x + (unsigned)((uint64_t)x * crop.width / out_width);
-                out[y * out_width + x] = plane.plane[(size_t)sy * plane.stride + sx];
+                unsigned sx = crop.x + cover_sample(x, crop.width, out_width, fitted ? 1 : 0);
+                unsigned gray = row[sx];
+                if (fitted) {
+                    unsigned sx2 = cover_sample(x, crop.width, out_width, 3);
+                    gray = (gray + row[sx2] + row2[sx] + row2[sx2] + 2) / 4;
+                }
+                out[y * out_width + x] = (uint8_t)gray;
             }
         }
         ok = true;
@@ -115,8 +130,17 @@ static bool jpegdec_gray(const uint8_t *data, size_t size, unsigned frame_width,
     return ok;
 }
 
+static uint8_t rgb565_gray(const uint8_t *p) {
+    uint16_t color = (uint16_t)p[0] | (uint16_t)p[1] << 8;
+    uint8_t r = (uint8_t)((color >> 11) & 31);
+    uint8_t g = (uint8_t)((color >> 5) & 63);
+    uint8_t b = (uint8_t)(color & 31);
+    return luminance((uint8_t)((r << 3) | (r >> 2)), (uint8_t)((g << 2) | (g >> 4)),
+                     (uint8_t)((b << 3) | (b >> 2)));
+}
+
 static bool jpeg_gray(const uint8_t *data, size_t size, unsigned out_width,
-                      unsigned out_height, uint8_t *out) {
+                      unsigned out_height, uint8_t *out, bool fitted) {
     if (size > UINT32_MAX) return false;
     uint8_t sof = 0, components = 0;
     unsigned frame_width = 0, frame_height = 0;
@@ -124,15 +148,15 @@ static bool jpeg_gray(const uint8_t *data, size_t size, unsigned out_width,
         // ESP32-S3 ROM 解不出单分量灰度 JPEG；使用同一个软件灰度解码器。
         // Use the software luma decoder for single-component JPEGs the ESP32-S3 ROM cannot decode.
         if (sof == 0xC2)
-            return jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, out, true);
+            return jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, out, true, fitted);
         if (sof == 0xC0 && components == 1 &&
-            (jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, out, false) ||
-             jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, out, true))) return true;
+            (jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, out, false, fitted) ||
+             jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, out, true, fitted))) return true;
     }
     esp_jpeg_image_cfg_t cfg = { .indata = (uint8_t *)data, .indata_size = (uint32_t)size,
                                  .out_format = JPEG_IMAGE_FORMAT_RGB565 };
     esp_jpeg_image_output_t info = {0};
-    size_t limit = out_width <= BOOK_COVER_W && out_height <= BOOK_COVER_H
+    size_t limit = fitted || (out_width <= BOOK_COVER_W && out_height <= BOOK_COVER_H)
         ? 3u * 1024u * 1024u : 6u * 1024u * 1024u;
     bool decoded = false;
     for (int scale = JPEG_IMAGE_SCALE_0; scale <= JPEG_IMAGE_SCALE_1_8; ++scale) {
@@ -146,19 +170,22 @@ static bool jpeg_gray(const uint8_t *data, size_t size, unsigned out_width,
         if (esp_jpeg_decode(&cfg, &info) == ESP_OK) {
             // 长边铺满再居中裁剪，长宽比不同也不拉伸。
             // Fill by the longer side and centre-crop, so a different aspect ratio is not stretched.
-            const book_crop_t crop = book_cover_crop(info.width, info.height, out_width, out_height);
+            const book_crop_t crop = fitted ? (book_crop_t){0,0,info.width,info.height} :
+                book_cover_crop(info.width, info.height, out_width, out_height);
             for (unsigned y = 0; y < out_height; ++y) {
-                unsigned sy = crop.y + (unsigned)((uint64_t)y * crop.height / out_height);
+                unsigned sy = crop.y + cover_sample(y, crop.height, out_height, fitted ? 1 : 0);
+                unsigned sy2 = fitted ? cover_sample(y, crop.height, out_height, 3) : sy;
+                const uint8_t *row = pixels + (size_t)sy * info.width * 2;
+                const uint8_t *row2 = pixels + (size_t)sy2 * info.width * 2;
                 for (unsigned x = 0; x < out_width; ++x) {
-                    unsigned sx = crop.x + (unsigned)((uint64_t)x * crop.width / out_width);
-                    const uint8_t *p = pixels + ((size_t)sy * info.width + sx) * 2;
-                    uint16_t color = (uint16_t)p[0] | (uint16_t)p[1] << 8;
-                    uint8_t r = (uint8_t)((color >> 11) & 31);
-                    uint8_t g = (uint8_t)((color >> 5) & 63);
-                    uint8_t b = (uint8_t)(color & 31);
-                    out[y * out_width + x] = luminance((uint8_t)((r << 3) | (r >> 2)),
-                                                        (uint8_t)((g << 2) | (g >> 4)),
-                                                        (uint8_t)((b << 3) | (b >> 2)));
+                    unsigned sx = crop.x + cover_sample(x, crop.width, out_width, fitted ? 1 : 0);
+                    unsigned gray = rgb565_gray(row + sx * 2);
+                    if (fitted) {
+                        unsigned sx2 = cover_sample(x, crop.width, out_width, 3);
+                        gray = (gray + rgb565_gray(row + sx2 * 2) + rgb565_gray(row2 + sx * 2) +
+                                rgb565_gray(row2 + sx2 * 2) + 2) / 4;
+                    }
+                    out[y * out_width + x] = (uint8_t)gray;
                 }
             }
             decoded = true;
@@ -176,8 +203,12 @@ static void png_read_mem(png_structp png, png_bytep dst, png_size_t count) {
     memcpy(dst, input->data + input->pos, count);
     input->pos += count;
 }
+static unsigned png_pixel_gray(const uint8_t *pixel) {
+    unsigned gray = luminance(pixel[0], pixel[1], pixel[2]);
+    return (gray * pixel[3] + 255u * (255u - pixel[3])) / 255u;
+}
 static bool png_gray(const uint8_t *data, size_t size, unsigned out_width,
-                     unsigned out_height, uint8_t *out) {
+                     unsigned out_height, uint8_t *out, bool fitted) {
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
     if (!png) return false;
     png_infop info = png_create_info_struct(png);
@@ -207,17 +238,25 @@ static bool png_gray(const uint8_t *data, size_t size, unsigned out_width,
     // 流式读取时裁剪窗口同时作用于行与列：窗口外的行直接丢弃，列按窗口取样。
     // The streaming reader applies the crop window to rows and columns alike: rows outside the
     // window are dropped and columns are sampled inside it.
-    const book_crop_t crop = book_cover_crop(width, height, out_width, out_height);
+    const book_crop_t crop = fitted ? (book_crop_t){0,0,width,height} :
+        book_cover_crop(width, height, out_width, out_height);
     for (png_uint_32 y = 0; y < height; ++y) {
         png_read_row(png, row, NULL);
-        while (next_y < out_height &&
-               crop.y + (uint64_t)next_y * crop.height / out_height == y) {
+        while (next_y < out_height) {
+            const unsigned first = crop.y + cover_sample(next_y, crop.height, out_height, fitted ? 1 : 0);
+            const unsigned last = fitted ? cover_sample(next_y, crop.height, out_height, 3) : first;
+            if (y != first && y != last) break;
+            uint8_t *target = out + (size_t)next_y * out_width;
             for (unsigned x = 0; x < out_width; ++x) {
-                unsigned sx = crop.x + (uint64_t)x * crop.width / out_width;
-                const uint8_t *p = row + sx * 4;
-                uint8_t gray = luminance(p[0], p[1], p[2]);
-                out[next_y * out_width + x] = (uint8_t)(((unsigned)gray * p[3] + 255u * (255u - p[3])) / 255u);
+                unsigned sx = crop.x + cover_sample(x, crop.width, out_width, fitted ? 1 : 0);
+                unsigned gray = png_pixel_gray(row + sx * 4);
+                if (fitted) {
+                    unsigned sx2 = cover_sample(x, crop.width, out_width, 3);
+                    gray = (gray + png_pixel_gray(row + sx2 * 4) + 1) / 2;
+                }
+                target[x] = (uint8_t)(y == first ? gray : (target[x] + gray + 1) / 2);
             }
+            if (y != last) break;
             ++next_y;
         }
     }
@@ -228,19 +267,24 @@ done:
     return ok;
 }
 
-bool book_cover_thumbnail(const uint8_t *data, size_t size, bool png,
-                          uint8_t out[BOOK_COVER_W * BOOK_COVER_H]) {
-    return book_image_grayscale(data, size, png, BOOK_COVER_W, BOOK_COVER_H, out);
-}
-
-bool book_image_grayscale(const uint8_t *data, size_t size, bool png,
-                          unsigned out_width, unsigned out_height, uint8_t *out) {
+static bool image_grayscale(const uint8_t *data, size_t size, bool png,
+                            unsigned out_width, unsigned out_height, uint8_t *out, bool fitted) {
     if (!data || !size || !out || !out_width || !out_height ||
         out_width > 1216 || out_height > 1216 || (size_t)out_width * out_height > 684u * 1216u)
         return false;
     if (!png && book_gif_signature(data, size)) return book_gif_gray(data, size, out_width, out_height, out);
-    return png ? png_gray(data, size, out_width, out_height, out)
-               : jpeg_gray(data, size, out_width, out_height, out);
+    return png ? png_gray(data, size, out_width, out_height, out, fitted)
+               : jpeg_gray(data, size, out_width, out_height, out, fitted);
+}
+
+bool book_image_grayscale(const uint8_t *data, size_t size, bool png,
+                          unsigned out_width, unsigned out_height, uint8_t *out) {
+    return image_grayscale(data, size, png, out_width, out_height, out, false);
+}
+
+bool book_cover_image_grayscale(const uint8_t *data, size_t size, bool png,
+                                unsigned width, unsigned height, uint8_t *out) {
+    return image_grayscale(data, size, png, width, height, out, true);
 }
 
 bool book_image_dimensions(const uint8_t *data, size_t size, bool png,

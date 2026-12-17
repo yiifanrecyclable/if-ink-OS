@@ -5,6 +5,7 @@
 
 #define ONEDRIVE_URL_MAX 4096
 #define ONEDRIVE_PATH_MAX 241
+#define ONEDRIVE_ENTRY_MAX 96u
 
 typedef bool (*onedrive_cancel_fn)(void);
 typedef void (*onedrive_code_fn)(const char *code, const char *site);
@@ -16,10 +17,9 @@ void onedrive_folder(char folder[ONEDRIVE_PATH_MAX]);
 esp_err_t onedrive_save_folder(const char *folder);
 esp_err_t onedrive_unlink(void);
 esp_err_t onedrive_authorize(onedrive_cancel_fn cancelled, onedrive_code_fn show_code);
-esp_err_t onedrive_open(onedrive_cancel_fn cancelled);
 void onedrive_close(void);
 esp_err_t onedrive_list(const char *folder, bool folders, cloud_entry_t *entry, size_t *count,
-                        onedrive_cancel_fn cancelled);
+                        int *http_status, onedrive_cancel_fn cancelled, onedrive_retry_fn retry);
 esp_err_t onedrive_download_url(const char *folder, const char *path, const char *id,
                                char url[ONEDRIVE_URL_MAX], int *status, onedrive_cancel_fn cancelled,
                                onedrive_retry_fn retry);

@@ -37,6 +37,8 @@ book_subtoc_view_t book_subtoc_view(void);
 #include <stdbool.h>
 #include <stddef.h>
 size_t book_markdown_navigation_depth(size_t position);
+bool book_markdown_excerpt_active(void);
+bool book_markdown_navigation_date(size_t position,char date[11]);
 bool book_markdown_navigation_children(size_t position);
 bool book_markdown_navigation_expanded(size_t position);
 """,
@@ -77,7 +79,8 @@ static uint8_t system_size = 120;
 static int titles, skip_labels, jump_summary, pager_labels, start_labels, zero_labels, outline_markers, borders;
 static int expansion_x, number_x, number_px, parent_title_x;
 static bool has_subheadings;
-static bool nested, expanded;
+static bool nested, expanded, excerpts;
+static int excerpt_date_x, excerpt_title_x, excerpt_numbers;
 static size_t nav_count=7;
 static size_t nav_shift,seen_sources[8];
 static int seen_count;
@@ -96,6 +99,13 @@ book_outline_item_t book_outline_item(size_t position){
 }
 bool book_subtoc_expandable(size_t position){return has_subheadings&&position==1;}
 book_subtoc_view_t book_subtoc_view(void){return (book_subtoc_view_t){.parent=SIZE_MAX};}
+bool book_markdown_excerpt_active(void){return excerpts;}
+bool book_markdown_navigation_date(size_t position,char date[11]){
+    (void)position;
+    if (!excerpts) return false;
+    strcpy(date,"2026-12-17");
+    return true;
+}
 size_t book_markdown_navigation_depth(size_t position){return position==1;}
 bool book_markdown_navigation_children(size_t position){return position==0;}
 bool book_markdown_navigation_expanded(size_t position){return position==0;}
@@ -117,6 +127,8 @@ void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontF
     if(!strcmp(text,"00"))++zero_labels;
     if(!strcmp(text,"+")) expansion_x=x;
     if(!strcmp(text,"02")) { number_x=x; number_px=px; }
+    if(excerpts && (!strcmp(text,"01") || !strcmp(text,"02"))) ++excerpt_numbers;
+    if(excerpts && !strcmp(text,"2026-12-17")) excerpt_date_x=x;
     if(!strcmp(text,"−"))++outline_markers;
     if(!strcmp(text,"目录第 9 / 14 页")) jump_summary++;
 }
@@ -124,8 +136,9 @@ void ui_text_title_line(uint8_t *fb,EpdRect r,int px,const char *text,uint8_t ba
     (void)fb;(void)background;
     assert(px==UI_TEXT_BODY && r.y>=TOC_ROW_TOP && r.width>0);
     assert(!strchr(text,'\n') && !strchr(text,'\r') && !strchr(text,'\t'));
-    if(kind==BOOK_KIND_MARKDOWN && !titles) assert(r.x==TOC_LEFT+79);
-    if(kind==BOOK_KIND_MARKDOWN && titles==1) assert(r.x==TOC_LEFT+79+24);
+    if(excerpts) { assert(!strcmp(text,"第一章 （1）")); excerpt_title_x=r.x; }
+    if(kind==BOOK_KIND_MARKDOWN && !excerpts && !titles) assert(r.x==TOC_LEFT+79);
+    if(kind==BOOK_KIND_MARKDOWN && !excerpts && titles==1) assert(r.x==TOC_LEFT+79+24);
     if(kind==BOOK_KIND_EPUB && r.y==book_toc_row_rect(2).y) parent_title_x=r.x;
     if(!strcmp(text,"封面/首页")){assert(r.y==TOC_ROW_TOP);++start_labels;}
     ++titles;
@@ -140,7 +153,7 @@ esp_err_t book_navigation_title(size_t position,char *out,size_t cap){
     size_t index=book_navigation_chapter(position);
     if(seen_count<8)seen_sources[seen_count++]=index;
     const char *name=index==0?"第一章\n重叠\t标题":"普通章节";
-    snprintf(out,cap,"%s",name);
+    snprintf(out,cap,"%s",excerpts?"第一章 （1）":name);
     return ESP_OK;
 }
 size_t book_navigation_chapter(size_t position){return position+nav_shift;}
@@ -226,7 +239,11 @@ int main(void){
     assert(book_toc_hit(342,first_y,0,8)==0);
     titles=0;book_toc_render(&fb,2,SIZE_MAX,0,"");
     assert(titles==2 && outline_markers==1 && start_labels==1);
-    puts("book_toc: pages, taps, overflow and single-line rendering passed");
+    excerpts=true;titles=0;
+    book_toc_render(&fb,2,SIZE_MAX,0,"");
+    assert(titles==2 && excerpt_numbers==2 && excerpt_date_x==excerpt_title_x &&
+           excerpt_title_x>number_x);
+    puts("book_toc: pages, taps, overflow, excerpt numbering and date alignment passed");
     return 0;
 }
 '''

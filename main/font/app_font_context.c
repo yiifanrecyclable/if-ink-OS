@@ -20,6 +20,8 @@ static bool s_reading;
 static bool s_english;
 static bool s_vietnamese;
 static bool s_localized_cover;
+static bool s_excerpt_reading;
+static char s_excerpt_face[TTF_FONT_PATH_MAX];
 static char s_localized_reading_path[TTF_FONT_PATH_MAX];
 typedef esp_err_t (*font_setter_t)(const char *);
 static esp_err_t set_english_reading(const char *path) { return content_english_font_set(false, path); }
@@ -38,6 +40,12 @@ void app_font_set_reading_language(content_language_t language, bool localized_c
         strlcpy(s_localized_reading_path, content_english_font(false), sizeof(s_localized_reading_path));
     if (s_vietnamese)
         (void)content_vietnamese_font_checked(s_localized_reading_path, sizeof(s_localized_reading_path));
+}
+
+void app_font_set_excerpt_reading(bool excerpt) {
+    s_excerpt_reading = excerpt;
+    s_excerpt_face[0] = 0;
+    if (excerpt) (void)content_excerpt_font_checked(s_excerpt_face, sizeof(s_excerpt_face));
 }
 
 bool app_font_reading_face_supported(void) {
@@ -85,6 +93,11 @@ esp_err_t app_font_save_choice(app_font_role_t role, bool english, const char *p
 }
 
 esp_err_t app_font_save_current_reading_choice(const char *path) {
+    if (s_excerpt_reading) {
+        esp_err_t err = content_excerpt_font_set(path);
+        if (err == ESP_OK) strlcpy(s_excerpt_face, path, sizeof(s_excerpt_face));
+        return err;
+    }
     if (s_vietnamese && !app_font_path_valid(path)) return ESP_ERR_INVALID_ARG;
     esp_err_t err = s_vietnamese ? content_vietnamese_font_set(path) :
                                  app_font_save_choice(APP_FONT_READING, s_english, path);
@@ -141,12 +154,15 @@ static const char *compatible_reading_path(char fallback[TTF_FONT_PATH_MAX], boo
 }
 
 const char *app_font_reading_choice(void) {
+    if (s_excerpt_reading) return s_excerpt_face;
     return s_localized_reading_path[0] ? s_localized_reading_path : app_settings_font_path();
 }
 static const char *reading_path(char fallback[TTF_FONT_PATH_MAX]) {
-    static face_coverage_t checked;
+    static face_coverage_t checked, excerpt;
     uint8_t required = s_vietnamese ? TTF_COVERAGE_VIETNAMESE :
-        s_localized_cover ? TTF_COVERAGE_CHINESE : TTF_COVERAGE_LATIN;
+        s_english && !s_localized_cover ? TTF_COVERAGE_LATIN : TTF_COVERAGE_CHINESE;
+    if (s_excerpt_reading && app_font_path_valid(s_excerpt_face) &&
+        (saved_face_coverage(&excerpt,s_excerpt_face) & required)) return s_excerpt_face;
     return (s_english || s_vietnamese) && app_font_path_valid(s_localized_reading_path) &&
         (saved_face_coverage(&checked, s_localized_reading_path) & required) ?
         s_localized_reading_path : compatible_reading_path(fallback,s_english && !s_localized_cover);

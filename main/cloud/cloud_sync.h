@@ -16,9 +16,9 @@ typedef struct {
     bool selected, selectable, manifest, date_fallback;
 } cloud_entry_t;
 typedef struct {
-    unsigned revision, count, done, total, failed;
+    unsigned revision, count, listing_total, done, total, failed;
     uint64_t bytes_done, bytes_total;
-    bool busy, configured, cancel_requested, folders_ready;
+    bool busy, configured, cancel_requested, folders_ready, listing_ready, listing_partial;
     char auth_code[17], auth_site[48];
     /// 顶部短状态与操作详情分别保存。/ Keep the short header status separate from operation details.
     char folder[241], indicator[96], message[160];
@@ -26,6 +26,8 @@ typedef struct {
 void cloud_use_service(cloud_service_t service);
 esp_err_t cloud_onedrive_authorize(void);
 esp_err_t cloud_onedrive_browse(const char *folder);
+esp_err_t cloud_nutstore_browse(const char *folder);
+esp_err_t cloud_nutstore_save_folder(const char *folder);
 void cloud_get_status(cloud_status_t *status);
 bool cloud_get_entry(size_t index, cloud_entry_t *entry);
 esp_err_t cloud_refresh(void);
@@ -33,3 +35,4 @@ esp_err_t cloud_toggle(size_t index);
 esp_err_t cloud_download_selected(void);
 void cloud_cancel(void);
 void cloud_close(void);
+void cloud_leave(void);

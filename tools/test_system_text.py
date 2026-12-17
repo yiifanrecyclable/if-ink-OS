@@ -78,5 +78,5 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='system-text-') as tmp:
     assert render('settings-5','t,620,1092,342,1092')[1][body]==first[body]
     assert render('settings-5','k,2,0,0,0')[1][body]==second[body]
     assert render('settings-24','t,510,380,510,380')[0]['settings_page']==24
-    assert render('settings-9')[0]['lock_style']==1
+    assert render('settings-9')[0]['settings_page']==9
 print('PASS: four presets/persistence, bigger document titles, unchanged reading pixels, font selection and pagination, two settings groups, firmware info/local update navigation, retired-page migration')

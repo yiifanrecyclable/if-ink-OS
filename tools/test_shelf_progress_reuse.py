@@ -130,7 +130,7 @@ static void scan_shelf(app_ctx_t *c){
 static void sort_shelf(app_ctx_t *c){c->leaf=0;++sorts;}
 static bool update_cached_document_progress(const char *path,uint32_t size){(void)path;(void)size;return false;}
 static void sort_documents(void){assert(false);}
-static bool flush_ticket_stats(void){return true;}
+static bool flush_reading_stats(void){return true;}
 static void save_progress(void);
 static int records_open(const char *ns,int mode,records_handle_t *h){(void)ns;(void)mode;*h=1;return 0;}
 static void records_close(records_handle_t h){assert(h==1);}

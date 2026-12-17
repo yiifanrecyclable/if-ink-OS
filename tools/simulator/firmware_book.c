@@ -63,16 +63,66 @@ static void simulator_reader_raw(app_ctx_t *ctx,char type,unsigned x,unsigned y)
 }
 #define SIM_REPLAY_RAW(ctx,type,x,y) simulator_reader_raw(ctx,type,x,y)
 #define SIM_REPLAY_SHORTCUT(ctx,slot) reader_execute_shortcut(ctx,slot)
+#define SIM_REPLAY_KEY_LONG(ctx,key) simulator_reader_present(ctx,on_key_long(ctx,key))
 #define SIM_REPLAY_TICK(ctx) simulator_settle_toc(ctx)
+#define SIM_REPLAY_WAIT(ctx,ms) do { (ctx)->now_ms+=(ms); simulator_reader_present(ctx,on_tick(ctx)); } while (0)
 #include "replay.h"
 extern int simulator_route,simulator_book_view,simulator_reader_panel,simulator_reader_page,simulator_reader_px;
 extern bool simulator_reader_fullscreen,simulator_toc_jump;
 unsigned simulator_reader_progress(void){return percent(s_page);}
+bool simulator_excerpts_requested(void){return s_excerpt_catalog_requested;}
+bool simulator_excerpts_catalog(void){return s_excerpt_catalog;}
+int simulator_excerpt_panel(void){return s_excerpt_panel;}
+bool simulator_excerpt_jump(void){return s_excerpt_jump;}
+const char *simulator_excerpt_text(void){
+    return s_excerpt_panel && s_excerpt_entry ? s_excerpt_entry->text : "";
+}
+bool simulator_excerpt_saved(void) { return s_excerpt_saved_until != 0; }
+size_t simulator_excerpt_first(void) { return s_excerpt_first; }
+size_t simulator_excerpt_rows(void) { return excerpt_rows(reader_excerpt_surface()); }
+static int simulator_excerpt_step(unsigned part) {
+    static const int steps[] = {-2,-1,1,2};
+    return steps[(part-3)%4];
+}
+bool simulator_excerpt_arrow_enabled(unsigned part) {
+    int step = simulator_excerpt_step(part);
+    if (s_dictionary.open) return abs(step)==1;
+    size_t start, end;
+    return s_excerpt_panel == EXCERPT_PREVIEW && !s_excerpt_saved_until &&
+        excerpt_move_edge((part-3)/4,step,&start,&end);
+}
+int simulator_excerpt_control(unsigned part, bool x){
+    EpdRect screen = reader_excerpt_surface();
+    EpdRect r = {0};
+    if (s_excerpt_jump && part < 2) r = excerpt_jump_control((int)part);
+    else if (s_excerpt_panel == EXCERPT_PREVIEW) {
+        EpdRect card = reader_excerpt_preview();
+        if (part < 2) r = excerpt_action(card,(int)part,2);
+        else if (part == 2) r = excerpt_dictionary_action(card);
+        else if (part < 11) r = reader_range_arrow_rect(card,(part-3)/4,simulator_excerpt_step(part));
+    } else if ((s_excerpt_panel == EXCERPT_ACTIONS || s_excerpt_confirm) && part < 2)
+        r = excerpt_action(excerpt_sheet(screen),(int)part,2);
+    else if (s_excerpt_panel == EXCERPT_DETAIL && !s_excerpt_confirm) {
+        if (part < 3) r = excerpt_action(screen,(int)part,3);
+        else if (part < 5) r = ui_nav_pager_button(excerpt_detail_pager(screen),part==3 ? -1 : 1);
+    } else if (s_excerpt_panel == EXCERPT_LIST) {
+        if (part < 2) r = ui_nav_pager_button(excerpt_pager(screen),part ? 1 : -1);
+        else if (part-2 < excerpt_rows(screen)) r = excerpt_row(screen,part-2);
+    } else if (s_dictionary.open) {
+        if (part == 0) r = excerpt_dictionary_action(s_dictionary.card);
+        else if (part >= 3 && part < 11)
+            r = reader_range_arrow_rect(s_dictionary.card,(part-3)/4,simulator_excerpt_step(part));
+    }
+    int a = x ? r.x+r.width/2 : r.y+r.height/2;
+    if (!reader_landscape()) return a;
+    return x ? (s_reader_landscape_reverse ? r.y+r.height/2 : UI_LOCK_WIDTH-1-r.y-r.height/2) :
+        (s_reader_landscape_reverse ? UI_LOCK_HEIGHT-1-r.x-r.width/2 : r.x+r.width/2);
+}
 bool simulator_dictionary_open(void) { return s_dictionary.open; }
 int simulator_dictionary_geometry(unsigned item) {
     if (!s_dictionary.open) return 0;
-    EpdRect card = s_dictionary.card, start = reader_dictionary_adjust_rect(card,0,-1),
-            end = reader_dictionary_adjust_rect(card,1,1);
+    EpdRect card = s_dictionary.card, start = reader_range_arrow_rect(card,0,-1),
+            end = reader_range_arrow_rect(card,1,1);
     EpdRect selected = reader_dictionary_bounds(&s_dictionary.selection);
     const int values[] = {card.x,card.y,card.width,card.height,start.x+start.width/2,start.y+start.height/2,
                           end.x+end.width/2,end.y+end.height/2,selected.x,selected.y,selected.width,selected.height,(int)s_dictionary.page,
@@ -131,7 +181,8 @@ int simulator_content_card_geometry(unsigned i){
     if(!documents&&s_view!=MANAGE)return 0;
     ui_action_card_t card=documents?details_card(s_document_delete_confirm||s_document_clear_confirm,s_document_message):
                                    details_card(s_clear_confirm,s_manage_message);
-    EpdRect action=ui_nav_action_button(0,DETAIL_ACTIONS),close=card.close;
+    int actions = documents && s_excerpt_catalog ? 2 : DETAIL_ACTIONS;
+    EpdRect action=ui_nav_action_button(0,actions),close=card.close;
     const int values[]={card.top,UI_NAV_TOP,action.x,action.y,action.width,action.height,
                         close.x,close.y,close.width,close.height};
     return i<sizeof(values)/sizeof(values[0])?values[i]:0;
@@ -187,16 +238,18 @@ static void simulator_settle_covers(app_ctx_t *ctx){
  s_view=view;
 }
 size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char *path,const char *events){
+ const bool excerpts = view == DOCUMENTS+1;
+ if (excerpts) { view = DOCUMENTS; app_book_request_excerpts(); }
  if(view<SHELF||view>DOCUMENTS||(view>MANAGE&&view<SEARCH))return 0;
  if(panel==6||panel==8)panel=READER_PANEL_TOOLS;
  if(panel==10)panel=READER_PANEL_SHORTCUTS;
  shelf_perf_init();
  s_reader_landscape_reverse = getenv("PICO_SIM_READER_REVERSE") != NULL;
  app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);
- if(!getenv("PICO_SIM_SHELF_INDEX") || s_scan_pending)scan_shelf(&ctx);
+ if(!excerpts&&(!getenv("PICO_SIM_SHELF_INDEX") || s_scan_pending))scan_shelf(&ctx);
  s_scan_pending=false;
  if(getenv("PICO_SIM_SHELF_INDEX"))shelf_index_publish();
- if(view==DOCUMENTS)ensure_documents();
+ if(view==DOCUMENTS&&!excerpts)ensure_documents();
  // -1只表示阅读续读；列表页必须从非负页码开始。/ -1 requests reader resume; list pages must start at a nonnegative index.
  ctx.leaf=(view!=READING&&view!=TOC)?(page<0?0:page):0;
  if(view==READING||view==TOC){

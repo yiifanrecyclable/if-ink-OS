@@ -69,3 +69,8 @@ book_kind_t book_kind(void);
 /// 使用已索引的内容类型，EPUB 结合当前已解码的章节。/ Use existing evidence and the already-decoded EPUB chapter.
 content_language_t book_language_for_text(size_t chapter, const html_text_t *text, bool *localized_cover);
 void book_remember_language(content_language_t language);
+
+bool book_excerpt_epub_heading(size_t chapter, unsigned target,
+                               char parent[BOOK_SUBTOC_TITLE_BYTES],
+                               char title[BOOK_SUBTOC_TITLE_BYTES],
+                               unsigned *section_chapter, size_t *section_offset);

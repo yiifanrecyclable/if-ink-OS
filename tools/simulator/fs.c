@@ -64,7 +64,11 @@ FILE *sim_fopen(const char*p,const char*m){
 int sim_stat(const char*p,struct stat*s,int link){const char *fault=getenv("PICO_TEST_LSTAT_EIO");if(link&&fault&&!strcmp(p,fault)){errno=EIO;return -1;}char v[PATH_MAX];return mapped(p,v,0)?(link?lstat(v,s):stat(v,s)):-1;}
 DIR *sim_opendir(const char*p){char v[PATH_MAX];return mapped(p,v,0)?opendir(v):NULL;}
 int sim_mkdir(const char*p,mode_t m){char v[PATH_MAX];return mapped(p,v,1)?mkdir(v,m):-1;}
-int sim_unlink(const char*p){char v[PATH_MAX];return mapped(p,v,1)?unlink(v):-1;}
+int sim_unlink(const char*p){
+ const char *fault=getenv("PICO_TEST_UNLINK_FAIL");
+ if(fault&&!strcmp(p,fault)){errno=EIO;return -1;}
+ char v[PATH_MAX];return mapped(p,v,1)?unlink(v):-1;
+}
 int sim_rmdir(const char*p){char v[PATH_MAX];return mapped(p,v,1)?rmdir(v):-1;}
 int sim_rename(const char*a,const char*b){
  char x[PATH_MAX],y[PATH_MAX];if(!mapped(a,x,1)||!mapped(b,y,1))return -1;

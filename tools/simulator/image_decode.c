@@ -25,20 +25,26 @@ bool book_image_dimensions(const uint8_t*d,size_t n,bool png,unsigned*w,unsigned
  if(!png&&book_gif_signature(d,n))return book_gif_frame(d,n,w,h);
  CGImageRef img=decoded(d,n);if(!img)return false;*w=CGImageGetWidth(img);*h=CGImageGetHeight(img);CGImageRelease(img);return *w&&*h;
 }
-bool book_image_grayscale(const uint8_t*d,size_t n,bool png,unsigned w,unsigned h,uint8_t*out){
+static bool image_grayscale(const uint8_t*d,size_t n,bool png,unsigned w,unsigned h,uint8_t*out,bool fitted){
  if(!w||!h||w>1216||h>1216||!out)return false;
  if(!png&&book_gif_signature(d,n))return book_gif_gray(d,n,w,h,out);
  CGImageRef img=decoded(d,n);if(!img)return false;
- book_crop_t crop=book_cover_crop((unsigned)CGImageGetWidth(img),(unsigned)CGImageGetHeight(img),w,h);
- CGImageRef clipped=CGImageCreateWithImageInRect(img,CGRectMake(crop.x,crop.y,crop.width,crop.height));CGImageRelease(img);img=clipped;if(!img)return false;
+ if(!fitted){
+  book_crop_t crop=book_cover_crop((unsigned)CGImageGetWidth(img),(unsigned)CGImageGetHeight(img),w,h);
+  CGImageRef clipped=CGImageCreateWithImageInRect(img,CGRectMake(crop.x,crop.y,crop.width,crop.height));CGImageRelease(img);img=clipped;if(!img)return false;
+ }
  CGColorSpaceRef color=CGColorSpaceCreateDeviceGray();
  CGContextRef ctx=CGBitmapContextCreate(out,w,h,8,w,color,kCGImageAlphaNone);CGColorSpaceRelease(color);
  if(!ctx){CGImageRelease(img);return false;}
+ if(fitted)CGContextSetInterpolationQuality(ctx,kCGInterpolationHigh);
  CGContextSetGrayFillColor(ctx,1,1);CGContextFillRect(ctx,CGRectMake(0,0,w,h));
  // 灰度位图缓冲的行序已与CGImage一致，额外坐标翻转会把封面和插图倒置。
  // Bitmap rows already match CGImage order; an additional transform inverts covers and inline images.
  CGContextDrawImage(ctx,CGRectMake(0,0,w,h),img);CGContextRelease(ctx);CGImageRelease(img);return true;
 }
-bool book_cover_thumbnail(const uint8_t *data,size_t size,bool png,uint8_t out[BOOK_COVER_W*BOOK_COVER_H]){
- return book_image_grayscale(data,size,png,BOOK_COVER_W,BOOK_COVER_H,out);
+bool book_image_grayscale(const uint8_t*d,size_t n,bool png,unsigned w,unsigned h,uint8_t*out){
+ return image_grayscale(d,n,png,w,h,out,false);
+}
+bool book_cover_image_grayscale(const uint8_t*d,size_t n,bool png,unsigned w,unsigned h,uint8_t*out){
+ return image_grayscale(d,n,png,w,h,out,true);
 }

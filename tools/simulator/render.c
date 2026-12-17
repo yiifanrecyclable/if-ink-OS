@@ -18,7 +18,6 @@
 #include "ui_kit.h"
 #include "ui_menu.h"
 #include "ui_power_dialog.h"
-#include "book_ticket.h"
 #include "ui_wallpaper.h"
 #include "app_font_context.h"
 #include "ui_standard_font.h"
@@ -33,7 +32,7 @@ extern bool simulator_cloud_backup_used(void);
 #define H 1216
 int simulator_settings(uint8_t *fb,int page,int scroll,const char *events);
 void simulator_cloud_load(const char *file);
-extern bool app_device_settings_cloud_requested(void);
+#include "app_cloud.h"
 extern bool app_device_settings_onedrive_requested(void);
 extern bool app_device_settings_home_quote_requested(void);
 extern bool app_device_settings_quote_committed(void);
@@ -42,6 +41,8 @@ int simulator_banner_draft(unsigned part);
 const char *simulator_banner_text(void),*simulator_banner_font(void),*simulator_banner_image(void),*simulator_banner_item(unsigned i);
 void simulator_cloud(uint8_t *fb,const char *file,int page,const char *events,bool onedrive);
 extern int simulator_cloud_command,simulator_cloud_index,simulator_cloud_page;
+extern bool simulator_cloud_folder_picker;
+extern char simulator_cloud_folder_path[];
 void simulator_dashboard(uint8_t *fb,const uint32_t *days,const char *events);
 int simulator_home_geometry(int item);
 int simulator_history_state(unsigned part);
@@ -421,6 +422,8 @@ int main(int argc, char **argv) {
            simulator_reader_font_count(),simulator_system_font_count());
     printf(",\"reader_layout\":%d,\"reader_tap_layout\":%d,\"markdown_slider_y\":[%d,%d,%d,%d],\"markdown_font_path\":",simulator_reader_layout(),simulator_reader_tap_layout(),simulator_markdown_slider_y(0),simulator_markdown_slider_y(1),simulator_markdown_slider_y(2),simulator_markdown_slider_y(3));json_string(content_markdown_font());
     printf(",\"reader_images\":[");for(unsigned i=0;i<128;++i){int x,y,w,h;if(!simulator_reader_image_slot(i,&x,&y,&w,&h))break;if(i)printf(",");printf("[%d,%d,%d,%d]",x,y,w,h);}printf("]");
+    printf(",\"cloud_folder_path\":");
+    json_string(simulator_cloud_folder_path);
     printf(",\"quote_settings_committed\":%s,\"quote_size\":%d",app_device_settings_quote_committed()?"true":"false",app_device_settings_quote_size());printf(",\"home_quote_requested\":%s",app_device_settings_home_quote_requested()?"true":"false");printf(",\"cloud_settings_requested\":%s",app_device_settings_cloud_requested()?"true":"false");printf(",\"cloud_command\":%d,\"cloud_index\":%d,\"cloud_page\":%d",simulator_cloud_command,simulator_cloud_index,simulator_cloud_page);printf(",\"toc_jump\":%s,\"system_view\":%d,\"transfer_mode\":%d,\"transfer_entry\":%d,\"files_dir\":",simulator_toc_jump?"true":"false",simulator_system_view,simulator_transfer_mode,simulator_transfer_entry());json_string(simulator_files_dir);printf(",\"document_zoom\":%s,\"image_top\":%u,\"toc_count\":%zu,\"document_image_ready\":%s,\"reader_progress\":%u",simulator_document_zoom()?"true":"false",simulator_document_image_top(),book_navigation_count(),simulator_document_image_ready()?"true":"false",simulator_reader_progress());
     extern unsigned simulator_reader_binding(unsigned);
     extern unsigned simulator_reader_perf(unsigned);
@@ -456,6 +459,20 @@ int main(int argc, char **argv) {
     json_string(simulator_reader_note_card_text());
     printf(",\"reader_note_card_title\":");
     json_string(simulator_reader_note_card_title());
+    extern bool simulator_excerpts_catalog(void),simulator_excerpt_jump(void),simulator_excerpt_saved(void);
+    extern size_t simulator_excerpt_first(void),simulator_excerpt_rows(void);
+    extern bool simulator_excerpt_arrow_enabled(unsigned part);
+    extern int simulator_excerpt_panel(void),simulator_excerpt_control(unsigned part,bool x);
+    extern const char *simulator_excerpt_text(void);
+    printf(",\"excerpt_catalog\":%s,\"excerpt_panel\":%d,\"excerpt_jump\":%s,\"excerpt_text\":",
+           simulator_excerpts_catalog()?"true":"false",simulator_excerpt_panel(),simulator_excerpt_jump()?"true":"false");
+    json_string(simulator_excerpt_text());
+    printf(",\"excerpt_saved\":%s,\"excerpt_first\":%zu,\"excerpt_rows\":%zu,\"excerpt_controls\":[",
+           simulator_excerpt_saved()?"true":"false",simulator_excerpt_first(),simulator_excerpt_rows());
+    for (unsigned i=0;i<11;++i) printf("%s[%d,%d]",i?",":"",simulator_excerpt_control(i,true),simulator_excerpt_control(i,false));
+    printf("],\"excerpt_arrows_enabled\":[");
+    for (unsigned i=3;i<11;++i) printf("%s%s",i==3?"":",",simulator_excerpt_arrow_enabled(i)?"true":"false");
+    printf("]");
     extern unsigned simulator_reader_bookmark_count(void);printf(",\"reader_bookmark_count\":%u",simulator_reader_bookmark_count());
     printf(",\"reader_margin\":%d,\"reader_offset\":%zu,\"reader_controls_geometry\":[%d,%d,%d],\"reader_shortcuts\":[",simulator_reader_margin(),simulator_reader_offset(),simulator_reader_control_geometry(0),simulator_reader_control_geometry(1),simulator_reader_control_geometry(2));
     for(unsigned i=0;i<12;++i){if(i)printf(",");printf("%u",simulator_reader_binding(i));}printf("]");
@@ -478,7 +495,7 @@ int main(int argc, char **argv) {
     printf(",\"wallpaper_last\":");json_string(app_settings_wallpaper_last());
     extern int simulator_wallpaper_count(void);extern const char *simulator_wallpaper_item(int);
     printf(",\"wallpaper_items\":[");for(int i=0;i<simulator_wallpaper_count();++i){if(i)printf(",");json_string(simulator_wallpaper_item(i));}printf("]");
-    printf(",\"system_size\":%u,\"lock_style\":%u",app_settings_system_font_size(),app_settings_lock_style());
+    printf(",\"system_size\":%u",app_settings_system_font_size());
     printf(",\"system_language\":%u",(unsigned)app_settings_language());
     printf(",\"idle_sleep_minutes\":%u",app_settings_idle_sleep_minutes());
     printf(",\"status_show_date\":%s,\"status_date_format\":%d",app_settings_status_show_date()?"true":"false",app_settings_status_date_format());

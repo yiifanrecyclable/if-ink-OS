@@ -83,7 +83,7 @@ static bool open_book(app_ctx_t *c,const char *p){(void)c;assert(p[0]);++opens;i
 static void copy_text(char *d,size_t n,const char *s){snprintf(d,n,"%s",s);}
 static void prepare_covers(app_ctx_t *c){(void)c;}
 static void clear_content_search(app_ctx_t *c){(void)c;++clears;}
-static void track_ticket_stats(app_ctx_t *c){(void)c;}
+static void track_reading_stats(app_ctx_t *c){(void)c;}
 static void book_recent_index_flush(void) {}
 static void book_shelf_index_audit_stop(void) {}
 static void shelf_index_checkpoint(app_ctx_t *ctx,bool allow_large){(void)ctx;(void)allow_large;}
@@ -93,7 +93,9 @@ static void save_progress(void){++saves;}
 static void free_book(void){}
 static void ui_nav_request(app_ctx_t *c,int i){assert(!i);c->home=1;}
 static void return_to_cached_shelf(app_ctx_t *c){(void)c;++returns;}
-static int s_reader_shelf_leaf;
+static int s_reader_shelf_leaf,s_excerpt_catalog_page;
+static bool s_excerpt_catalog;
+static void scan_excerpt_catalog(app_ctx_t *ctx){(void)ctx;assert(s_excerpt_catalog);}
 static int leaves(void){return 1;}
 '''
 for name in ('static void discard_document_cache(void) {',

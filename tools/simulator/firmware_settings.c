@@ -28,8 +28,10 @@ static app_redraw_t preview_settings_gesture(app_ctx_t *ctx,const ui_gesture_eve
 int simulator_system_font_count(void){
  return s_page==SETTINGS_SYSTEM_FONT?font_list_count():0;
 }
-int simulator_settings(uint8_t *fb,int page,int unused,const char *events){
- (void)unused;
+extern int simulator_cloud_page;
+bool simulator_restore_nutstore_picker(cloud_folder_picker_t *picker, unsigned page);
+
+int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
  if(page==SETTINGS_BANNER_BROWSER)page=SETTINGS_BANNER_IMAGE;
  if(page==6)page=5;if(page==8)page=9;
  // 已退役的手动日志页面返回设置首页。/ Retired manual-log links return to Settings.
@@ -46,7 +48,14 @@ int simulator_settings(uint8_t *fb,int page,int unused,const char *events){
 
  if(page==SETTINGS_TEXT_EDIT)profile_editor_open(true);
  s_page=quote?SETTINGS_TEXT_EDIT:(page==SETTINGS_RETIRED_4||page==SETTINGS_RETIRED_7||page==SETTINGS_RETIRED_15||page==SETTINGS_RETIRED_16||page==SETTINGS_RETIRED_17||page==SETTINGS_RETIRED_18)?SETTINGS_MAIN:(settings_page_t)page;
- if(onedrive_settings_page()){cloud_use_service(CLOUD_ONEDRIVE);if(s_page==SETTINGS_ONEDRIVE_FOLDERS)onedrive_settings_browse();}
+ if (s_page == SETTINGS_NUTSTORE_FOLDERS) {
+     cloud_use_service(CLOUD_NUTSTORE);
+     if (!simulator_restore_nutstore_picker(&s_settings_nutstore_picker, folder_page < 0 ? 0 : (unsigned)folder_page))
+         nutstore_folder_picker_open();
+ } else if (cloud_settings_page()) {
+     cloud_use_service(CLOUD_ONEDRIVE);
+     if (s_page == SETTINGS_ONEDRIVE_FOLDERS) cloud_settings_browse();
+ }
  if(s_page==SETTINGS_HOME_QUOTE)quote_preview_prepare(s_quote_px,false);
  s_year=2026;s_month=10;s_day=5;s_hour=12;s_minute=0;
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)if_update_check_all();
@@ -66,6 +75,7 @@ int simulator_settings(uint8_t *fb,int page,int unused,const char *events){
          (void)banner_picker_tick(&ctx);
      }
  }
+ if (s_page == SETTINGS_NUTSTORE_FOLDERS) simulator_cloud_page = (int)s_settings_nutstore_picker.page;
  if(ctx.request_app){extern const app_desc_t app_transfer;simulator_route=ctx.request_app==&app_transfer?5:app_index_of(ctx.request_app);}
  return s_home_quote_editor&&s_page==SETTINGS_TEXT_EDIT?23:s_page;
 }

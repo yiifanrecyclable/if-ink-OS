@@ -9,10 +9,12 @@ add('settings-31','Banner 背景','设置子页','settings-31')
 add('documents','内容 · 文档','主界面','book-8')
 add('book-0','内容 · 图书','主界面','book-0')
 add('files-home','应用','主界面','files-0',aux=-1)
+add('reading-excerpts','阅读摘录','应用','book-9')
 add('settings-0','设置','主界面','settings-0')
 add('cloud-sync','坚果云同步','同步','cloud-0')
 add('onedrive-sync','OneDrive','同步','onedrive-0')
 add('settings-36','OneDrive','设置子页','settings-36')
+add('settings-40','默认文件夹','设置子页','settings-40')
 for n,name in enumerate(('WiFi','日期与时间','手动设置时间',None,'系统文字',None,None,None,'锁屏壁纸','预览壁纸','保存与恢复','本地升级','BOOT刷机','关机与休眠',None,None,None,None,'文字编辑','坚果云同步'),1):
     if name is None:continue
     add(f'settings-{n}',name,'设置子页',f'settings-{n}')

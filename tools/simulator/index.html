@@ -40,7 +40,7 @@
     async function send(data,route='/api/input'){if(busy||polling){await new Promise(resolve=>setTimeout(resolve,30));return send(data,route)}busy=true;try{message('');const response=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Error(result.error||'操作失败');await apply(result);return true}catch(e){message(e.message,true);return false}finally{busy=false}}
     document.getElementById('reader-gesture-run').onclick=()=>{const slot=Number(document.getElementById('reader-gesture').value);return send({action:'gesture',type:'q',x:slot,y:0,xx:slot,yy:0})};
     document.querySelectorAll('[data-action]').forEach(button=>button.onclick=()=>send({action:button.dataset.action}));
-    document.getElementById('view').onchange=e=>send({action:'view',view:e.target.value});document.getElementById('middle').onclick=()=>send({action:'key',key:1});document.getElementById('up').onclick=()=>send({action:'gesture',type:'u',x:342,y:850,xx:342,yy:400});document.getElementById('down').onclick=()=>send({action:'gesture',type:'d',x:342,y:400,xx:342,yy:850});document.getElementById('power').onclick=()=>send({action:'view',view:'power'});document.getElementById('previous').onclick=()=>send({action:'key',key:0});document.getElementById('next').onclick=()=>send({action:'key',key:2});
+    document.getElementById('view').onchange=e=>send({action:'view',view:e.target.value});document.getElementById('up').onclick=()=>send({action:'gesture',type:'u',x:342,y:850,xx:342,yy:400});document.getElementById('down').onclick=()=>send({action:'gesture',type:'d',x:342,y:400,xx:342,yy:850});document.getElementById('power').onclick=()=>send({action:'view',view:'power'});document.getElementById('previous').onclick=()=>send({action:'key',key:0});document.getElementById('next').onclick=()=>send({action:'key',key:2});
     for(const id of ['cloud-folder','cloud-account'])document.getElementById(id).addEventListener('input',()=>{cloudConfigDirty=true});
     document.getElementById('cloud-save').onclick=async()=>{const input=document.getElementById('cloud-password');const password=input.value;input.value='';if(await send({folder:document.getElementById('cloud-folder').value,account:document.getElementById('cloud-account').value,password},'/api/cloud/config'))cloudConfigDirty=false};
     document.getElementById('cloud-forget').onclick=async()=>{if(await send({},'/api/cloud/forget')){cloudConfigDirty=false;await apply(state)}};
@@ -48,6 +48,17 @@
     // Match native ui_kit.h: fire while held, cancel after movement, never tap again.
     // 与真机阈值一致：按住时触发，移动取消长按，松开不再重复点击。
     const LONG_PRESS_MS=500,TOUCH_SLOP_PX=24,SWIPE_MIN_PX=120;
+    const middle=document.getElementById('middle');
+    let middleTimer=0,middleHeld=false;
+    middle.onpointerdown=e=>{
+      middleHeld=false;
+      if(e.button!==0||!state?.screen.startsWith('reader'))return;
+      middleTimer=setTimeout(()=>{middleHeld=true;send({action:'key',key:1,held:true})},LONG_PRESS_MS);
+    };
+    const cancelMiddle=()=>clearTimeout(middleTimer);
+    middle.onpointerup=middle.onpointerleave=middle.onpointercancel=cancelMiddle;
+    middle.onclick=e=>{if(!middleHeld||!e.detail)send({action:'key',key:1});middleHeld=false};
+    window.addEventListener('blur',cancelMiddle);
     let contact=null,lastMove=0;
     function point(e){const box=canvas.getBoundingClientRect();return{x:Math.max(0,Math.min(683,Math.floor((e.clientX-box.left)*684/box.width))),y:Math.max(0,Math.min(1215,Math.floor((e.clientY-box.top)*1216/box.height)))}}
     function gesture(type,start,end=start){return send({action:'gesture',type,x:start.x,y:start.y,xx:end.x,yy:end.y})}

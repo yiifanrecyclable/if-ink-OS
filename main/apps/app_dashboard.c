@@ -36,7 +36,7 @@
 #include "book_recent_index.h"
 #include "book_store.h"
 #include "book_title.h"
-#include "book_ticket.h"
+#include "book_reading_stats.h"
 #include "document_store.h"
 #include "content_library.h"
 #include "ui_lunar.h"
@@ -441,10 +441,16 @@ static void restore_cover_cache(void) {
 }
 
 static bool load_cover(home_book_t *item, int slot) {
-    uint8_t *pixels = heap_caps_malloc(BOOK_COVER_W * BOOK_COVER_H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    book_cover_size_t size = BOOK_COVER_LARGE;
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    uint8_t *pixels = heap_caps_malloc(book_cover_capacity(size), caps);
+    if (!pixels) {
+        size = BOOK_COVER_SMALL;
+        pixels = heap_caps_malloc(book_cover_capacity(size), caps);
+    }
     unsigned width=0,height=0;
     bool ok = pixels && book_cover_load_fitted_gray(item->path, item->title, item->author,
-                                              pixels, true, NULL,&width,&height);
+                                              size, pixels, true, NULL,&width,&height);
     if (!ok) { free(pixels); return false; }
     struct stat st;
     if (stat(item->path, &st) || !S_ISREG(st.st_mode)) { free(pixels); return false; }
@@ -548,7 +554,7 @@ static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect slot) {
                 if(!book_cover_pixel_inside(x,y,box.width,box.height))continue;
                 unsigned sx=(unsigned)((uint64_t)(unsigned)x*item->cover_width/(unsigned)box.width);
                 unsigned sy=(unsigned)((uint64_t)(unsigned)y*item->cover_height/(unsigned)box.height);
-                const uint8_t gray = ui_gray_level(item->cover[sy * item->cover_width + sx]);
+                const uint8_t gray = item->cover[sy * item->cover_width + sx];
                 epd_draw_pixel(box.x + x, box.y + y,
                                ui_image_dither_gray(gray, box.x + x, box.y + y), fb);
             }
@@ -886,7 +892,7 @@ static void on_enter(app_ctx_t *ctx) {
     s_home_force_full_once = app_settings_home_full_refresh();
     {
         SHELF_PERF_SCOPE(home_history, SP_HOME_HISTORY_READ, 0, 0);
-        s_reading_days_valid = book_ticket_recent_days(s_reading_days, &s_reading_end_day);
+        s_reading_days_valid = book_reading_recent_days(s_reading_days, &s_reading_end_day);
     }
     if (!s_home_prepared_once) {
         // 先出首帧，再分段准备可延后的数据。/ Present first; prepare deferred content in separate idle ticks.

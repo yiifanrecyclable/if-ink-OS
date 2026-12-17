@@ -40,6 +40,7 @@
 #include "../assets/file_app_icons.h"
 #include "../assets/nutstore_app_icon.h"
 #include "../assets/onedrive_app_icon.h"
+#include "../assets/reading_excerpts_app_icon.h"
 #include "book_cover.h"
 #include "read_pico_sd.h"
 #include "read_pico_search.h"
@@ -245,7 +246,7 @@ typedef enum { APP_TILE_STORAGE, APP_TILE_TRANSFER, APP_TILE_CLOUD, APP_TILE_BEA
 #ifdef IFINK_INKBUDDY
                APP_TILE_TERMINAL,
 #endif
-               APP_TILE_DICTIONARY, APP_TILE_ONEDRIVE,
+               APP_TILE_DICTIONARY, APP_TILE_ONEDRIVE, APP_TILE_EXCERPTS,
 } app_tile_t;
 
 static const struct {
@@ -261,6 +262,7 @@ static const struct {
 #endif
     {APP_TILE_DICTIONARY, UI_MSG("词典")},
     {APP_TILE_ONEDRIVE, "OneDrive"},
+    {APP_TILE_EXCERPTS, UI_MSG("阅读摘录")},
 };
 
 enum {
@@ -300,6 +302,10 @@ static void apps_draw_icon(uint8_t *fb, app_tile_t app, int x, int y) {
         break;
     case APP_TILE_BEADS:
         ui_bitmap_draw(fb, file_icon, beads_app_icon);
+        break;
+    case APP_TILE_EXCERPTS:
+        ui_bitmap_draw(fb, (EpdRect){file_icon.x + 6, file_icon.y, file_icon.width, file_icon.height},
+                       reading_excerpts_app_icon);
         break;
     case APP_TILE_ONEDRIVE:
         ui_bitmap_draw(fb, file_icon, onedrive_app_icon);
@@ -1218,7 +1224,6 @@ static app_redraw_t action_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev)
         if(app_settings_save_wallpaper_path(s_selected.path)!=ESP_OK){
             file_notice(UI_MSG("壁纸保存失败，请重试"));return APP_REDRAW_PAGE;
         }
-        app_settings_set_lock_style(1);
         file_notice(UI_MSG("已设为息屏壁纸"));return APP_REDRAW_PAGE;
     }
     int tab=ui_nav_hit(ev->x0,ev->y0);
@@ -1513,7 +1518,7 @@ static app_redraw_t storage_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev
 }
 
 static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
-    extern const app_desc_t app_transfer, app_cloud, app_pindou, app_dictionary, app_onedrive;
+    extern const app_desc_t app_transfer, app_cloud, app_pindou, app_dictionary, app_onedrive, app_book;
     switch (app) {
     case APP_TILE_STORAGE:
         open_storage_overview();
@@ -1524,6 +1529,10 @@ static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
         break;
     case APP_TILE_CLOUD:
         ctx->request_app = &app_cloud;
+        break;
+    case APP_TILE_EXCERPTS:
+        app_book_request_excerpts();
+        ctx->request_app = &app_book;
         break;
     case APP_TILE_ONEDRIVE:
         ctx->request_app = &app_onedrive;

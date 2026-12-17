@@ -91,7 +91,7 @@ unit += r'''
 static bool s_document_mode, s_reader_return_home;
 static int s_reader_panel, page_count = 2;
 enum { READER_PANEL_NONE };
-static void track_ticket_stats(app_ctx_t *ctx) {(void)ctx;}
+static void track_reading_stats(app_ctx_t *ctx) {(void)ctx;}
 static void book_recent_index_flush(void) {}
 static void shelf_index_checkpoint(app_ctx_t *ctx,bool allow_large){(void)ctx;(void)allow_large;}
 static bool shelf_load_page(int leaf){(void)leaf;return true;}

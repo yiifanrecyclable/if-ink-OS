@@ -22,6 +22,8 @@ static int toc_step(void) {
     // Use the configured size for both pagination and drawing, regardless of the previous frame.
     int body_px = (UI_TEXT_BODY * app_settings_system_font_size() + 50) / 100;
     int step = body_px + 32;
+    if (book_kind() == BOOK_KIND_MARKDOWN && book_markdown_excerpt_active())
+        step += (UI_TEXT_CAPTION * app_settings_system_font_size() + 50) / 100;
     return step < TOC_MIN_ROW_STEP ? TOC_MIN_ROW_STEP : step;
 }
 
@@ -241,6 +243,13 @@ void book_toc_render(uint8_t *fb, size_t chapters, size_t current, int page, con
     } else {
         int rows = BOOK_TOC_ROWS;
         book_kind_t kind = book_kind();
+        bool excerpts = kind == BOOK_KIND_MARKDOWN && book_markdown_excerpt_active();
+        int excerpt_number_width = 0;
+        if (excerpts) {
+            char last[24];
+            ui_snprintf(last,sizeof(last),"%02zu",chapters);
+            excerpt_number_width = ui_text_fixed_width_px(ui_text_effective_px(UI_TEXT_CAPTION),last);
+        }
         for (int row = 0; row < rows; ++row) {
             size_t index = (size_t)page * rows + row;
             if (index >= chapters) break;
@@ -251,6 +260,28 @@ void book_toc_render(uint8_t *fb, size_t chapters, size_t current, int page, con
             bool selected = index == current;
             epd_fill_rect(r,selected?0xee:UI_GRAY_WHITE,fb);
             toc_border(fb, r, 20, selected);
+            if (excerpts) {
+                char number[16], label[160], date[11];
+                ui_snprintf(number,sizeof(number),"%02u",book_toc_target_number(target));
+                book_toc_target_label(target,label,sizeof(label));
+                int body = ui_text_effective_px(UI_TEXT_BODY);
+                int caption = ui_text_effective_px(UI_TEXT_CAPTION);
+                bool dated = book_markdown_navigation_date(index,date);
+                int top = dated ? (r.height-body-caption-4)/2 : 0;
+                int column = r.x+22+excerpt_number_width+14;
+                int right = r.x+r.width-(selected?108:36);
+                int title_height = dated ? body : r.height;
+                ui_text_fixed(fb,r.x+22,r.y+top+(title_height-caption)/2,caption,number,
+                              EPD_DRAW_ALIGN_LEFT,false);
+                ui_text_title_line(fb,(EpdRect){column,r.y+top,right-column,title_height},
+                                   body,label,selected?0xee:UI_GRAY_WHITE);
+                if (dated)
+                    ui_text_fixed(fb,column,r.y+top+body+4,caption,date,EPD_DRAW_ALIGN_LEFT,false);
+                if (selected)
+                    ui_text_fixed(fb,r.x+r.width-22,r.y+(r.height-caption)/2,caption,
+                                  UI_MSG("当前"),EPD_DRAW_ALIGN_RIGHT,false);
+                continue;
+            }
             char number[16]; ui_snprintf(number, sizeof(number), "%02u", book_toc_target_number(target));
             int indent=kind==BOOK_KIND_MARKDOWN?(int)book_markdown_navigation_depth(index)*24:book_toc_target_indent(target);
             int old_title_x = r.x + (kind == BOOK_KIND_EPUB ? 120 : 79);

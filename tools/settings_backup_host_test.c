@@ -172,7 +172,6 @@ int main(void) {
     strlcpy(s_status_signature, "今天也要读书", sizeof(s_status_signature));
     strlcpy(s_avatar, "/sdcard/pictures/missing-avatar.jpg", sizeof(s_avatar));
     strlcpy(s_font, "/sdcard/fonts/missing.ttf", sizeof(s_font));
-    s_lock_style = 1;
     strlcpy(s_wallpaper, "/sdcard/pictures/missing.jpg", sizeof(s_wallpaper));
     assert(app_settings_backup_save() == ESP_OK);
     assert(history_saves == 1);
@@ -180,6 +179,7 @@ int main(void) {
     FILE *legacy_check=fopen(BACKUP_FILE,"rb");settings_backup_v1_t legacy_style;
     assert(legacy_check&&fread(&legacy_style,1,sizeof(legacy_style),legacy_check)==sizeof(legacy_style)&&fclose(legacy_check)==0);
     assert(legacy_style.flags[BK_SHELF]==2);
+    assert(legacy_style.flags[BK_LOCK]==1);
     for(int style=1;style<=4;++style){legacy_style.flags[BK_SHELF]=style;backup_seal(&legacy_style);assert(backup_valid(&legacy_style));}
 
     FILE *saved = fopen(BACKUP_FILE, "rb");
@@ -253,7 +253,6 @@ int main(void) {
     strlcpy(s_device_name, "Pico", sizeof(s_device_name));
     s_status_signature[0] = 0;
     s_avatar[0] = 0;
-    s_lock_style = 0;
     s_wallpaper[0] = 0;
     s_status_date=APP_STATUS_DATE_ISO;s_idle_sleep_minutes=0;
     assert(app_settings_backup_restore() == ESP_OK);
@@ -276,7 +275,7 @@ int main(void) {
            !strcmp(s_status_signature, "今天也要读书"));
     assert(!s_avatar[0]); /* Missing avatar falls back to the default mark. */
     assert(!s_font[0]); /* Missing external font falls back to built-in. */
-    assert(s_lock_style == 1 && !s_wallpaper[0]); /* Missing wallpaper uses bundled wallpaper. */
+    assert(!s_wallpaper[0]); /* Missing wallpaper uses bundled wallpaper. */
     assert(commit_count == 4); /* Two mode changes, settings restore and reader preferences. */
     app_settings_set_reader_full_pages(30);
     assert(s_reader_full_pages == 30);

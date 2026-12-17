@@ -4,11 +4,17 @@
 #include "ui_font.h"
 
 enum { DICTIONARY_MARGIN = 24, DICTIONARY_CONTROLS = 56, DICTIONARY_HEADWORD_MIN = 58,
-       DICTIONARY_PRONUNCIATION_HEIGHT = 46, DICTIONARY_BOTTOM = 14, DICTIONARY_PAGER = 53 };
+       DICTIONARY_PRONUNCIATION_HEIGHT = 46, DICTIONARY_BOTTOM = 14, DICTIONARY_PAGER = 53,
+       RANGE_HEADER_MARGIN = 12, RANGE_LABEL_WIDTH = 5*UI_STATUS_SIGNATURE_PX+12,
+       DICTIONARY_SIDE_MIN = 2*RANGE_HEADER_MARGIN+RANGE_LABEL_WIDTH+8*15 };
 
 static int reader_dictionary_headword_height(void) {
     int height = s_px + 12;
     return height < DICTIONARY_HEADWORD_MIN ? DICTIONARY_HEADWORD_MIN : height;
+}
+
+static int reader_dictionary_definition_px(void) {
+    return s_px*9/10;
 }
 
 static int reader_dictionary_line_step(int px) {
@@ -17,7 +23,7 @@ static int reader_dictionary_line_step(int px) {
 
 static int reader_dictionary_minimum_height(void) {
     return DICTIONARY_CONTROLS+reader_dictionary_headword_height()+DICTIONARY_PRONUNCIATION_HEIGHT+
-           DICTIONARY_BOTTOM+DICTIONARY_PAGER+reader_dictionary_line_step(s_px*9/10);
+           DICTIONARY_BOTTOM+DICTIONARY_PAGER+reader_dictionary_line_step(reader_dictionary_definition_px());
 }
 
 static EpdRect reader_dictionary_bounds(const book_selection_t *selection) {
@@ -35,9 +41,9 @@ static EpdRect reader_dictionary_limit(EpdRect bounds) {
         const int gap = 12 + UI_NAV_SHADOW_DEPTH;
         int left = bounds.x - gap, right = width - bounds.x - bounds.width - gap;
         bool at_left = s_dictionary.x >= width / 2;
-        if ((at_left ? left : right) < 250) at_left = left > right;
+        if ((at_left ? left : right) < DICTIONARY_SIDE_MIN) at_left = left > right;
         int extent = at_left ? left : right;
-        if (extent >= 250) {
+        if (extent >= DICTIONARY_SIDE_MIN) {
             if (extent > 540) extent = 540;
             return (EpdRect){at_left ? 0 : width - extent, 0, extent, height};
         }
@@ -70,11 +76,26 @@ static void reader_dictionary_shadow(uint8_t *fb, EpdRect card, bool side) {
     }
 }
 
-static EpdRect reader_dictionary_adjust_rect(EpdRect card, int side, int direction) {
-    int button = (card.width-2*DICTIONARY_MARGIN-12)/4;
-    if (button > 56) button = 56;
-    int offset = side ? card.width-DICTIONARY_MARGIN-2*button : DICTIONARY_MARGIN;
-    return (EpdRect){card.x+offset+(direction > 0 ? button : 0),card.y,button,DICTIONARY_CONTROLS};
+static EpdRect reader_range_arrow_rect(EpdRect card, int side, int step) {
+    int width = (card.width-2*RANGE_HEADER_MARGIN-RANGE_LABEL_WIDTH)/8;
+    if (width > 48) width = 48;
+    const int group = side ? card.width-RANGE_HEADER_MARGIN-4*width : RANGE_HEADER_MARGIN;
+    const int index = step < 0 ? step+2 : step+1;
+    return (EpdRect){card.x+group+index*width,card.y,width,DICTIONARY_CONTROLS};
+}
+
+static void reader_range_draw_arrow(uint8_t *fb, EpdRect rect, int step, bool enabled) {
+    const int x = rect.x+rect.width/2, y = rect.y+rect.height/2;
+    const int px = rect.width >= 22 ? 27 : rect.width+5;
+    const uint8_t ink = enabled ? UI_GRAY_BLACK : 0x99;
+    const ui_icon_t icon = step < 0 ? UI_ICON_CHEVRON_LEFT : UI_ICON_CHEVRON_RIGHT;
+    if (abs(step) == 2) {
+        const int offset = (px+2)/5;
+        ui_draw_icon(fb,x-offset,y,px,icon,ink);
+        ui_draw_icon(fb,x+offset,y,px,icon,ink);
+    } else {
+        ui_draw_icon(fb,x,y,px,icon,ink);
+    }
 }
 
 static EpdRect reader_dictionary_switch_rect(EpdRect card) {
@@ -133,15 +154,15 @@ static void reader_dictionary_tone(uint8_t *row, int start, int end, const uint8
     }
 }
 
-static void reader_dictionary_backdrop(uint8_t *fb) {
+static void reader_dictionary_backdrop(uint8_t *fb, const book_selection_t *selection) {
     uint8_t fade[256];
     for (unsigned i = 0; i < 256; ++i)
         fade[i] = (uint8_t)((9+((i>>4)*6+7)/15)*16 + 9+((i&15)*6+7)/15);
     EpdRect selected[BOOK_SELECTION_ROWS];
-    unsigned count = s_dictionary.selection.count;
+    unsigned count = selection->count;
     int width = epd_width(), height = epd_height();
     for (unsigned i = 0; i < count; ++i) {
-        EpdRect r = ui_rotate_rect_to_fb(s_dictionary.selection.rows[i]);
+        EpdRect r = ui_rotate_rect_to_fb(selection->rows[i]);
         unsigned pos = i;
         while (pos && selected[pos-1].x > r.x) {
             selected[pos] = selected[pos-1];
@@ -172,10 +193,45 @@ static void reader_dictionary_backdrop(uint8_t *fb) {
 #include "dictionary_definition_ui.h"
 #include "dictionary_pronunciation_ui.h"
 
+static EpdRect excerpt_dictionary_action(EpdRect card) {
+    EpdRect left = reader_range_arrow_rect(card,0,2);
+    EpdRect right = reader_range_arrow_rect(card,1,-2);
+    int start = left.x+left.width+3;
+    int end = right.x-3;
+    if (end-start > 260) {
+        int pad = (end-start-260)/2;
+        start += pad;
+        end -= pad;
+    }
+    return (EpdRect){start,card.y+4,end-start,DICTIONARY_CONTROLS-8};
+}
+
+static void draw_excerpt_range_label(uint8_t *fb, EpdRect rect, const char *label) {
+    const bool restore_reading = app_font_reading_active();
+    char face[TTF_FONT_PATH_MAX];
+    if (restore_reading) {
+        strlcpy(face,ttf_font_path(),sizeof(face));
+        app_font_activate_system();
+    }
+    const int px = UI_STATUS_SIGNATURE_PX;
+    const int x = rect.x+rect.width/2, y = rect.y+rect.height/2;
+    const char *text = ui_message(label);
+    const char *space = strchr(text,' ');
+    if (space && ui_text_fixed_width_px(px,text) > rect.width) {
+        char first[64];
+        snprintf(first,sizeof(first),"%.*s",(int)(space-text),text);
+        ui_text_fixed_vc(fb,x,y-px/2,px,first,EPD_DRAW_ALIGN_CENTER,false);
+        ui_text_fixed_vc(fb,x,y+px/2,px,space+1,EPD_DRAW_ALIGN_CENTER,false);
+    } else {
+        ui_text_fixed_vc(fb,x,y,px,text,EPD_DRAW_ALIGN_CENTER,false);
+    }
+    if (restore_reading) app_font_restore_reading(face);
+}
+
 static void draw_reader_dictionary(uint8_t *fb) {
     enum EpdRotation previous = epd_get_rotation();
     if (reader_landscape()) reader_set_landscape_rotation();
-    reader_dictionary_backdrop(fb);
+    reader_dictionary_backdrop(fb,&s_dictionary.selection);
     char face[TTF_FONT_PATH_MAX];
     copy_text(face,sizeof(face),ttf_font_path());
     EpdRect bounds = reader_dictionary_bounds(&s_dictionary.selection);
@@ -186,7 +242,7 @@ static void draw_reader_dictionary(uint8_t *fb) {
     const char *definition = s_dictionary.definition;
     const char *end = definition + strlen(definition);
     bool english = found && dictionary_definition_english(definition);
-    int px = s_px * 9 / 10, step = reader_dictionary_line_step(px);
+    int px = reader_dictionary_definition_px(), step = reader_dictionary_line_step(px);
     int title_bottom = DICTIONARY_CONTROLS + reader_dictionary_headword_height();
     int width = card.width-DICTIONARY_MARGIN*2;
     const int reading_px = 30;
@@ -248,13 +304,8 @@ static void draw_reader_dictionary(uint8_t *fb) {
 
     app_font_activate_system();
     for (int side = 0; side < 2; ++side) {
-        for (int direction = -1; direction <= 1; direction += 2) {
-            EpdRect arrow = reader_dictionary_adjust_rect(card,side,direction);
-            ui_draw_icon(fb,arrow.x+arrow.width/2,arrow.y+arrow.height/2,27,
-                         direction < 0 ? UI_ICON_CHEVRON_LEFT : UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
-        }
-        EpdRect left = reader_dictionary_adjust_rect(card,side,-1);
-        epd_fill_rect((EpdRect){left.x+left.width,left.y+17,1,22},UI_GRAY_ITEM_LINE,fb);
+        for (int step = -2; step <= 2; ++step)
+            if (step) reader_range_draw_arrow(fb,reader_range_arrow_rect(card,side,step),step,abs(step)==1);
     }
 
     EpdRect name_rect = reader_dictionary_switch_rect(card);
@@ -308,6 +359,8 @@ static void draw_reader_dictionary(uint8_t *fb) {
         snprintf(counter,sizeof(counter),"%u / %u",s_dictionary.page+1,s_dictionary.pages);
         ui_text_fixed_vc(fb,card.x+card.width/2,cy,23,counter,EPD_DRAW_ALIGN_CENTER,false);
     }
+    if (reader_excerpt_allowed() && !reader_book_vertical())
+        draw_excerpt_range_label(fb,excerpt_dictionary_action(card),UI_MSG("摘录整句"));
     app_font_restore_reading(face);
     epd_set_rotation(previous);
 }

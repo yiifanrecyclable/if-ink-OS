@@ -2,20 +2,20 @@
 
 ## OneDrive
 
-在「设置 → OneDrive」点「微软授权」，用手机或电脑按屏幕提示登录个人 Microsoft 账户。选定拉取目录后，从应用页打开 OneDrive，勾选文件并同步。书籍、Markdown 文档、图片和 TTF 字体按文件类型入库。设备保存授权以便再次拉取，可在同页解除。
+在「设置 → OneDrive」点「微软授权」，用手机或电脑按屏幕提示登录个人 Microsoft 账户。从应用页打开 OneDrive，勾选文件并同步。点底部「切换」可在当前页从 OneDrive 根目录浏览，确认后加载所选目录。书籍、Markdown 文档、图片和 TTF 字体按文件类型入库。设备保存授权以便再次拉取，可在同页解除。设备最多收录 96 个直属可同步文件，选择目录时单次最多列出 96 个直属子文件夹。
 
-In **Settings → OneDrive**, choose **Authorize with Microsoft**. Sign in to a personal Microsoft account and enter the code shown on the Pico. Choose a folder, then open OneDrive from Apps to select and download files. Books, Markdown documents, images and TTF fonts are filed by type. The device remembers the authorization until you disconnect it or need to sign in again.
+In **Settings → OneDrive**, choose **Authorize with Microsoft**. Sign in to a personal Microsoft account and enter the code shown on the Pico. Open OneDrive from Apps to select and download files. Use Switch at the bottom to browse from the OneDrive root and load a different folder. Books, Markdown documents, images and TTF fonts are filed by type. The device remembers the authorization until you disconnect it or need to sign in again. It lists up to 96 supported files in the selected folder, and up to 96 immediate subfolders in the folder picker.
 
 ## 坚果云拉取 / Nutstore download
 
-文件页「传输文件 → 坚果云同步」读取同步目录，按创建时间从新到旧排列；勾选需要的内容，再点「同步所选」。标题下直接显示日期和体积，不带“创建/修改”前缀；日期优先使用创建时间，缺失时采用修改时间。体积显示KB，沿用1024字节换算的软件显示约定。一次仅浏览指定文件夹的直接子项，不递归下载整个云盘。目录状态固定显示在刷新按钮左侧，区分读取中、成功项数、账号错误、文件夹不存在和连接失败；刷新失败/取消保留上次完整列表。设备未连接WiFi单独提示，宿主使用电脑网络，连接失败不冒充硬件WiFi状态。离开、锁屏或拔卡会取消并等待当前请求停止；已成功入库的文件保留。
+文件页「传输文件 → 坚果云同步」读取同步目录，只列最近修改的 100 个可同步文件，按修改时间从新到旧排列；勾选需要的内容，再点「同步所选」。标题下直接显示日期和体积，不带“创建/修改”前缀；日期优先使用修改时间，其次才采用创建时间。体积显示KB，沿用1024字节换算的软件显示约定。一次仅浏览指定文件夹的直接子项，不递归下载整个云盘。顶部显示文件夹的条目总数和列表项数，子文件夹也计入总数。收到部分目录时显示已读取的条目数。超过 600 项会提示整理，超过 700 项会提示尽快清理。底部可同步所选文件、刷新、切换文件夹和翻页。切换时在同步页内从坚果云根目录开始浏览，确认后加载所选文件夹。刷新失败或取消会保留上次成功读取的列表。设备未连接WiFi单独提示，宿主使用电脑网络，连接失败不冒充硬件WiFi状态。离开、锁屏或拔卡会取消并等待当前请求停止；已成功入库的文件保留。
 
 ## 配置
 
 1. 在坚果云创建 `PicoBox` 文件夹；也可使用自己的文件夹名。固件「设置 → 坚果云」可以修改文件夹、账号及应用密码。
 2. 使用[坚果云第三方应用管理](https://help.jianguoyun.com/?p=2064)生成的应用密码，账号填写坚果云登录账号。该密码独立于登录密码。
 3. 预览网页展开「坚果云连接配置」，填写后点「保存到钥匙串并读取目录」。预览通过电脑网络实际访问坚果云；设备 WiFi 在宿主预览中仍是模型。
-4. 真机需先完成WiFi配网并插入TF卡。在「设置 → 坚果云同步」分别点击同步文件夹、账号和应用密码，手动填写并确认。确认后自动保存在设备NVS中，重启后无需重新填写。本版不提供TF卡JSON导入或电脑配置文件生成。
+4. 真机需先完成WiFi配网并插入TF卡。在「设置 → 坚果云同步」先填写账号和应用密码，再点「默认文件夹」联网选择已有目录。可以进入子目录、返回上一级，确认「使用此文件夹」后保存到设备 NVS。浏览目录需挂载 TF 卡。本版不提供TF卡JSON导入或电脑配置文件生成。
 5. 「设置 → 保存与恢复 → 保存当前配置到TF卡」将坚果云文件夹、账号、应用密码与设备设置、WiFi和阅读记录一起保存到TF根目录的 `Pico-settings.backup`。恢复新备份会恢复这些连接配置；未配置坚果云的新备份恢复后也会清除当前坚果云配置。旧版备份不含坚果云配置，恢复时保留当前坚果云信息。
 
 恢复配置前先在TF保存整组旧状态，普通写入失败会回退。如果回退也失败，保留 `.Pico-restore.before`，再次选择恢复配置先处理旧状态；未完成前阻止保存覆盖备份。不要删除这个文件；它与设置备份一样包含明文连接密码。突然断电或拔卡的全自动恢复仍待实体专项验收。
@@ -40,7 +40,7 @@ PicoBox/
 
 手动放入和插件推送使用相同下载路径。Pico及预览显示指定目录直属的MD/EPUB/TXT、PNG/JPG/JPEG和TTF，读取列表只需一次PROPFIND，不逐篇下载清单。旧`.pico.json`、`_pico`及其子目录原样保留，不显示、不迁移、不删除；旧插件文章需用0.1.3重新发送才进入新列表。已在TF入库的旧文档仍可阅读。
 
-- 按原文件名自动分类：MD → `markdown/`；EPUB/TXT → `books/`；PNG/JPG/JPEG → `pictures/`；TTF → `fonts/`。扩展名不区分大小写，目录不存在时自动创建图片/字体目录。MD≤256KiB，图片≤2MiB，TXT/EPUB/TTF≤64MiB。目录最多96项受支持文件，不能把截断目录当完整目录。
+- 按原文件名自动分类：MD → `markdown/`；EPUB/TXT → `books/`；PNG/JPG/JPEG → `pictures/`；TTF → `fonts/`。扩展名不区分大小写，目录不存在时自动创建图片/字体目录。MD≤256KiB，图片≤2MiB，TXT/EPUB/TTF≤64MiB。只保留最近修改的最多 100 个受支持文件。
 - 图片下载后可从文件页查看，并在壁纸或Banner中手动选择，不自动改变设置。字体下载后重新进入字体选择页即可找到；当前不接收OTF、TTC、WOFF或WebP。图片做类型/尺寸头校验，TTF做TrueType签名与必要字体表边界校验；这不等于验证每个字形。系统、阅读、Markdown或Banner正在使用的同名字体若内容改变，真机提示先切换其他字体后再下载更新，避免替换流式读取中的文件；相同内容可重复下载。
 - 标准强ETag采用条件GET；没有可用强标记、弱标记或坚果云裸标记时，二次读取正文核对字节数/SHA256，内容在下载期间变化就不替换本地旧文件。可比较版本标记不一致仍拒绝；GET省略ETag不再单独造成普通文件无法下载。长度、哈希、TLS证书和主机名校验保留。
 - 本地Markdown图片采用设备兼容的16灰阶、非交错4-bit PNG、宽≤684；云图片须在同目录的`attachments/`。只下载正文实际引用的图片，不扫描文件名前缀；旧兼容上限每图≤17MiB、每篇≤32MiB、≤64张、每图≤32Mi像素，本地手工图片也检查单图字节及像素上限。普通RGB PNG/JPEG即使能从pictures查看，也不能直接作为Markdown附件。其他格式或缺图拒绝图文入库，更新失败保留完整旧版。第一阶段明确的纯文本降级由插件确认后导出，不静默跳过设备校验。
@@ -63,7 +63,7 @@ English: Cloud status and progress use GL16 pixel differences at most once per s
 
 ## 中断恢复与访问边界
 
-云端只使用HTTPS的GET/PROPFIND，校验证书链与主机名；拒绝重定向，不写入或删除云盘。目录上限96项可读内容；达到服务目录限制或本地上限时明确提示拆分文件夹，不能把不完整目录当作完整目录。客户端每30分钟最多450次请求；401/403停止整批，429/503最多两次短暂重试，长期限流提示稍后手动操作。
+云端只使用HTTPS的GET/PROPFIND，校验证书链与主机名；拒绝重定向，不写入或删除云盘。坚果云的单次响应达到 750 个条目时，设备标明「云端目录未全部返回」，只从收到的条目中筛选。条目包含目录自身和不支持的类型。目录响应超过设备的 512 KiB 上限时提示拆分，无法解析的响应提示重试，失败和取消均保留本次会话上一次读到的列表。客户端每30分钟最多450次请求；401/403停止整批，429/503最多两次短暂重试，长期限流提示稍后手动操作。
 
 设备HTTPS连接/响应头最多等待15秒，正文单次读取等待5秒；短暂连接或未完成传输最多重试两次，从头下载暂存文件，不拼接残缺数据。证书验证错误、账号错误、版本变化或哈希不一致不通过重试绕过。失败详情留在文章行和底部状态中；TF卡 `.pico-cloud/last-network-error.txt` 仅记录时间、请求类别、HTTP/TLS错误码及字节数，不记录账号、密码、网址、标题或内容。这是最近一次网络错误记录，不代表每次操作都失败。
 

@@ -12,6 +12,7 @@
 #include "offline_dictionary.h"
 #include "book_hyphen.h"
 #include "book_kinsoku.h"
+#include "book_policy.h"
 #include "markdown_table.h"
 #include <limits.h>
 #include <stdlib.h>
@@ -47,6 +48,8 @@ static size_t s_style_count, s_line_source, s_line_source_length;
 static const html_link_t *s_links;
 static size_t s_link_count;
 static bool s_has_image_notes;
+static const book_text_range_t *s_excerpts;
+static size_t s_excerpt_count;
 static const markdown_cell_t *s_table_cells;
 static size_t s_table_cell_count;
 void book_layout_set_markdown_tables(const markdown_cell_t *cells, size_t count) {
@@ -380,6 +383,11 @@ static int gap_for(int height, bool heading) {
     return (int)((unsigned)height * s_paragraph_percent / (heading ? 150 : 100));
 }
 
+static bool heading_before_caption(bool heading, size_t next) {
+    const blk_t *block = heading && next < s_len ? block_at(next) : NULL;
+    return block && block->small_caption;
+}
+
 static bool append_page(size_t off) {
     if (s_count == PAGE_MAX) return false;
     if (s_count == s_capacity) {
@@ -473,6 +481,7 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
     *px = s_px + (*heading && !s_markdown ? 8 : 0);
     if (s_markdown && block && block->heading_level >= 1 && block->heading_level <= 3)
         *px = s_heading_px[block->heading_level-1];
+    if (block && block->small_caption) *px = s_heading_px[2];
     bool first_line = block ? off == block->offset :
         off == 0 || s_text[off - 1] == '\n' || s_text[off - 1] == '\r';
     *align = block ? block->align : HTML_ALIGN_DEFAULT;
@@ -756,7 +765,7 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
                 (run->offset+run->len < len && ((unsigned char)utf8[run->offset+run->len]&0xc0)==0x80)) return false;
             end = run->offset + run->len;
         }
-        for (int i = 0; i < 3; ++i) if (s_heading_px[i] < 24 || s_heading_px[i] > 96) return false;
+        for (int i = 0; i < 3; ++i) if (s_heading_px[i] < 24 || s_heading_px[i] > BOOK_PX_MAX) return false;
     }
     s_blocks = blocks;
     s_block_count = count;
@@ -846,13 +855,16 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
         int stack_extent = s_vertical ? s_rect.width : s_rect.height;
         if (line_height > stack_extent) goto fail;
         int leading = used ? margin_before : 0;
-        if (used + leading + line_height > stack_extent) {
+        int reserve = paragraph_end && heading_before_caption(heading,next) ? line_height_for(s_heading_px[2]) : 0;
+        if (line_height + reserve > stack_extent) reserve = 0;
+        if (used + leading + line_height + reserve > stack_extent) {
             if (!next_column_or_page(off, &column)) goto fail;
             used = 0;
             leading = 0;
         }
         used += leading + line_height;
-        if (paragraph_end) used += gap_for(line_height, heading) + margin_after;
+        if (paragraph_end && !heading_before_caption(heading,next))
+            used += gap_for(line_height, heading) + margin_after;
         off = next;
     }
     return true;
@@ -903,6 +915,48 @@ void book_layout_set_links(const html_link_t *links, size_t count) {
     s_has_image_notes = false;
     for (size_t i = 0; i < count && !s_has_image_notes; ++i)
         s_has_image_notes = links[i].image_label[0] != 0;
+}
+
+void book_layout_set_excerpts(const book_text_range_t *ranges, size_t count) {
+    s_excerpts = ranges;
+    s_excerpt_count = count;
+}
+
+typedef struct {
+    int origin, end, position;
+    bool vertical;
+} reading_guide_t;
+
+static void paint_guide_span(uint8_t *fb, reading_guide_t guide, int first, int last,
+                             unsigned style, bool excerpt) {
+    enum { DASH = 19, PERIOD = 31 };
+    if (first < guide.origin) first = guide.origin;
+    if (last > guide.end) last = guide.end;
+    if (first >= last) return;
+    const int dash = style == 1 ? DASH : 2;
+    const int period = style == 1 ? PERIOD : 13;
+    const uint8_t ink = excerpt ? 0x20 : 0x50;
+    bool painted = false;
+    int phase = (first-guide.origin)%period;
+    for (int at = first-phase; at < last; at += period) {
+        int start = at > first ? at : first;
+        int end = at+dash < last ? at+dash : last;
+        if (start >= end) continue;
+        EpdRect band = guide.vertical ? (EpdRect){guide.position,start,2,end-start} :
+                                        (EpdRect){start,guide.position,end-start,2};
+        epd_fill_rect(band,ink,fb);
+        painted = true;
+    }
+    if (excerpt && !painted) {
+        // 页首尾或短词可能落在虚线的空隙里。/ Keep a short mark visible when it lands entirely in a dash gap.
+        EpdRect band = guide.vertical ? (EpdRect){guide.position,first,2,last-first} :
+                                        (EpdRect){first,guide.position,last-first,2};
+        epd_fill_rect(band,ink,fb);
+    }
+}
+
+static int horizontal_guide_y(EpdRect line, int px) {
+    return line.y+px+(line.height-px)/2+s_reading_line_offset;
 }
 
 typedef struct {
@@ -980,8 +1034,11 @@ static void probe_word_line(link_probe_t *probe, EpdRect line, int px, int track
     }
 }
 
+static void draw_excerpt_marks(uint8_t *fb, EpdRect line, int baseline, int px, int tracking,
+                               int natural, int target, bool heading, bool image_notes, reading_guide_t guide);
+
 static void draw_markdown_line(uint8_t *fb, link_probe_t *probe, EpdRect line, int baseline,
-                               int px, bool heading, int natural, int target, EpdRect clip) {
+                               int px, bool heading, int natural, int target, EpdRect clip, const reading_guide_t *guide) {
     if (!fb && !probe) return;
     if (probe && probe->word && (probe->y < line.y || probe->y >= line.y+line.height ||
         probe->x < line.x || probe->x >= line.x+line.width)) return;
@@ -993,6 +1050,8 @@ static void draw_markdown_line(uint8_t *fb, link_probe_t *probe, EpdRect line, i
     // 背景先整行画完，再画字形，防止负字距或倾斜的笔画被后一个底色覆盖。
     // Paint all backgrounds before glyphs so negative tracking or slanted ink is never erased by the next cell.
     for (int pass = 0; pass < (fb ? 2 : 1); ++pass) {
+        if (pass && guide && s_excerpt_count)
+            draw_excerpt_marks(fb,line,baseline,px,heading ? 0 : s_tracking_px,natural,target,heading,false,*guide);
         int cursor = line.x, adjusted = 0;
         for (size_t at = 0; at < len;) {
             size_t n = codepoint_size(s_line+at,len-at); char glyph[5]; memcpy(glyph,s_line+at,n); glyph[n]=0;
@@ -1091,6 +1150,19 @@ static void present_link_span(uint8_t *fb, link_probe_t *probe, const html_link_
     }
 }
 
+static bool vertical_text_range(int px, int tracking, size_t start, size_t end, int *first, int *last) {
+    *first = *last = 0;
+    for (size_t at = 0; at < end;) {
+        if (at == start) *first = *last;
+        size_t n = codepoint_size(s_line+at,end-at);
+        if (!n) return false;
+        *last += ttf_vertical_advance_px(px,codepoint_value(s_line+at,n));
+        at += n;
+        if (at < end) *last += tracking;
+    }
+    return true;
+}
+
 static void link_line(uint8_t *fb, link_probe_t *probe, EpdRect line, int px, int tracking, int target,
                       int baseline) {
     if (!s_link_count) return;
@@ -1105,14 +1177,7 @@ static void link_line(uint8_t *fb, link_probe_t *probe, EpdRect line, int px, in
         if (end > len) end = len;
         int first = 0, last = 0, ink_bottom = 0;
         if (s_vertical) {
-            for (size_t at = 0; at < end;) {
-                if (at == start) first = last;
-                size_t n = codepoint_size(s_line + at, len - at);
-                if (!n) return;
-                last += ttf_vertical_advance_px(px, codepoint_value(s_line + at, n));
-                at += n;
-                if (at < end) last += tracking;
-            }
+            if (!vertical_text_range(px,tracking,start,end,&first,&last)) continue;
         } else if (!ttf_text_range_px(px, s_line, tracking, target, s_word_space_prose, start, end, &first, &last,
                                       fb ? &ink_bottom : NULL)) continue;
         present_link_span(fb, probe, link, line, px, first, last, baseline + ink_bottom, baseline);
@@ -1191,9 +1256,11 @@ static void draw_image_note_line(uint8_t *fb, link_probe_t *probe, EpdRect line,
                 probe->y < line.y + line.height && probe->x >= line.x + cursor &&
                 probe->x < line.x + cursor + advance) probe_word(probe, s_line_source+at, cp);
         }
-        if (!s_vertical && probe && probe->selection && at < s_line_source_length &&
-            offset >= probe->start && offset < probe->end)
-            add_selection(line, cursor, cursor + advance, probe->selection);
+        if (probe && probe->selection && at < s_line_source_length &&
+            offset >= probe->start && offset < probe->end) {
+            EpdRect axis = s_vertical ? (EpdRect){line.y,line.x,line.height,line.width} : line;
+            add_selection(axis,cursor,cursor+advance,probe->selection);
+        }
         if (link && !image_note) {
             if (!at || link->start == offset) { link_first = cursor; link_ink = ink_y; }
             if (fb && !s_vertical) {
@@ -1215,6 +1282,40 @@ static void draw_image_note_line(uint8_t *fb, link_probe_t *probe, EpdRect line,
                 ++adjusted;
             }
         }
+    }
+}
+
+static void draw_excerpt_marks(uint8_t *fb, EpdRect line, int baseline, int px, int tracking,
+                               int natural, int target, bool heading, bool image_notes, reading_guide_t guide) {
+    size_t lo = 0, hi = s_excerpt_count;
+    while (lo < hi) {
+        size_t mid = lo+(hi-lo)/2;
+        if (s_excerpts[mid].end <= s_line_source) lo = mid+1;
+        else hi = mid;
+    }
+    const size_t line_end = s_line_source+s_line_source_length;
+    const int origin = s_vertical ? line.y : line.x;
+    for (size_t i = lo; i < s_excerpt_count && s_excerpts[i].start < line_end; ++i) {
+        const book_text_range_t range = s_excerpts[i];
+        if (s_markdown || image_notes) {
+            // 借用长按选区的实际字形坐标，兼容样式、两端对齐和图片角标。
+            // Reuse selection geometry for styled and fitted text and inline note markers.
+            book_selection_t selection = {0};
+            link_probe_t probe = {.start=range.start,.end=range.end,.selection=&selection};
+            if (s_markdown) draw_markdown_line(NULL,&probe,line,baseline,px,heading,natural,target,line,NULL);
+            else draw_image_note_line(NULL,&probe,line,px,baseline,tracking,natural,target);
+            for (unsigned row = 0; row < selection.count; ++row) {
+                EpdRect band = selection.rows[row];
+                paint_guide_span(fb,guide,band.x,band.x+band.width,1,true);
+            }
+            continue;
+        }
+        size_t start = (range.start > s_line_source ? range.start : s_line_source)-s_line_source;
+        size_t end = (range.end < line_end ? range.end : line_end)-s_line_source;
+        int first, last;
+        bool measured = s_vertical ? vertical_text_range(px,tracking,start,end,&first,&last) :
+            ttf_text_range_px(px,s_line,tracking,target,s_word_space_prose,start,end,&first,&last,NULL);
+        if (measured) paint_guide_span(fb,guide,origin+first,origin+last,1,true);
     }
 }
 
@@ -1288,33 +1389,23 @@ static int draw_slice(uint8_t* fb,size_t page,EpdRect body,int px,book_layout_cu
             int y = rect.y + indent;
             if (align == 1) y += (rect.height - indent - line_width) / 2;
             else if (align == 2) y += rect.height - indent - line_width;
-            if (fb && s_reading_line) {
-                int dash = s_reading_line == 1 ? 19 : 2;
-                int period = s_reading_line == 1 ? 31 : 13;
-                int guide = x + (line_height - line_px) / 2 - s_reading_line_offset;
-                if (guide < rect.x) guide = rect.x;
-                if (guide > rect.x + rect.width - 2) guide = rect.x + rect.width - 2;
-                for (int dy = 0; dy < line_width; dy += period)
-                    epd_fill_rect((EpdRect){guide, y + dy, 2, line_width - dy < dash ? line_width - dy : dash}, 0x50, fb);
-            }
+            int guide_x = x+(line_height-line_px)/2-s_reading_line_offset;
+            if (guide_x < rect.x) guide_x = rect.x;
+            if (guide_x > rect.x+rect.width-2) guide_x = rect.x+rect.width-2;
+            reading_guide_t guide = {y,y+line_width,guide_x,true};
+            if (fb && s_reading_line) paint_guide_span(fb,guide,guide.origin,guide.end,s_reading_line,false);
             EpdRect line = {x,y,line_height,rect.y+rect.height-y};
             int tracking = heading ? 0 : s_tracking_px;
+            if (fb && s_excerpt_count) {
+                if (guide.end > rect.y+rect.height) guide.end = rect.y+rect.height;
+                draw_excerpt_marks(fb,line,0,line_px,tracking,line_width,0,heading,image_notes,guide);
+            }
             if (image_notes) draw_image_note_line(fb, probe, line, line_px, 0, tracking, line_width, 0);
             else {
                 if (fb) ttf_draw_vertical_px(fb, x + line_height / 2, y, line.height, line_px, s_line, tracking);
                 if (s_link_count) link_line(fb, probe, line, line_px, tracking, 0, 0);
             }
         } else if (s_line[0]) {
-            if (fb && s_reading_line) {
-                int guide_y = rect.y + (int)used + line_px + (line_height - line_px) / 2 +
-                              s_reading_line_offset;
-                int dash = s_reading_line == 1 ? 19 : 2;
-                int period = s_reading_line == 1 ? 31 : 13;
-                for (int dx = 0; dx < rect.width; dx += period) {
-                    int width = dx + dash <= rect.width ? dash : rect.width - dx;
-                    epd_fill_rect((EpdRect){rect.x + dx, guide_y, width, 2}, 0x50, fb);
-                }
-            }
             int x = rect.x + indent;
             int available = rect.width - indent;
             if (align == 1) x += (available - line_width) / 2;
@@ -1332,10 +1423,14 @@ static int draw_slice(uint8_t* fb,size_t page,EpdRect body,int px,book_layout_cu
                 if (s_word_space_prose && line_width > available && target > line_width) target = line_width;
             }
             EpdRect line = {x,rect.y+(int)used,rect.x+rect.width-x,line_height};
+            reading_guide_t guide = {rect.x,rect.x+rect.width,horizontal_guide_y(line,line_px),false};
+            if (fb && s_reading_line) paint_guide_span(fb,guide,guide.origin,guide.end,s_reading_line,false);
             if (s_markdown) {
-                draw_markdown_line(fb,probe,line,baseline,line_px,heading,line_width,target,rect);
+                draw_markdown_line(fb,probe,line,baseline,line_px,heading,line_width,target,rect,&guide);
             } else {
                 int tracking = heading ? 0 : s_tracking_px;
+                if (fb && s_excerpt_count)
+                    draw_excerpt_marks(fb,line,baseline,line_px,tracking,line_width,target,heading,image_notes,guide);
                 if (image_notes) draw_image_note_line(fb, probe, line, line_px, baseline, tracking, line_width, target);
                 else {
                     if (fb && target) ttf_draw_text_px_fitted(fb, x, baseline, line_px, s_line, tracking, target, s_word_space_prose, 0, 15);
@@ -1348,7 +1443,8 @@ static int draw_slice(uint8_t* fb,size_t page,EpdRect body,int px,book_layout_cu
             }
         }
         used += line_height;
-        if (paragraph_end) used += gap_for(line_height, heading) + margin_after;
+        if (paragraph_end && !heading_before_caption(heading,next))
+            used += gap_for(line_height, heading) + margin_after;
         off = next;
         cursor->offset=off;cursor->used=used;cursor->image_at=img_at;return off>=end?1:0;
     }

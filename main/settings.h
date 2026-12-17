@@ -91,8 +91,6 @@ esp_err_t app_settings_set_system_font_path(const char* path);
 uint8_t app_settings_system_font_size(void);
 esp_err_t app_settings_set_system_font_size(uint8_t percent);
 /// 仅壁纸锁屏；旧样式接口保留供备份兼容。/ Wallpaper-only lock; retain legacy style API for backup compatibility.
-uint8_t app_settings_lock_style(void);
-void app_settings_set_lock_style(uint8_t style);
 const char* app_settings_wallpaper_path(void);
 esp_err_t app_settings_set_wallpaper_path(const char* path);
 /// TF可用时双槽同步并读回确认；无卡保留NVS兼容。/ Sync/readback SD dual slots when mounted; retain NVS without a card.

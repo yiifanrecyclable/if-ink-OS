@@ -64,10 +64,7 @@ static bool init(void) {
         s_lock = xSemaphoreCreateMutex();
     if (!s_finished)
         s_finished = xSemaphoreCreateBinary();
-    if (!s_entries)
-        s_entries =
-            heap_caps_calloc(CLOUD_ENTRY_MAX, sizeof(*s_entries), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return s_lock && s_finished && s_entries;
+    return s_lock && s_finished;
 }
 bool cloud_config_valid(const cloud_config_t *c, bool secret) {
     if (!c || !memchr(c->folder, 0, sizeof(c->folder)) || !memchr(c->account, 0, sizeof(c->account)) ||
@@ -286,7 +283,7 @@ typedef struct {
     bool diagnostic_written;
 } cloud_download_response_t;
 
-static esp_err_t fetch_url(const char *url, bool listing, const char *target, uint64_t limit, uint64_t expected,
+static esp_err_t fetch_url(const char *url, bool listing, bool report_progress, const char *target, uint64_t limit, uint64_t expected,
                            const char *expected_sha, const char *etag, char actual_sha[65],
                            uint64_t *actual_bytes, cloud_download_response_t *download) {
     const bool nutstore = s_service == CLOUD_NUTSTORE;
@@ -436,11 +433,13 @@ static esp_err_t fetch_url(const char *url, bool listing, const char *target, ui
                 e = ESP_FAIL;
                 break;
             }
-            xSemaphoreTake(s_lock, portMAX_DELAY);
-            s_status.bytes_done = received;
-            s_status.bytes_total = expected == UINT64_MAX ? (declared > 0 ? declared : 0) : expected;
-            ++s_status.revision;
-            xSemaphoreGive(s_lock);
+            if (report_progress) {
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                s_status.bytes_done = received;
+                s_status.bytes_total = expected == UINT64_MAX ? (declared > 0 ? declared : 0) : expected;
+                ++s_status.revision;
+                xSemaphoreGive(s_lock);
+            }
         }
         if (cancelled())
             e = ESP_ERR_INVALID_STATE;
@@ -451,7 +450,7 @@ static esp_err_t fetch_url(const char *url, bool listing, const char *target, ui
         if (e == ESP_OK && expected != UINT64_MAX && received != expected)
             e = ESP_ERR_INVALID_RESPONSE;
         if (file) {
-            if (e == ESP_OK && (fflush(file) || fsync(fileno(file))))
+            if (e == ESP_OK && (fflush(file) || (!listing && fsync(fileno(file)))))
                 e = ESP_FAIL;
             if (fclose(file) && e == ESP_OK)
                 e = ESP_FAIL;
@@ -460,7 +459,7 @@ static esp_err_t fetch_url(const char *url, bool listing, const char *target, ui
         esp_http_client_cleanup(http);
         char hash[65];
         uint64_t bytes = 0;
-        if (e == ESP_OK)
+        if (e == ESP_OK && (!listing || expected_sha || actual_sha || actual_bytes))
             e = document_store_hash_file(target, hash, &bytes);
         if (e == ESP_OK && expected_sha && strcmp(hash, expected_sha)) {
             fail_notice(ui_message(UI_MSG("云端正文或图片校验不一致，请重新下载")), ui_message(UI_MSG("内容校验失败")));
@@ -493,35 +492,19 @@ static esp_err_t fetch_url(const char *url, bool listing, const char *target, ui
     }
     return ESP_FAIL;
 }
-static bool paths(void) {
-    char encoded[724];
-    if (!cloud_encode_path(s_config.folder, encoded, sizeof(encoded)))
+static bool paths(const char *folder) {
+    char encoded[724] = "";
+    const char *slash = *folder ? "/" : "";
+    if (*folder && !cloud_encode_path(folder, encoded, sizeof(encoded)))
         return false;
-    if (ui_snprintf(s_base_url, sizeof(s_base_url), "https://dav.jianguoyun.com/dav/%s/", encoded) >=
+    if (ui_snprintf(s_base_url, sizeof(s_base_url), "https://dav.jianguoyun.com/dav/%s%s", encoded, slash) >=
         (int)sizeof(s_base_url))
         return false;
-    if (ui_snprintf(s_folder_path, sizeof(s_folder_path), "/dav/%s/", s_config.folder) >=
-        (int)sizeof(s_folder_path))
+    if (ui_snprintf(s_folder_path, sizeof(s_folder_path), "/dav/%s%s", folder, slash) >= (int)sizeof(s_folder_path))
         return false;
     char key[1024];
     int n = ui_snprintf(key, sizeof(key), "%s\n%s", s_base_url, s_config.account);
     return n > 0 && (size_t)n < sizeof(key) && document_store_hash_bytes(key, n, s_scope);
-}
-static uint64_t entry_date(const cloud_dav_entry_t *item) {
-    if (item->created_ms)
-        return item->created_ms;
-    char day[4], month[4], iso[25];
-    unsigned d, y, h, m, s;
-    static const char *months = "JanFebMarAprMayJunJulAugSepOctNovDec";
-    if (sscanf(item->modified, "%3s, %u %3s %u %u:%u:%u GMT", day, &d, month, &y, &h, &m, &s) != 7)
-        return 0;
-    const char *p = strstr(months, month);
-    if (!p || (p - months) % 3)
-        return 0;
-    ui_snprintf(iso, sizeof(iso), "%04u-%02u-%02uT%02u:%02u:%02uZ", y, (unsigned)((p - months) / 3 + 1), d, h, m,
-             s);
-    uint64_t value = 0;
-    return cloud_timestamp(iso, &value) ? value : 0;
 }
 static int order(const void *a, const void *b) {
     const cloud_entry_t *x = a, *y = b;
@@ -533,7 +516,7 @@ static void onedrive_retry_notice(void) {
     notice(ui_message(UI_MSG("OneDrive 连接暂时失败，正在重试…")), ui_message(UI_MSG("正在重试连接…")));
 }
 
-static esp_err_t fetch_onedrive(const char *path, const char *id, const char *target, uint64_t limit,
+static esp_err_t fetch_onedrive(const char *path, const char *id, bool report_progress, const char *target, uint64_t limit,
                                uint64_t expected, const char *expected_sha, const char *etag,
                                char actual_sha[65], uint64_t *actual_bytes) {
     char *buffers = malloc(2 * ONEDRIVE_URL_MAX);
@@ -556,7 +539,7 @@ static esp_err_t fetch_onedrive(const char *path, const char *id, const char *ta
         }
         phase = "onedrive-body";
         for (unsigned hop = 0; ; ++hop) {
-            e = fetch_url(url, false, target, limit, expected, expected_sha, NULL, actual_sha,
+            e = fetch_url(url, false, report_progress, target, limit, expected, expected_sha, NULL, actual_sha,
                           actual_bytes, &response);
             status = response.status;
             if (e == ESP_OK || status < 300 || status > 399 || cancelled()) break;
@@ -595,12 +578,12 @@ static esp_err_t fetch_onedrive(const char *path, const char *id, const char *ta
     return cancelled() ? ESP_ERR_INVALID_STATE : e;
 }
 
-static esp_err_t fetch(const char *path, bool listing, const char *target, uint64_t limit, uint64_t expected,
+static esp_err_t fetch(const char *path, bool listing, bool report_progress, const char *target, uint64_t limit, uint64_t expected,
                        const char *expected_sha, const char *etag, char actual_sha[65],
                        uint64_t *actual_bytes, const char *id) {
     if (s_service == CLOUD_ONEDRIVE)
-        return listing ? ESP_ERR_INVALID_ARG : fetch_onedrive(path, id, target, limit, expected, expected_sha,
-                                                             etag, actual_sha, actual_bytes);
+        return listing ? ESP_ERR_INVALID_ARG : fetch_onedrive(path, id, report_progress, target, limit, expected,
+                                                             expected_sha, etag, actual_sha, actual_bytes);
     char encoded[724], url[1748];
     if (*path && !cloud_encode_path(path, encoded, sizeof(encoded)))
         return ESP_ERR_INVALID_ARG;
@@ -608,7 +591,7 @@ static esp_err_t fetch(const char *path, bool listing, const char *target, uint6
         encoded[0] = 0;
     if (ui_snprintf(url, sizeof(url), "%s%s", s_base_url, encoded) >= (int)sizeof(url))
         return ESP_ERR_INVALID_SIZE;
-    return fetch_url(url, listing, target, limit, expected, expected_sha, etag, actual_sha, actual_bytes, NULL);
+    return fetch_url(url, listing, report_progress, target, limit, expected, expected_sha, etag, actual_sha, actual_bytes, NULL);
 }
 
 static void onedrive_show_code(const char *code, const char *site) {
@@ -619,11 +602,30 @@ static void onedrive_show_code(const char *code, const char *site) {
     xSemaphoreGive(s_lock);
 }
 
+static void publish_catalog(cloud_entry_t *catalog, size_t count, size_t total, bool folders, bool partial) {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!cancelled()) {
+        cloud_entry_t *previous = s_entries;
+        s_entries = catalog;
+        s_status.count = count;
+        s_status.folders_ready = folders;
+        s_status.listing_total = total;
+        s_status.listing_ready = !folders;
+        s_status.listing_partial = partial;
+        ++s_status.revision;
+        catalog = previous;
+    }
+    xSemaphoreGive(s_lock);
+    free(catalog);
+}
+
 static esp_err_t list_onedrive(bool folders) {
-    cloud_entry_t *catalog = heap_caps_calloc(CLOUD_ENTRY_MAX, sizeof(*catalog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    cloud_entry_t *catalog = heap_caps_calloc(ONEDRIVE_ENTRY_MAX, sizeof(*catalog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!catalog) return ESP_ERR_NO_MEM;
     size_t count = 0;
-    esp_err_t e = onedrive_list(s_config.folder, folders, catalog, &count, cancelled);
+    int status;
+    esp_err_t e = onedrive_list(s_config.folder, folders, catalog, &count, &status,
+                               cancelled, onedrive_retry_notice);
     if (e == ESP_OK) {
         for (size_t i = 0; i < count && !folders; ++i) {
             if (catalog[i].bytes > sync_file_limit(sync_file_kind(catalog[i].filename))) {
@@ -632,49 +634,70 @@ static esp_err_t list_onedrive(bool folders) {
             }
         }
         qsort(catalog, count, sizeof(*catalog), order);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (!cancelled()) {
-            memcpy(s_entries, catalog, count * sizeof(*catalog));
-            s_status.count = count;
-            s_status.folders_ready = folders;
-            ++s_status.revision;
-        }
-        xSemaphoreGive(s_lock);
+        publish_catalog(catalog, count, count, folders, false);
+        return ESP_OK;
     }
     free(catalog);
+    if (cancelled()) return e;
+    network_diagnostic("onedrive-list", e, status, 0, 0, 0, 0, 0);
+    if (e == ESP_ERR_INVALID_SIZE) {
+        fail_notice(ui_message(UI_MSG("OneDrive 目录过大，请选择较小的文件夹")), ui_message(UI_MSG("目录过大")));
+    } else if (status == 429) {
+        fail_notice(ui_message(UI_MSG("OneDrive 限制访问，请稍后重试")), ui_message(UI_MSG("访问受限，稍后重试")));
+    } else if (e == ESP_ERR_NOT_FOUND) {
+        fail_notice(ui_message(UI_MSG("同步文件夹不存在，请检查设置")), ui_message(UI_MSG("同步文件夹不存在")));
+    } else if (e != ESP_ERR_NOT_ALLOWED) {
+        char detail[160];
+        const char *step = ui_message(UI_MSG("读取 OneDrive 目录"));
+        if (status && status != 200)
+            ui_snprintf(detail, sizeof(detail), ui_message(UI_MSG("%s失败（HTTP %d）")), step, status);
+        else
+            ui_snprintf(detail, sizeof(detail), ui_message(UI_MSG("%s失败（%s）")), step, esp_err_to_name(e));
+        fail_notice(detail, ui_message(UI_MSG("读取失败，请重试")));
+    }
     return e;
 }
 
-static esp_err_t list_cloud(void) {
+static esp_err_t cloud_listing_limit(void) {
+    fail_notice(ui_message(UI_MSG("同步文件夹过大，请拆分")), ui_message(UI_MSG("目录过大")));
+    return ESP_ERR_INVALID_SIZE;
+}
+
+static esp_err_t list_cloud(bool folders) {
     char file[256];
-    ui_snprintf(file, sizeof(file), CLOUD_CACHE "/%s-listing.xml", s_scope);
+    ui_snprintf(file, sizeof(file), CLOUD_CACHE "/%s-listing.xml", folders ? "browse" : s_scope);
     notice(ui_message(UI_MSG("正在读取坚果云目录…")), ui_message(UI_MSG("正在读取目录…")));
-    esp_err_t e = fetch("", true, file, CLOUD_XML_MAX, UINT64_MAX, NULL, NULL, NULL, NULL, NULL);
+    esp_err_t e = fetch("", true, false, file, CLOUD_XML_MAX, UINT64_MAX, NULL, NULL, NULL, NULL, NULL);
+    if (e == ESP_ERR_INVALID_SIZE)
+        return cloud_listing_limit();
     if (e != ESP_OK)
         return e;
-    cloud_dav_entry_t *rows =
-        heap_caps_calloc(CLOUD_ENTRY_MAX, sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     FILE *f = fopen(file, "rb");
-    size_t count = 0;
-    bool truncated = false;
-    if (!rows || !f) {
-        free(rows);
-        if (f)
-            fclose(f);
-        return ESP_ERR_NO_MEM;
-    }
-    e = cloud_dav_parse(f, s_folder_path, rows, CLOUD_ENTRY_MAX, &count, &truncated);
+    if (!f)
+        return ESP_FAIL;
+    size_t capacity = folders ? CLOUD_DAV_ENTRY_MAX : CLOUD_DAV_RECENT_MAX;
+    cloud_dav_entry_t *rows = heap_caps_calloc(capacity, sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    cloud_dav_listing_t listing;
+    e = rows ? cloud_dav_parse(f, s_folder_path, rows, capacity, folders, &listing) : ESP_ERR_NO_MEM;
     fclose(f);
-    if (e != ESP_OK || truncated) {
-        fail_notice(ui_message(UI_MSG("目录过大或不完整，请拆分同步文件夹")), ui_message(UI_MSG("目录过大或不完整")));
+    if (folders)
+        unlink(file);
+    if (e != ESP_OK) {
         free(rows);
-        return ESP_ERR_INVALID_SIZE;
+        if (e == ESP_ERR_INVALID_SIZE)
+            return cloud_listing_limit();
+        if (e == ESP_ERR_INVALID_RESPONSE) {
+            network_diagnostic("listing-parse", e, 207, 0, 0, 0, 0, 0);
+            fail_notice(ui_message(UI_MSG("目录读取不完整，请重试")), ui_message(UI_MSG("目录读取不完整")));
+        }
+        return e;
     }
-    // 完成整次读取后才交换目录；失败/取消保留上次列表。
-    // Publish only a complete listing; failure/cancellation keeps the previous catalog.
-    cloud_entry_t *catalog =
-        heap_caps_calloc(CLOUD_ENTRY_MAX, sizeof(*catalog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!catalog) {
+    // 校验完响应再交换目录，单次结果可能被服务端截断。/ Validate the response before publishing; the server may cap the result.
+    const size_t count = listing.count;
+    cloud_entry_t *catalog = count
+        ? heap_caps_calloc(count, sizeof(*catalog), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+        : NULL;
+    if (count && !catalog) {
         free(rows);
         return ESP_ERR_NO_MEM;
     }
@@ -686,28 +709,20 @@ static esp_err_t list_cloud(void) {
         entry.selectable = true;
         ui_snprintf(entry.name, sizeof(entry.name), "%s", entry.href);
         ui_snprintf(entry.filename, sizeof(entry.filename), "%s", entry.href);
-        entry.date_ms = entry_date(&rows[i]);
+        entry.date_ms = rows[i].date_ms;
         entry.date_fallback = rows[i].date_fallback;
         time_t t = entry.date_ms / 1000;
         struct tm tm;
         if (entry.date_ms && gmtime_r(&t, &tm))
             strftime(entry.date, sizeof(entry.date), "%Y-%m-%dT%H:%M:%SZ", &tm);
-        if (entry.bytes > sync_file_limit(sync_file_kind(entry.filename))) {
+        if (!folders && entry.bytes > sync_file_limit(sync_file_kind(entry.filename))) {
             entry.selectable = false;
             ui_snprintf(entry.error, sizeof(entry.error), "%s", ui_message(UI_MSG("文件超过大小上限")));
         }
         catalog[i] = entry;
     }
-    if (!cancelled()) {
-        qsort(catalog, count, sizeof(*catalog), order);
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        memcpy(s_entries, catalog, count * sizeof(*catalog));
-        s_status.count = count;
-        ++s_status.revision;
-        xSemaphoreGive(s_lock);
-    }
-    free(catalog);
     free(rows);
+    publish_catalog(catalog, count, listing.total_items, folders, listing.partial);
     return cancelled() ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
 
@@ -753,7 +768,7 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
     char body_sha[65];
     uint64_t body_bytes = 0;
     phase = ui_message(UI_MSG("下载文件"));
-    e = fetch(entry->href, false, DOCUMENT_SYNC_STAGE "/body", sync_file_limit(kind),
+    e = fetch(entry->href, false, true, DOCUMENT_SYNC_STAGE "/body", sync_file_limit(kind),
               entry->bytes, NULL, entry->etag, body_sha, &body_bytes, entry->remote_id);
     if (e == ESP_OK && md) {
         phase = ui_message(UI_MSG("解析图片链接"));
@@ -766,7 +781,7 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
         uint64_t bytes;
         ui_snprintf(relative, sizeof(relative), "attachments/%s", assets[i].name);
         ui_snprintf(path, sizeof(path), DOCUMENT_SYNC_STAGE "/attachments/%s", assets[i].name);
-        e = fetch(relative, false, path, 17 * 1024 * 1024, UINT64_MAX, NULL, NULL, sha, &bytes, NULL);
+        e = fetch(relative, false, false, path, 17 * 1024 * 1024, UINT64_MAX, NULL, NULL, sha, &bytes, NULL);
         if (e == ESP_OK) {
             total += bytes;
             if (total > 32 * 1024 * 1024)
@@ -781,7 +796,7 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
         phase = ui_message(UI_MSG("复核文件版本"));
         message(ui_message(UI_MSG("正在复核文件版本…")));
         const char *verification = CLOUD_CACHE "/verify-body.part";
-        e = fetch(entry->href, false, verification, sync_file_limit(kind), body_bytes, body_sha, entry->etag, NULL,
+        e = fetch(entry->href, false, false, verification, sync_file_limit(kind), body_bytes, body_sha, entry->etag, NULL,
                   NULL, entry->remote_id);
         (void)unlink(verification);
     }
@@ -873,7 +888,7 @@ static void worker(void *argument) {
             fail_notice(ui_message(UI_MSG("TF卡同步恢复未完成，原文件已保留")), ui_message(UI_MSG("TF卡恢复未完成")));
     }
     if (e == ESP_OK && !cancelled() && !download && action != CLOUD_AUTHORIZE)
-        e = s_service == CLOUD_ONEDRIVE ? list_onedrive(action == CLOUD_FOLDERS) : list_cloud();
+        e = s_service == CLOUD_ONEDRIVE ? list_onedrive(action == CLOUD_FOLDERS) : list_cloud(action == CLOUD_FOLDERS);
     if (e == ESP_OK && download) {
         cloud_status_t initial;
         cloud_get_status(&initial);
@@ -892,7 +907,12 @@ static void worker(void *argument) {
                 break;
             }
             s_notice_error = false;
-            message(entry.filename);
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            ui_snprintf(s_status.message, sizeof(s_status.message), "%s", entry.filename);
+            s_status.bytes_done = 0;
+            s_status.bytes_total = entry.bytes;
+            ++s_status.revision;
+            xSemaphoreGive(s_lock);
             e = download_one(&entry);
             xSemaphoreTake(s_lock, portMAX_DELAY);
             if (e == ESP_OK) {
@@ -934,7 +954,12 @@ static void worker(void *argument) {
     else if (!download && e == ESP_OK) {
         char label[96];
         ui_snprintf(label, sizeof(label), ui_message(UI_MSG("目录已读取，共%u项内容")), final.count);
-        notice(final.count ? ui_message(UI_MSG("目录已读取，请勾选需要下载的内容")) : ui_message(UI_MSG("同步文件夹中还没有可读内容")), label);
+        if (final.listing_partial)
+            notice(ui_message(UI_MSG("仅显示坚果云已返回的文件")), ui_message(UI_MSG("云端目录未全部返回")));
+        else {
+            const char *detail = final.count ? "" : UI_MSG("同步文件夹中还没有可读内容");
+            notice(ui_message(detail), label);
+        }
     } else if (download && !s_session_fatal && (final.failed || (!s_notice_error && e == ESP_OK))) {
         char result[96];
         ui_snprintf(result, sizeof(result), ui_message(UI_MSG("同步完成：成功%u项，失败%u项")), final.done, final.failed);
@@ -953,7 +978,8 @@ static void worker(void *argument) {
 }
 static esp_err_t begin(cloud_action_t action, const char *folder) {
     const bool download = action == CLOUD_DOWNLOAD;
-    const bool uses_card = action == CLOUD_LIST || download;
+    const bool uses_card = action == CLOUD_LIST || download ||
+                           (s_service == CLOUD_NUTSTORE && action == CLOUD_FOLDERS);
     app_time_service_stop();
     if (!init())
         return ESP_ERR_NO_MEM;
@@ -973,12 +999,19 @@ static esp_err_t begin(cloud_action_t action, const char *folder) {
         if (folder) strlcpy(s_config.folder, folder, sizeof(s_config.folder));
         else onedrive_folder(s_config.folder);
     }
-    if (config_error != ESP_OK) { clear_secret(&s_config, sizeof(s_config)); return config_error; }
+    if (config_error != ESP_OK) {
+        clear_secret(&s_config, sizeof(s_config));
+        fail_notice(ui_message(UI_MSG("设置读取失败，请重试")), ui_message(UI_MSG("读取失败，请重试")));
+        return config_error;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_status.configured = s_service == CLOUD_ONEDRIVE ? onedrive_linked() : cloud_config_valid(&s_config, true);
-    if (!uses_card) {
+    if (action == CLOUD_FOLDERS || !uses_card) {
         s_status.count = 0;
         s_status.folders_ready = false;
+        s_status.listing_ready = false;
+        s_status.listing_total = 0;
+        s_status.listing_partial = false;
     }
     ui_snprintf(s_status.folder, sizeof(s_status.folder), "%s", s_config.folder);
     s_status.total = 0;
@@ -1011,7 +1044,7 @@ static esp_err_t begin(cloud_action_t action, const char *folder) {
         s_status.total = selected;
         xSemaphoreGive(s_lock);
     }
-    if (s_service == CLOUD_NUTSTORE && !paths()) {
+    if (s_service == CLOUD_NUTSTORE && !paths(folder ? folder : s_config.folder)) {
         clear_secret(&s_config, sizeof(s_config));
         return ESP_ERR_INVALID_ARG;
     }
@@ -1077,13 +1110,17 @@ static esp_err_t begin(cloud_action_t action, const char *folder) {
 void cloud_use_service(cloud_service_t service) {
     cloud_close();
     if (!init()) return;
+    cloud_entry_t *catalog = NULL;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (service != s_service || service == CLOUD_ONEDRIVE) {
+        catalog = s_entries;
+        s_entries = NULL;
         unsigned revision = s_status.revision + 1u;
         s_status = (cloud_status_t){.revision = revision};
     }
     s_service = service;
     xSemaphoreGive(s_lock);
+    free(catalog);
 }
 
 esp_err_t cloud_onedrive_authorize(void) {
@@ -1095,6 +1132,25 @@ esp_err_t cloud_onedrive_browse(const char *folder) {
     if (s_service != CLOUD_ONEDRIVE) return ESP_ERR_INVALID_STATE;
     if (!folder || (*folder && !cloud_relative_path(folder))) return ESP_ERR_INVALID_ARG;
     return begin(CLOUD_FOLDERS, folder);
+}
+
+esp_err_t cloud_nutstore_browse(const char *folder) {
+    if (s_service != CLOUD_NUTSTORE) return ESP_ERR_INVALID_STATE;
+    if (!folder || (*folder && !cloud_relative_path(folder))) return ESP_ERR_INVALID_ARG;
+    return begin(CLOUD_FOLDERS, folder);
+}
+
+esp_err_t cloud_nutstore_save_folder(const char *folder) {
+    if (!cloud_relative_path(folder)) return ESP_ERR_INVALID_ARG;
+    cloud_close();
+    cloud_config_t cfg;
+    esp_err_t e = cloud_config_load_checked(&cfg);
+    if (e == ESP_OK) {
+        strlcpy(cfg.folder, folder, sizeof(cfg.folder));
+        e = cloud_config_save(&cfg);
+    }
+    clear_secret(&cfg, sizeof(cfg));
+    return e;
 }
 
 esp_err_t cloud_refresh(void) {
@@ -1126,4 +1182,21 @@ void cloud_close(void) {
         s_owned_network = false;
     }
     clear_secret(&s_config, sizeof(s_config));
+}
+
+void cloud_leave(void) {
+    cloud_close();
+    if (!s_lock)
+        return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cloud_entry_t *catalog = s_entries;
+    s_entries = NULL;
+    s_status.count = 0;
+    s_status.folders_ready = false;
+    s_status.listing_ready = false;
+    s_status.listing_total = 0;
+    s_status.listing_partial = false;
+    ++s_status.revision;
+    xSemaphoreGive(s_lock);
+    free(catalog);
 }

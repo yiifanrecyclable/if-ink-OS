@@ -41,6 +41,8 @@ typedef struct {
     uint32_t table_cell; ///< Markdown 行的首单元格下标 / First cell of a Markdown row
     uint16_t table_columns, table_id; ///< 列数与非零表格编号 / Column count and nonzero table identity
     bool table_header; ///< Markdown 表头行 / Markdown header row
+    bool small_caption; ///< 用小字号绘制的独立说明块 / Separate caption in smaller type
+    uint16_t toc_entry; ///< One-based authored EPUB entry at this block
 } blk_t;
 
 /// Markdown 单元格借用归一化正文区间，允许空内容。/ Markdown cell range in normalized text, including empty cells.
@@ -49,6 +51,7 @@ typedef struct { size_t offset, len; uint8_t align; } markdown_cell_t;
 enum { TEXT_STYLE_BOLD = 1, TEXT_STYLE_ITALIC = 2, TEXT_STYLE_HIGHLIGHT = 4 };
 /// 非重叠有序文字样式区间，偏移沿用归一化 UTF-8。/ Ordered nonoverlapping style runs in normalized UTF-8.
 typedef struct { size_t offset, len; uint8_t flags; } text_style_t;
+typedef struct { size_t start, end; } book_text_range_t;
 
 /// 区间使用归一化 UTF-8 字节偏移。/ Range uses normalized UTF-8 byte offsets.
 typedef struct {
@@ -104,6 +107,7 @@ typedef bool (*html_note_image_probe_fn)(void *ctx, const char *path, unsigned m
 typedef struct {
     const char *anchor;
     size_t source_offset, text_offset;
+    uint16_t entry; ///< One-based index in the EPUB navigation table
 } html_toc_target_t;
 esp_err_t html_to_blocks_with_toc(const char *html, size_t len, const char *css, size_t css_len,
                                  const char *anchor, size_t source_offset, size_t *anchor_offset,

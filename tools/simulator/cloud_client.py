@@ -5,7 +5,7 @@ Passwords live in macOS Keychain; only explicit settings backups contain plainte
 """
 from __future__ import annotations
 from pathlib import Path
-import base64,ctypes,shutil,datetime,email.utils,hashlib,http.client,json,os,ssl,subprocess,threading,time,unicodedata,urllib.error,urllib.parse,urllib.request
+import base64,ctypes,shutil,hashlib,http.client,json,os,ssl,subprocess,threading,time,unicodedata,urllib.error,urllib.parse,urllib.request
 ROOT=Path(__file__).resolve().parents[2]
 BUILD=ROOT/'build/simulator'
 CARD=ROOT.parent/'TF卡'
@@ -104,13 +104,6 @@ class NativeBridge:
         if result.get('error'):raise CloudError('本地校验或恢复失败，原文件和备份已保留。')
         return result
 
-def stamp(value):
-    if not value:return 0
-    try:return int(datetime.datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()*1000)
-    except (ValueError,OverflowError):
-        try:return int(email.utils.parsedate_to_datetime(value).timestamp()*1000)
-        except (ValueError,TypeError,OverflowError):return 0
-
 def etag_version(etag):
     # Nutstore DAV and GET expose opaque tokens without HTTP's surrounding quotes.
     # 裸串可比较版本；弱或非法串不作为条件标记，下载仍可二次核对正文。
@@ -150,10 +143,15 @@ class DavClient:
         self.check();now=time.time();self.requests=[t for t in self.requests if t>now-1800]
         if len(self.requests)>=450:raise CloudError('本工具已达到本轮访问预算，请稍后继续。',fatal=True,indicator='访问受限，稍后重试')
         self.requests.append(now);tmp=self.budget_file.with_suffix('.part');tmp.write_text(json.dumps(self.requests));os.chmod(tmp,0o600);tmp.replace(self.budget_file)
-    def request(self,method,path,destination,maximum,*,expected=None,sha=None,headers=None):
+    def request(self,method,path,destination,maximum,*,expected=None,sha=None,headers=None,browse=None,report_progress=False):
         if method not in ('GET','PROPFIND'):raise CloudError('下载客户端仅允许读取。')
         if path:relative(path)
-        url=self.base+urllib.parse.quote(path,safe='/');headers={'Authorization':self.auth,'Accept-Encoding':'identity',**(headers or {})}
+        base = self.base
+        if method == 'PROPFIND' and browse is not None:
+            base = 'https://dav.jianguoyun.com/dav/'
+            if browse:
+                base += urllib.parse.quote(relative(browse), safe='/') + '/'
+        url=base+urllib.parse.quote(path,safe='/');headers={'Authorization':self.auth,'Accept-Encoding':'identity',**(headers or {})}
         if method=='PROPFIND':headers.update({'Depth':'1','Content-Type':'application/xml; charset=utf-8'})
         for retry in range(3):
             self.budget();request=urllib.request.Request(url,data=PROPFIND if method=='PROPFIND' else None,headers=headers,method=method)
@@ -189,7 +187,8 @@ class DavClient:
                             if not block:break
                             count+=len(block)
                             if count>maximum or (expected is not None and count>expected):raise CloudError('下载内容超过清单上限，原内容已保留。')
-                            output.write(block);digest.update(block);self.progress(bytes_done=count,bytes_total=expected or declared or 0)
+                            output.write(block);digest.update(block)
+                            if report_progress:self.progress(bytes_done=count,bytes_total=expected or declared or 0)
                         output.flush();os.fsync(output.fileno())
                 except (http.client.HTTPException,TimeoutError,OSError):raise CloudError('下载中断，原内容已保留，请检查网络。',indicator='下载连接中断') from None
                 self.check()
@@ -200,17 +199,26 @@ class DavClient:
         self.progress(message=f'正在读取{self.config["folder"]}目录…');file=self.cache/'listing.xml'
         self.request('PROPFIND','',file,512*1024)
         parsed=self.bridge.require('listing',file,self.decoded_folder)
-        if parsed.get('truncated'):raise CloudError('目录条目过多或可能未完整，请拆分同步文件夹（最多96项可读内容）。')
+        self.listing_partial = bool(parsed['truncated'])
+        self.listing_total = parsed['total_items']
         items=[];rows=parsed['entries']
         for number,row in enumerate(rows,1):
             self.check();self.progress(message=f'正在检查内容 {number}/{len(rows)}')
             item={'href':row['href'],'etag':row['etag'],'manifest':row['manifest'],'selected':False,'selectable':True,'error':'','bytes':row['bytes']}
-            date=row['created_at'] or row['modified'];item.update(name=row['href'],filename=row['href'],date=date,date_ms=stamp(date),date_fallback=not bool(row['created_at']))
+            date=row['created_at'] if row['date_fallback'] else row['modified']
+            item.update(name=row['href'],filename=row['href'],date=date,date_ms=row['date_ms'],date_fallback=row['date_fallback'])
             _,limit=file_policy(row['href'])
             if row['bytes']>limit:item.update(selectable=False,error='超过本阶段单文件大小限制。')
             items.append(item)
         items.sort(key=lambda item:(-item['date_ms'],item['name']))
         return items
+    def folders(self, folder):
+        file = self.cache/'folders.xml'
+        self.request('PROPFIND', '', file, 512*1024, browse=folder)
+        decoded = '/dav/' + (folder + '/' if folder else '')
+        parsed = self.bridge.require('folders', file, decoded)
+        return [row['href'] for row in parsed['entries']], parsed['truncated']
+
     def download_one(self,item):
         self.check();assets=[]
         if item.get('manifest') or item['href']!=item['filename']:raise CloudError('旧版推送请使用新版插件重新发送。')
@@ -219,7 +227,8 @@ class DavClient:
         if shutil.disk_usage(CARD).free<item['bytes']*2+17*1024*1024:raise CloudError('TF卡剩余空间不足，请先清理空间。')
         with self.storage_lock:self.bridge.require('prepare')
         try:
-            body_result=self.request('GET',item['href'],STAGE/'body',limit,expected=item['bytes'],headers={'If-Match':item['etag']} if strong(item['etag']) else {})
+            body_result=self.request('GET',item['href'],STAGE/'body',limit,expected=item['bytes'],
+                                     headers={'If-Match':item['etag']} if strong(item['etag']) else {},report_progress=True)
             if etag_version(item['etag']) and etag_version(body_result['etag']) and not same_version(item['etag'],body_result['etag']):raise CloudError('云端文件版本已变化，请刷新目录。')
             if item['filename'].lower().endswith('.md'):
                 links=self.bridge.require('links')['names'];total=0
@@ -254,8 +263,10 @@ class CloudController:
             else:self.config={**config_valid(value['account'],value['folder']),'configured':bool(value.get('configured'))}
         except (OSError,ValueError,KeyError,TypeError,CloudError):pass
         self.entries=[];self.cancel=threading.Event();self.thread=None;self.revision=0;self.status={'busy':False,'indicator':'待读取目录' if self.config['configured'] else '未配置账号','message':'请点刷新读取目录。' if self.config['configured'] else '请先配置坚果云账号和应用密码。','done':0,'total':0,'failed':0,'bytes_done':0,'bytes_total':0}
+        self.folder_picker = None
+
     def snapshot(self):
-        with self.lock:return {**self.status,'revision':self.revision,'configured':self.config['configured'],'folder':self.config['folder'],'account':self.config['account'],'count':len(self.entries),'cancel_requested':self.cancel.is_set(),'entries':[{k:v for k,v in item.items() if not k.startswith('_')} for item in self.entries]}
+        with self.lock:return {**self.status,'revision':self.revision,'configured':self.config['configured'],'folder':self.config['folder'],'account':self.config['account'],'count':len(self.entries),'cancel_requested':self.cancel.is_set(),'folder_picker':self.folder_picker,'entries':[{k:v for k,v in item.items() if not k.startswith('_')} for item in self.entries]}
     def update(self,**fields):
         with self.lock:self.status.update(fields);self.revision+=1
     def configure(self,data):
@@ -266,11 +277,12 @@ class CloudController:
         if secret:keychain.save(config['account'],secret)
         elif not keychain.get(config['account']):raise CloudError('首次配置需要填写坚果云应用密码。')
         self.config={**config,'configured':True};temporary=self.config_file.with_suffix('.part');temporary.write_text(json.dumps(self.config,ensure_ascii=False));os.chmod(temporary,0o600);temporary.replace(self.config_file)
-        self.entries=[];self.update(indicator='待读取目录',message='已保存到Mac钥匙串，可开始读取目录。');return self.snapshot()
+        self.folder_picker = None
+        self.entries=[];self.update(listing_ready=False, listing_total=0, listing_partial=False, indicator='待读取目录',message='已保存到Mac钥匙串，可开始读取目录。');return self.snapshot()
     def forget(self):
         if self.status['busy']:raise CloudError('请先取消正在进行的同步。')
         if self.config['account']:self.keychain_factory().forget(self.config['account'])
-        self.config_file.unlink(missing_ok=True);self.config={'folder':'PicoBox','account':'','configured':False};self.entries=[];self.update(indicator='未配置账号',message='已移除本工具的坚果云配置。');return self.snapshot()
+        self.config_file.unlink(missing_ok=True);self.config={'folder':'PicoBox','account':'','configured':False};self.entries=[];self.update(listing_ready=False, listing_total=0, listing_partial=False, indicator='未配置账号',message='已移除本工具的坚果云配置。');return self.snapshot()
     def backup_export(self):
         # 用户保存配置时读取，交给原生备份编码器；不加入公开快照。/ Read for explicit backup only, never public snapshots.
         with self.lock:
@@ -299,7 +311,7 @@ class CloudController:
             elif self.config['account']:keychain.forget(self.config['account'])
             self.config={'folder':folder,'account':account,'configured':bool(account and secret)}
             temporary=self.config_file.with_suffix('.part');temporary.write_text(json.dumps(self.config,ensure_ascii=False));os.chmod(temporary,0o600);temporary.replace(self.config_file)
-            self.entries=[];self.update(indicator='待读取目录' if self.config['configured'] else '未配置账号',message='坚果云配置已从设置备份恢复。')
+            self.entries=[];self.update(listing_ready=False, listing_total=0, listing_partial=False, indicator='待读取目录' if self.config['configured'] else '未配置账号',message='坚果云配置已从设置备份恢复。')
     def toggle(self,index):
         with self.lock:
             if self.status['busy']:return
@@ -314,18 +326,62 @@ class CloudController:
             if download and not selected:raise CloudError('请先勾选需要下载的内容。')
             names=[item['filename'].casefold() for item in selected]
             if len(set(names))!=len(names):raise CloudError('所选内容有同名文件，请一次只勾选其中一篇。')
+            self.folder_picker = None
             self.cancel=threading.Event();self.update(busy=True,indicator='正在同步…' if download else '正在读取目录…',message='准备连接坚果云…',done=0,total=len(selected),failed=0,bytes_done=0,bytes_total=0)
             self.thread=threading.Thread(target=self.worker,args=(download,selected),daemon=True);self.thread.start()
-    def worker(self,download,selected):
+    def browse_folder(self, folder):
+        folder = relative(folder) if folder else ''
+        with self.lock:
+            if self.status['busy'] or not self.config['configured']:
+                raise CloudError('请先完成配置或等待当前操作结束。')
+            self.folder_picker = {'path':folder,'ready':False,'entries':[],'partial':False}
+            self.cancel=threading.Event()
+            self.update(busy=True, message='正在读取坚果云目录…')
+            self.thread=threading.Thread(target=self.worker,args=(False,[],folder),daemon=True)
+            self.thread.start()
+
+    def select_folder(self, folder, *, refresh=True):
+        with self.lock:
+            if (self.status['busy'] or not self.folder_picker or not self.folder_picker['ready']
+                    or not folder or folder != self.folder_picker['path']):
+                raise CloudError('请选择已读取的文件夹。')
+            self.configure({**self.config, 'folder':folder})
+            if refresh:
+                self.start()
+
+    def dismiss_folder_picker(self):
+        with self.lock:
+            if not self.folder_picker:
+                return
+            self.folder_picker = None
+            if self.status['busy']:
+                self.request_cancel()
+            else:
+                self.update(message='')
+
+    def worker(self,download,selected,browse=None):
         client=None
         try:
             secret=self.keychain_factory().get(self.config['account'])
             if not secret:raise CloudError('钥匙串中没有应用密码，请重新保存配置。',indicator='请重新配置应用密码')
             client=self.client_factory(self.config,secret,self.cancel,self.update,storage_lock=self.storage_lock);secret=None
-            if not download:
+            if browse is not None:
+                entries, partial = client.folders(browse)
+                with self.lock:
+                    if self.folder_picker is not None and not self.cancel.is_set():
+                        self.folder_picker = {'path':browse,'ready':True,'entries':entries,'partial':partial}
+            elif not download:
                 entries=client.listing()
-                with self.lock:self.entries=entries
-                self.update(indicator=f'目录已读取，共{len(entries)}项内容',message='目录已读取，请勾选需要下载的内容。' if entries else '同步文件夹中还没有可读内容。')
+                partial = getattr(client, 'listing_partial', False)
+                with self.lock:
+                    self.entries = entries
+                    self.update(listing_ready=True, listing_total=getattr(client, 'listing_total', len(entries)),
+                                listing_partial=partial)
+                if partial:
+                    self.update(indicator='云端目录未全部返回', message='仅显示坚果云已返回的文件。')
+                else:
+                    message = '' if entries else '同步文件夹中还没有可读内容。'
+                    self.update(indicator=f'目录已读取，共{len(entries)}项内容', message=message)
             else:
                 for number,item in enumerate(selected,1):
                     client.check();self.update(message=f'正在下载 {number}/{len(selected)}：{item["filename"]}',bytes_done=0,bytes_total=item['bytes'])
