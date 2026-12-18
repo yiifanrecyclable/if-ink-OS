@@ -1,8 +1,8 @@
 # if-ink OS
 
-**最新安定版 v0.2.8 · 最新テスト版 v0.2.9-beta.1** — MindReset Read Pico RDP-G01-W 向けの独立ファームウェアです。
+**最新安定版 v0.2.8 · 最新テスト版 v0.2.9-beta.2** — MindReset Read Pico RDP-G01-W 向けの独立ファームウェアです。
 
-[国内サイトとオンラインインストール](https://ifink.revcloud.top/) · [安定版リリース](https://github.com/yiifanrecyclable/if-ink-OS/releases/tag/v0.2.8) · [Beta 1](https://github.com/yiifanrecyclable/if-ink-OS/releases/tag/v0.2.9-beta.1) · [English](README.md) · [简体中文](README.zh-CN.md)
+[国内サイトとオンラインインストール](https://ifink.revcloud.top/) · [安定版リリース](https://github.com/yiifanrecyclable/if-ink-OS/releases/tag/v0.2.8) · [Beta 2](https://github.com/yiifanrecyclable/if-ink-OS/releases/tag/v0.2.9-beta.2) · [English](README.md) · [简体中文](README.zh-CN.md)
 
 - EPUB・TXT・Markdown のオフライン読書。Markdown の表、見出し別サイズ、太字、斜体、ハイライトに対応。
 - Nutstore WebDAV の一覧から MD・TXT・EPUB を選択し、TFカードへ保存。
