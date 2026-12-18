@@ -138,6 +138,8 @@ int ttf_text_width_px(int pixel_height, const char* text);
 int ttf_text_left_bearing_px(int pixel_height, const char* text);
 void ttf_set_weight(int wght);
 int ttf_get_weight(void);
+// Scoped bitmap adjustment for body text. Returns the preceding level.
+int ttf_set_stroke_adjust(int level);
 
 void ttf_font_cache_clear(void);
 void ttf_bench_begin(void);

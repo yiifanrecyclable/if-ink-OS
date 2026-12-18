@@ -27,6 +27,7 @@
 #include "epd_highlevel.h"
 #include "epdiy.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "ota_update.h"
 #include "pmu_selftest.h"
 #include "read_pico_board.h"
@@ -41,7 +42,6 @@
 #include "ui_kit.h"
 #include "vcom_setup.h"
 #ifdef IFINK_WAKE_TIMING_TEST
-#include "esp_timer.h"
 #define WAKE_SCOPE SHELF_PERF_SCOPE
 #else
 #define WAKE_SCOPE(...) ((void)0)
@@ -53,6 +53,7 @@
 
 static const char* TAG = "read_pico";
 
+#ifdef IFINK_WAKE_TONE_TEST
 static bool is_key_resume_boot(bool pmu_ready) {
     if (!pmu_ready || !sleep_resume_pending()) return false;
     const pmu_snapshot_t *pmu = read_pico_pmu_get();
@@ -60,7 +61,6 @@ static bool is_key_resume_boot(bool pmu_ready) {
     return pmu && pmu->status_ok && pmu->wake_reason == PMU_WAKE_REASON_KEY;
 }
 
-#ifdef IFINK_WAKE_TONE_TEST
 static void mark_key_wake(void) {
     // 提示音用于录像与诊断对时。/ The tone aligns diagnostic recordings with the video.
     enum { WAKE_TONE_HZ = 2700, WAKE_TONE_MS = 80 };
@@ -69,7 +69,7 @@ static void mark_key_wake(void) {
 }
 #endif
 
-static void present_wake_notice(EpdiyHighlevelState *hl, uint8_t *fb) {
+static bool present_wake_notice(EpdiyHighlevelState *hl, uint8_t *fb) {
     SHELF_PERF_SCOPE(notice, SP_WAKE_NOTICE, 0, 0);
     const char *lines[] = {"if-ink OS", ui_i18n_english() ? "Starting…" : "启动中"};
     enum { FONT_SIZE = 36, LINE_STEP = 54 };
@@ -78,7 +78,7 @@ static void present_wake_notice(EpdiyHighlevelState *hl, uint8_t *fb) {
     for (int i = 0; i < 2; ++i) {
         int above = 0, below = 0;
         ui_font_measure_line_px(FONT_SIZE, lines[i], &above, &below);
-        if (above + below <= 0) return;
+        if (above + below <= 0) return false;
         baseline[i] = cy - LINE_STEP / 2 + i * LINE_STEP + (above - below) / 2;
     }
     const EpdRect area = {cx - 120, cy - 64, 240, 128};
@@ -90,6 +90,7 @@ static void present_wake_notice(EpdiyHighlevelState *hl, uint8_t *fb) {
     // The validated wallpaper is our baseline. The first complete frame clears even after a failed hint.
     notice.a = 1;
     notice.b = update_display_area_diff_with(hl, &E0470_WAVEFORM, MODE_GL16, area);
+    return notice.b == EPD_DRAW_SUCCESS;
 }
 
 // 主机上电会丢失系统时间；PMU 在主机断电后继续走时。先取实时值再恢复，
@@ -154,9 +155,8 @@ void app_main(void) {
         WAKE_SCOPE(board, SP_WAKE_BOARD, 0, 0);
         if (read_pico_init(&hw) != ESP_OK) return;
     }
-    const bool key_wake = is_key_resume_boot(hw.pmu_ready);
 #ifdef IFINK_WAKE_TONE_TEST
-    if (key_wake) mark_key_wake();
+    if (is_key_resume_boot(hw.pmu_ready)) mark_key_wake();
 #endif
     esp_err_t vcom_status;
     {
@@ -190,8 +190,11 @@ void app_main(void) {
     shelf_perf_event(SP_WAKE_RESUME_RESULT, resume_pending, restored, restored ? (int)resume.tab : -1,
                      boot_pmu && boot_pmu->status_ok ? boot_pmu->wake_reason : -1);
 #endif
+    int64_t home_wake_deadline_us = 0;
     if (restored) {
-        if (key_wake && hw.touch_ready) present_wake_notice(&hl, framebuffer);
+        enum { HOME_WAKE_PREPARE_US = 2500000 };
+        if (hw.touch_ready && present_wake_notice(&hl, framebuffer))
+            home_wake_deadline_us = esp_timer_get_time() + HOME_WAKE_PREPARE_US;
         display_resume_clean_next();
     } else {
         WAKE_SCOPE(splash, SP_WAKE_SPLASH, 0, 0);
@@ -213,9 +216,7 @@ void app_main(void) {
             (void)ttf_font_open_builtin();
             if(app_book_request_open(resume.path))first=app_at(1);
             else {reader_resume=false;app_font_activate_system();}
-        }else{
-            app_font_activate_system();if(restored)first=app_at(resume.tab);
-        }
+        }else app_font_activate_system();
     }
 
     if (!hw.touch_ready) {
@@ -246,5 +247,6 @@ void app_main(void) {
         // Production firmware always enters the product home; factory diagnostics stay outside user navigation.
         .first_app = first,
         .reader_resume = reader_resume,
+        .home_wake_deadline_us = home_wake_deadline_us,
     });
 }

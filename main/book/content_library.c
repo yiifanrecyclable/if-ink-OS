@@ -403,6 +403,81 @@ esp_err_t content_markdown_font_set(const char *path){
     return settings_storage_put_str("if_content","md_font",path);
 }
 
+static bool reader_weight_key(const char *font, char path[CONTENT_MARKDOWN_FONT_BYTES], char key[16]) {
+    if (!font || strnlen(font,CONTENT_MARKDOWN_FONT_BYTES) == CONTENT_MARKDOWN_FONT_BYTES) return false;
+    bool fold = !strncasecmp(font,"/sdcard/",8);
+    uint64_t hash = UINT64_C(14695981039346656037);
+    size_t i=0;
+    for (; font[i]; ++i) {
+        unsigned char c = (unsigned char)font[i];
+        if (fold && c >= 'A' && c <= 'Z') c += 'a'-'A';
+        path[i]=(char)c;
+        hash=(hash^c)*UINT64_C(1099511628211);
+    }
+    path[i]=0;
+    if (!content_markdown_font_valid(path)) return false;
+    snprintf(key,16,"w%014llx",(unsigned long long)(hash & UINT64_C(0x00ffffffffffffff)));
+    return true;
+}
+
+bool content_reader_weight_record_valid(const char *key, const uint8_t *value, size_t bytes) {
+    if (!key || !value || bytes < 3 || bytes > CONTENT_MARKDOWN_FONT_BYTES+1 ||
+        value[0] > CONTENT_WEIGHT_HEAVY || value[bytes-1] ||
+        strnlen((const char *)value+1,bytes-1) != bytes-2) return false;
+    char path[CONTENT_MARKDOWN_FONT_BYTES], expected[16];
+    return reader_weight_key((const char *)value+1,path,expected) &&
+           !strcmp(key,expected) && !strcmp(path,(const char *)value+1);
+}
+
+static esp_err_t read_reader_weight(records_handle_t handle, const char *key, const char *path, uint8_t *weight) {
+    uint8_t value[CONTENT_MARKDOWN_FONT_BYTES+1];
+    size_t bytes=sizeof(value);
+    esp_err_t err=records_get_blob(handle,key,value,&bytes);
+    if (err != ESP_OK) return err;
+    if (!content_reader_weight_record_valid(key,value,bytes) || strcmp(path,(const char *)value+1))
+        return ESP_ERR_INVALID_RESPONSE;
+    *weight=value[0];
+    return ESP_OK;
+}
+
+unsigned content_reader_weight(const char *font) {
+    char path[CONTENT_MARKDOWN_FONT_BYTES], key[16];
+    if (!reader_weight_key(font,path,key)) return CONTENT_WEIGHT_ORIGINAL;
+    records_handle_t handle;
+    uint8_t weight = CONTENT_WEIGHT_ORIGINAL;
+    if (records_open("if_content",NVS_READONLY,&handle) == ESP_OK) {
+        (void)read_reader_weight(handle,key,path,&weight);
+        records_close(handle);
+    }
+    return weight;
+}
+
+esp_err_t content_set_reader_weight(const char *font, unsigned weight) {
+    char path[CONTENT_MARKDOWN_FONT_BYTES], key[16];
+    if (weight > CONTENT_WEIGHT_HEAVY || !reader_weight_key(font,path,key)) return ESP_ERR_INVALID_ARG;
+    records_handle_t handle;
+    record_store_lock();
+    esp_err_t err = records_open("if_content",NVS_READWRITE,&handle);
+    if (err == ESP_OK) {
+        uint8_t previous = CONTENT_WEIGHT_ORIGINAL;
+        err=read_reader_weight(handle,key,path,&previous);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err=ESP_OK;
+        if (err == ESP_OK && previous != weight) {
+            if (weight == CONTENT_WEIGHT_ORIGINAL) {
+                err=records_erase_key(handle,key);
+            } else {
+                uint8_t value[CONTENT_MARKDOWN_FONT_BYTES+1]={(uint8_t)weight};
+                size_t bytes=strlen(path)+1;
+                memcpy(value+1,path,bytes);
+                err=records_set_blob(handle,key,value,bytes+1);
+            }
+        }
+        records_close(handle);
+    }
+    record_store_unlock();
+    return err;
+}
+
 bool content_english_hyphenation(void) {
     records_handle_t handle;
     uint8_t enabled = 1;

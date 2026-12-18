@@ -19,6 +19,7 @@
 #include "ui_menu.h"
 #include "ui_power_dialog.h"
 #include "ui_wallpaper.h"
+#include "app_content_open.h"
 #include "app_font_context.h"
 #include "ui_standard_font.h"
 #include "ui_dictionary_catalog.h"
@@ -335,6 +336,11 @@ int main(int argc, char **argv) {
     else if(!strcmp(argv[1],"loading"))ui_draw_full_image(fb,simulator_loading);
 
     else if(!strcmp(argv[1],"lock-wallpaper")){if(!ui_wallpaper_draw_lock(fb))ui_wallpaper_draw_lock_fallback(fb);}
+    else if(!strcmp(argv[1],"lock-reading")){
+        pages=simulator_book(fb,1,0,atoi(argv[3]),px,argv[2],argc>=11?argv[10]:"");
+        if (!(pages && app_book_draw_reading_cover(fb)) && !ui_wallpaper_draw_lock(fb))
+            ui_wallpaper_draw_lock_fallback(fb);
+    }
     else if(!strcmp(argv[1],"shutdown"))ui_power_final_draw(fb,false);
     else if(!strcmp(argv[1],"restart"))ui_power_final_draw(fb,true);
     else { header("设置"); text(36, 230, 28, "本地阅读测试", 0, EPD_DRAW_ALIGN_LEFT); nav(3); }
@@ -409,9 +415,11 @@ int main(int argc, char **argv) {
     extern int simulator_reader_layout(void),simulator_reader_tap_layout(void),simulator_markdown_slider_y(unsigned);
     extern bool simulator_reader_english(void),simulator_reader_vertical(void);
     extern bool simulator_reader_hyphenation(void);
+    extern unsigned simulator_reader_weight(void);
     extern int simulator_reader_hyphen_y(void);
     printf(",\"reader_hyphenation\":%s,\"reader_hyphen_y\":%d",
            simulator_reader_hyphenation()?"true":"false",simulator_reader_hyphen_y());
+    printf(",\"reader_weight\":%u",simulator_reader_weight());
     extern const char *simulator_reader_markdown_heading(int index);
     printf(",\"markdown_heading_names\":[");
     for(int i=1;i<=3;++i){if(i>1)printf(",");json_string(simulator_reader_markdown_heading(i));}
@@ -464,9 +472,12 @@ int main(int argc, char **argv) {
     extern bool simulator_excerpt_arrow_enabled(unsigned part);
     extern int simulator_excerpt_panel(void),simulator_excerpt_control(unsigned part,bool x);
     extern const char *simulator_excerpt_text(void);
+    extern const char *simulator_dictionary_excerpt_label(void);
     printf(",\"excerpt_catalog\":%s,\"excerpt_panel\":%d,\"excerpt_jump\":%s,\"excerpt_text\":",
            simulator_excerpts_catalog()?"true":"false",simulator_excerpt_panel(),simulator_excerpt_jump()?"true":"false");
     json_string(simulator_excerpt_text());
+    printf(",\"dictionary_excerpt_label\":");
+    json_string(simulator_dictionary_excerpt_label());
     printf(",\"excerpt_saved\":%s,\"excerpt_first\":%zu,\"excerpt_rows\":%zu,\"excerpt_controls\":[",
            simulator_excerpt_saved()?"true":"false",simulator_excerpt_first(),simulator_excerpt_rows());
     for (unsigned i=0;i<11;++i) printf("%s[%d,%d]",i?",":"",simulator_excerpt_control(i,true),simulator_excerpt_control(i,false));
@@ -493,6 +504,7 @@ int main(int argc, char **argv) {
     printf(",\"wallpaper_picker\":[");for(int i=0;i<9;i++){if(i)printf(",");printf("%d",simulator_wallpaper_picker_state(i));}printf("],\"wallpaper_directory\":");json_string(simulator_wallpaper_picker_dir());
     printf(",\"wallpaper_rotating\":%s,\"wallpaper_path\":",app_settings_wallpaper_rotating()?"true":"false");json_string(app_settings_wallpaper_path());
     printf(",\"wallpaper_last\":");json_string(app_settings_wallpaper_last());
+    printf(",\"reading_cover_path\":");json_string(app_settings_reading_cover_path());
     extern int simulator_wallpaper_count(void);extern const char *simulator_wallpaper_item(int);
     printf(",\"wallpaper_items\":[");for(int i=0;i<simulator_wallpaper_count();++i){if(i)printf(",");json_string(simulator_wallpaper_item(i));}printf("]");
     printf(",\"system_size\":%u",app_settings_system_font_size());

@@ -86,6 +86,10 @@ typedef struct {
     uint8_t margin, line, paragraph, tracking, indent, rule, fullscreen, immersive;
     int8_t rule_offset;
 } content_document_layout_t;
+enum { CONTENT_WEIGHT_ORIGINAL, CONTENT_WEIGHT_LIGHT, CONTENT_WEIGHT_HEAVY };
+unsigned content_reader_weight(const char *font);
+esp_err_t content_set_reader_weight(const char *font, unsigned weight);
+bool content_reader_weight_record_valid(const char *key, const uint8_t *value, size_t bytes);
 bool content_english_hyphenation(void);
 esp_err_t content_set_english_hyphenation(bool enabled);
 bool content_document_layout_valid(const content_document_layout_t *layout);

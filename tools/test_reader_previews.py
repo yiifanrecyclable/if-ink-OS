@@ -15,8 +15,10 @@ with tempfile.TemporaryDirectory(prefix='reader-previews-',dir=ROOT/'build') as 
     nvs.mkdir(parents=True)
     card=base/'card'
     (card/'markdown').mkdir(parents=True)
+    (card/'books').mkdir()
     (card/'fonts').mkdir()
     (card/'markdown/preview.md').write_text('\n\n'.join(f'# 章节 {i}\n\n阅读测试。'*20 for i in range(60)))
+    (card/'books/preview.txt').write_text('阅读测试，翻过下一页仍然检查。\n'*300)
     for name in ('Reader','System'):
         shutil.copyfile(ROOT/'main/assets/builtin.ttf',card/f'fonts/{name}.ttf')
     for key,name in (('font','Reader'),('sys_font','System')):
@@ -26,8 +28,9 @@ with tempfile.TemporaryDirectory(prefix='reader-previews-',dir=ROOT/'build') as 
     document_font.write_bytes(b'/sdcard/fonts/Reader.ttf\0')
     (base/'titles.txt').write_text('')
     env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'PICO_SIM_VERIFY_AREAS':'1'}
-    def frame(events='',panel=1,view=1):
-        args=[str(ROOT/'build/simulator/render'),f'book-{view}','/sdcard/markdown/preview.md','1','48','build/simulator/frame.bin','titles.txt',str(panel),','.join(['0']*30),'builtin',events,'']
+    def frame(events='',panel=1,view=1,book=False):
+        path='/sdcard/books/preview.txt' if book else '/sdcard/markdown/preview.md'
+        args=[str(ROOT/'build/simulator/render'),f'book-{view}',path,'1','48','build/simulator/frame.bin','titles.txt',str(panel),','.join(['0']*30),'builtin',events,'']
         result=subprocess.run(args,cwd=base,env=env,capture_output=True,text=True,timeout=30)
         assert result.returncode==0,result.stderr[-2000:]
         return json.loads(result.stdout)
@@ -40,18 +43,20 @@ with tempfile.TemporaryDirectory(prefix='reader-previews-',dir=ROOT/'build') as 
     # 未松手时必须复用正文及两套字体；声明的区域覆盖所有像素改动。
     # Before release, reuse prose and both faces; the dirty hint must contain every pixel change.
     md_y=state['markdown_slider_y']
-    for panel,y in ((1,py),(2,md_y[0]),(3,220+rh-40),(11,md_y[1]),(2,md_y[2]),(2,md_y[3])):
+    for panel,y,book in ((1,py,False),(2,458,True),(3,220+rh-40,False),
+                         *((11,y,False) for y in md_y)):
         events=';'.join(raw(kind,x,y) for kind,x in (('b',240),('v',300),('v',420),('v',500)))
-        preview=frame(events,panel=panel)
+        preview=frame(events,panel=panel,book=book)
         assert preview['reader_event_draws']==0,preview
         assert preview['reader_event_font_loads']==0,preview
         assert preview['reader_area_updates']>=2,preview
         assert preview['reader_area_violations']==0,preview
-    # Max-size heading and body slides must stay inside the compact page's dirty region.
+    # The new document grid uses tap steps. Weight taps still only repaint their row and the sample.
     (document_font.parent/'md_sizes').write_bytes(bytes([100,96,96,96]))
-    for y in md_y:
-        preview=frame(raw('b',620,y)+';'+raw('v',510,y),panel=2)
-        assert preview['reader_area_updates'] and preview['reader_area_violations']==0,preview
+    preview=frame(raw('t',575,287),panel=2)
+    assert preview['reader_area_updates'] and preview['reader_area_violations']==0,preview
+    for x,y in ((276,513),(540,513),(276,660),(540,660)):
+        assert frame(raw('t',x,y),panel=2)['markdown_sizes']==[100,96,96,96]
     # 目录PRESS若返回PAGE，模拟的真实主循环会立刻取消拖动，此断言必须失败。
     # A PAGE on TOC PRESS would be cancelled immediately by the mirrored main loop.
     events=';'.join(raw(kind,x,641) for kind,x in (('b',242),('v',492)))

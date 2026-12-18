@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     assert frame(enter+";"+tap(*listing["excerpt_controls"][2]))["excerpt_panel"] == LIST
     lookup = hold(110,208)
     from_lookup = frame(lookup,panel=0)
-    assert from_lookup["dictionary_open"]
+    assert from_lookup["dictionary_open"] and from_lookup["dictionary_excerpt_label"] == "摘录整句"
     disabled = (3,6,7,10)
     for arrow in disabled:
         assert not from_lookup["excerpt_arrows_enabled"][arrow-3]
@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     longer = select+";"+tap(*selected["excerpt_controls"][10])
     assert frame(longer,panel=0)["excerpt_text"] == SENTENCE+"接着又写了一句。"
     save = select + ";" + tap(*selected["excerpt_controls"][1])
-    target = card / "excerpts/Example.md"
+    target = card / "excerpts/摘录·Example.md"
     assert not target.exists()
     plain = body_pixels()
     plain_next = body_pixels(page=1)
@@ -188,10 +188,10 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     # The app grid entry and the standalone document list use production callbacks.
     assert frame(tap(114, 810), path="", view="files-0", panel=0, page=-1)["route"] == 10
     catalog = frame(path="", view="book-9", panel=0)
-    assert catalog["excerpt_catalog"] and catalog["document_items"][0] == "/sdcard/excerpts/Example.md"
+    assert catalog["excerpt_catalog"] and catalog["document_items"][0] == "/sdcard/excerpts/摘录·Example.md"
     open_row = tap(100,catalog["document_row_top"]+catalog["document_row_step"]//2)
     document = frame(open_row, path="", view="book-9", panel=0)
-    assert document["book_view"] == 1 and document["book_path"] == "/sdcard/excerpts/Example.md"
+    assert document["book_view"] == 1 and document["book_path"] == "/sdcard/excerpts/摘录·Example.md"
     menu = frame(open_row + ";k,1,0,0,0",path="",view="book-9",panel=0)
     assert menu["book_view"] == 1 and menu["reader_panel"] == 1
     back_list = frame(open_row + ";k,1,0,0,0;K,1,0,0,0",path="",view="book-9",panel=0)
@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
 
     # The existing list controls operate on excerpts and preserve the search on return.
     assert archive(tap(538,90))["book_view"] == 6
-    other = target.with_name("Beta.md")
+    other = target.with_name("摘录·Beta.md")
     other.write_bytes(original)
     source_marker = original.splitlines()[0]
     empty = target.with_name("Empty.md")
@@ -222,7 +222,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     assert archive()["document_count"] == 2 and empty.is_file() and blank_record.is_file()
     os.utime(target,(1704067200,1704067200))
     os.utime(other,(1704153600,1704153600))
-    paths = ["/sdcard/excerpts/Beta.md", "/sdcard/excerpts/Example.md"]
+    paths = ["/sdcard/excerpts/摘录·Beta.md", "/sdcard/excerpts/摘录·Example.md"]
     assert archive()["document_items"][:2] == paths
     sort = tap(613,90)
     assert archive(sort)["content_sort_open"]
@@ -307,6 +307,10 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     assert chosen["reader_panel"] == 2 and chosen["font_path"] == "/sdcard/fonts/ExcerptFace.ttf"
     assert frame(path=excerpt_path,panel=0)["font_path"] == chosen["font_path"]
     assert frame(path=md_path,panel=0)["font_path"] == md_before["font_path"]
+    assert archive(font_page+";"+tap(574,271))["reader_weight"] == 2
+    assert frame(path=excerpt_path,panel=0)["reader_weight"] == 2
+    assert frame(path=md_path,panel=0)["reader_weight"] == 0
+    assert archive(font_page+";"+tap(438,271))["reader_weight"] == 0
 
     # Cancel leaves the Markdown intact; confirm only affects the selected archive.
     manage_other = hold(100,y)
@@ -322,13 +326,20 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     assert recovered["excerpt_catalog"] and target.read_bytes() == original
 
     # A failed replacement may leave the backup as the only committed file.
-    assert frame(whole+";"+tap(*paragraph["excerpt_controls"][1]),panel=0)["excerpt_saved"]
+    next_lookup = hold(110,262)
+    next_word = frame(next_lookup,panel=0)
+    assert next_word["dictionary_excerpt_label"] == "摘录整句"
+    next_selection = next_lookup+";"+tap(*next_word["excerpt_controls"][0])
+    next_preview = frame(next_selection,panel=0)
+    whole_again = next_selection+";"+tap(*next_preview["excerpt_controls"][2])
+    whole_preview = frame(whole_again,panel=0)
+    assert frame(whole_again+";"+tap(*whole_preview["excerpt_controls"][1]),panel=0)["excerpt_saved"]
     both = target.read_bytes()
     assert both.count(b"<!-- if-ink-excerpt:1 ") == 2
     assert [line.rsplit(" ",1)[-1] for line in both.decode().splitlines() if line.startswith("## ")] == ["（1）","（2）"]
     delete = tap(*actions["excerpt_controls"][1])
     delete_and_confirm = sheet+";"+delete+";"+delete
-    frame(delete_and_confirm,PICO_TEST_RENAME_FAIL_TO="/sdcard/excerpts/Example.md")
+    frame(delete_and_confirm,PICO_TEST_RENAME_FAIL_TO="/sdcard/excerpts/摘录·Example.md")
     assert backup.read_bytes() == both
     frame(path="",view="book-9",panel=0)
     assert target.read_bytes() == both
@@ -342,7 +353,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     # A failed final unlink keeps the excerpt and its underline. A stale backup
     # must never bring back an archive once its final excerpt is deleted.
     backup.write_bytes(both)
-    frame(delete_and_confirm,PICO_TEST_UNLINK_FAIL="/sdcard/excerpts/Example.md")
+    frame(delete_and_confirm,PICO_TEST_UNLINK_FAIL="/sdcard/excerpts/摘录·Example.md")
     assert target.read_bytes() == last
     assert darker_mark(plain,body_pixels())
     backup.write_bytes(both)
@@ -375,7 +386,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     frame(md_save,path=md,panel=0)
     frame(md_save,path=md,panel=0)
     assert darker_mark(md_plain,body_pixels(path=md))
-    variants = [path for path in (card/"excerpts").glob("Example*.md") if path != target]
+    variants = [path for path in (card/"excerpts").glob("摘录·Example*.md") if path != target]
     assert len(variants) == 1 and variants[0].read_text().count("<!-- if-ink-excerpt:1 ") == 1
     md_sheet=enter+";"+hold(*frame(enter,path=md)["excerpt_controls"][2])
     md_actions=frame(md_sheet,path=md)
@@ -463,27 +474,82 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="reader-excerpts-") 
     catalog = frame(path="", view="book-9", panel=0)
     assert catalog["excerpt_catalog"] and catalog["document_count"] == 4
     assert target.is_file()
-    # Authored children share a spine but have different anchors. Saving on
-    # both pages keeps the parent in the title and starts each section at 1.
+    # Authored children share a spine but have different anchors. Save in
+    # reverse order across pages and spines to check both position keys.
     with ZipFile(card / "books/Nested.epub","w") as fixture:
         fixture.writestr("META-INF/container.xml",
                           '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
         fixture.writestr("book.opf", '<package><manifest>'
                          '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
                          '<item id="body" href="body.xhtml" media-type="application/xhtml+xml"/>'
-                         '</manifest><spine><itemref idref="body"/></spine></package>')
+                         '<item id="tail" href="tail.xhtml" media-type="application/xhtml+xml"/>'
+                         '</manifest><spine><itemref idref="body"/><itemref idref="tail"/></spine></package>')
         fixture.writestr("nav.xhtml", '<html><body><nav epub:type="toc"><ol><li>'
                          '<a href="body.xhtml">第一章</a><ol><li><a href="body.xhtml#one">第一节</a></li>'
-                         '<li><a href="body.xhtml#two">第二节</a></li></ol></li></ol></nav></body></html>')
+                         '<li><a href="body.xhtml#two">第二节</a></li></ol></li>'
+                         '<li><a href="tail.xhtml">第二章</a></li></ol></nav></body></html>')
         fixture.writestr("body.xhtml", '<html><body><p id="one">'+SENTENCE+
                           '</p><p id="two">这一句属于第二节。</p></body></html>')
+        fixture.writestr("tail.xhtml", '<html><body><p>第二章的摘录。</p></body></html>')
     nested = "/sdcard/books/Nested.epub"
-    for page in (0,1):
-        sequence, selected = begin(nested,page=page)
+    for page, prefix, chapter in ((1,"k,2,0,0,0;",1),(1,"",0),(0,"",0)):
+        sequence, selected = begin(nested,prefix+lookup,page=page)
+        assert selected["reader_chapter"] == chapter, (page,prefix,chapter,selected["reader_chapter"],selected["excerpt_text"])
         assert frame(sequence+";"+tap(*selected["excerpt_controls"][1]),
                      path=nested,page=page,panel=0)["excerpt_saved"]
-    outline = (card/"excerpts/Nested.md").read_text()
-    assert [line for line in outline.splitlines() if line.startswith("## ")] == [
-        "## 第一章/第一节（1）","## 第一章/第二节（1）"]
+        if chapter:
+            assert frame("k,0,0,0,0",path=nested,panel=0)["reader_chapter"] == 0
+    outline = (card/"excerpts/摘录·Nested.md").read_text()
+    headings = [line for line in outline.splitlines() if line.startswith("## ")]
+    assert headings == ["## 第一章/第一节（1）","## 第一章/第二节（1）","## 第二章 （1）"], headings
 
-print("PASS: excerpt controls, persistence, chapter numbering, date sizing and archive recovery")
+    # A hold on an archived word opens the saved range. Both edges can be
+    # extended to whole words, and an edit replaces the original record.
+    (card/"books/Edit range.txt").write_text("First word. Middle holds. Final ending.\n\nSeparate paragraph.")
+    source = "/sdcard/books/Edit range.txt"
+    middle, first, final = hold(300,208), hold(110,208), hold(530,208)
+    separate = hold(155,350)
+    create_other, other_preview = begin(source,separate)
+    assert other_preview["excerpt_text"] == "Separate paragraph."
+    assert frame(create_other+";"+tap(*other_preview["excerpt_controls"][1]),path=source,panel=0)["excerpt_saved"]
+    create, initial = begin(source,middle)
+    assert initial["excerpt_text"] == "Middle holds."
+    assert frame(create+";"+tap(*initial["excerpt_controls"][1]),path=source,panel=0)["excerpt_saved"]
+    edited_archive = card/"excerpts/摘录·Edit range.md"
+    records = "<!-- if-ink-excerpt:1 "
+    header, earlier, later = edited_archive.read_text().split(records)
+    assert "Middle holds" in earlier and "Separate paragraph" in later
+    # Emulate an earlier archive in save order, with a date different from today.
+    earlier_heading, earlier_quote = earlier.split("> ",1)
+    earlier = "\n".join(earlier_heading.splitlines()[:2])+"\n2021-03-04\n\n> "+earlier_quote
+    original_range = (header+records+later+records+earlier).encode()
+    edited_archive.write_bytes(original_range)
+    lookup_edit = frame(middle,path=source,panel=0)
+    assert lookup_edit["dictionary_excerpt_label"] == "编辑摘录"
+    edit, original_preview = begin(source,middle)
+    assert original_preview["excerpt_text"] == "Middle holds."
+    assert frame(edit+";"+middle,path=source,panel=0)["excerpt_text"] == "Middle holds."
+    assert frame(edit+";"+separate,path=source,panel=0)["excerpt_text"] == "Middle holds."
+    selected_right = frame(edit+";"+final,path=source,panel=0)
+    assert selected_right["excerpt_text"] == "Middle holds. Final"
+    expanded = f"{edit};{final};{first}"
+    selected_both = frame(expanded,path=source,panel=0)
+    assert selected_both["excerpt_text"] == "First word. Middle holds. Final"
+    assert frame(expanded+";"+tap(*selected_both["excerpt_controls"][0]),path=source,panel=0)["excerpt_panel"] == CLOSED
+    assert edited_archive.read_bytes() == original_range
+    replace_range = expanded+";"+tap(*selected_both["excerpt_controls"][1])
+    assert not frame(replace_range,path=source,panel=0,PICO_TEST_FSYNC_FAIL="1")["excerpt_saved"]
+    assert edited_archive.read_bytes() == original_range
+    assert frame(replace_range,path=source,panel=0)["excerpt_saved"]
+    updated = edited_archive.read_text()
+    assert updated.count(records) == 2
+    final_header, updated_earlier, updated_later = updated.split(records)
+    assert header == final_header and later == updated_later
+    before_heading = earlier.split("\n",1)[1].split("> ",1)[0]
+    after_heading, after_quote = updated_earlier.split("\n",1)[1].split("> ",1)
+    assert before_heading == after_heading and "2021-03-04" in after_heading
+    assert after_quote.strip() == r"First word\. Middle holds\. Final"
+    assert frame(first,path=source,panel=0)["dictionary_excerpt_label"] == "编辑摘录"
+    assert frame(hold(110,262),path=source,panel=0)["dictionary_excerpt_label"] == "摘录整句"
+
+print("PASS: excerpt creation, editing, long-press extension, chapter numbering and archive recovery")

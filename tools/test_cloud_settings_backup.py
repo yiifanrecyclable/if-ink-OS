@@ -29,10 +29,14 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='cloud-settings-test-')
     assert 'password' not in controller.snapshot()
     (build/'titles.txt').write_text('')
     env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'PICO_SIM_CLOUD_BACKUP_INPUT':'1'}
-    def render(events):
+    (card/'books').mkdir()
+    (card/'books/Weight.txt').write_text('阅读测试。清风明月，阅读此刻。\n'*20)
+    def render(events,reading=False):
         (work/'ui.json').write_text(json.dumps(controller.snapshot(),ensure_ascii=False))
-        args=[str(ROOT/'build/simulator/render'),'settings-11',str(work/'ui.json'),'0','48',
-              str(build/'frame.bin'),str(build/'titles.txt'),'0','0,0,0,0,0,0,0','builtin',events,'']
+        view,path,panel=('book-1','/sdcard/books/Weight.txt','2') if reading else (
+            'settings-11',str(work/'ui.json'),'0')
+        args=[str(ROOT/'build/simulator/render'),view,path,'0','48',
+              str(build/'frame.bin'),str(build/'titles.txt'),panel,'0,0,0,0,0,0,0','builtin',events,'']
         p=subprocess.run(args,cwd=work,env=env,input=json.dumps(controller.backup_export(),ensure_ascii=False),
                          capture_output=True,text=True,timeout=30)
         assert p.returncode==0,'isolated backup render failed'
@@ -44,14 +48,18 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='cloud-settings-test-')
     original_day=daily_record(321)
     newer_day=daily_record(654)
     daily.write_bytes(original_day+bytes(16))
+    assert render('t,574,287,574,287',reading=True)['reader_weight']==2
     saved=render(save);assert 'cloud_restore' not in saved
     file=card/'Pico-settings.backup';raw=file.read_bytes()
     assert raw[:8]==b'PICOSETB' and expected['password'].encode() in raw
     assert b'RPHIST2\0' in raw and original_day not in raw
+    assert b'\x02builtin\0' in raw
+    assert render('t,300,287,300,287',reading=True)['reader_weight']==1
     daily.write_bytes(original_day+newer_day)
     controller.configure({**expected,'password':'changed-test-only'})
     result=render(restore)
     assert result['cloud_restore']==expected
+    assert render('',reading=True)['reader_weight']==2
     assert daily.read_bytes()==original_day+newer_day
     controller.backup_restore(result.pop('cloud_restore'))
     assert keychain.get(expected['account'])==expected['password']

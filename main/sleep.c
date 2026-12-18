@@ -20,6 +20,7 @@
 #include <time.h>
 
 #include "app.h"
+#include "app_content_open.h"
 #include "book_cover.h"
 #include "display.h"
 #include "driver/gpio.h"
@@ -397,9 +398,8 @@ void enter_lock_and_sleep(
     app_settings_trace_storage("lock_diag_v1");
     uint8_t* framebuffer = epd_hl_get_framebuffer(hl);
     epd_hl_set_all_white(hl);
-    // 壁纸无法绘制时用内置文字兜底。/ Draw the built-in text if the wallpaper fails.
-    (void)reader_background;
-    if (!ui_wallpaper_draw_lock(framebuffer)) ui_wallpaper_draw_lock_fallback(framebuffer);
+    bool covered = reader_background && app_book_draw_reading_cover(framebuffer);
+    if (!covered && !ui_wallpaper_draw_lock(framebuffer)) ui_wallpaper_draw_lock_fallback(framebuffer);
     // 壁纸不继承阅读快扫档；使用完整图片灰阶并在同一出口维护参考帧。
     // Wallpaper never inherits reader fast scanning; use full image grayscale and track the baseline through the display wrapper.
     enum EpdDrawError lock_result=update_display_image_gray(hl);

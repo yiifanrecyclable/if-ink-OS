@@ -159,19 +159,93 @@ with tempfile.TemporaryDirectory(prefix='reader-controls-',dir=ROOT/'build') as 
     default = frame(panel=2)
     assert default['reader_hyphenation']
     y = default['reader_hyphen_y']
-    step = default['reader_controls_geometry'][1]
-    assert y==196+step+step//2
-    assert frame(tap(300,y+step),panel=2)['reader_panel']==5
+    assert y==549
+    assert frame(tap(300,205),panel=2)['reader_panel']==5
     failure = frame(tap(600,y),panel=2,PICO_TEST_NVS_SET_FAIL='en_hyphen')
     assert failure['reader_hyphenation'] and failure['reader_offset']==default['reader_offset']
     off = frame(tap(600,y),panel=2)
     assert not off['reader_hyphenation'] and off['reader_panel']==2
     assert off['reader_offset']==default['reader_offset'] and not frame()['reader_hyphenation']
     md = frame(panel=2,path=doc)
-    assert not md['reader_hyphenation'] and max(md['markdown_slider_y'])+22<md['reader_hyphen_y']==822
+    assert not md['reader_hyphenation'] and md['reader_hyphen_y']==753
     on = frame(tap(600,md['reader_hyphen_y']),panel=2,path=doc)
     assert on['reader_hyphenation'] and on['reader_offset']==md['reader_offset']
     assert frame()['reader_hyphenation']
+
+    # The four cells use discrete changes, preserving all other sizes.
+    sizes = frame(panel=2,path=doc)['markdown_sizes']
+    for slot, minus, plus, cell_y in ((1,144,276,513),(2,408,540,513),(3,144,276,660),(0,408,540,660)):
+        changed = sizes.copy()
+        changed[slot] += 1
+        assert frame(tap(plus,cell_y),panel=2,path=doc)['markdown_sizes'] == changed
+        assert frame(tap((plus+minus)//2,cell_y),panel=2,path=doc)['markdown_sizes'] == changed
+        assert frame(tap(minus,cell_y),panel=2,path=doc)['markdown_sizes'] == sizes
+    assert frame(tap(276,513),panel=2,path=doc,PICO_TEST_NVS_SET_FAIL='md_sizes')['markdown_sizes'] == sizes
+
+    # Compare the same sample and make sure a lighter/heavier tap does not reflow the book.
+    nvs = base/'build/simulator/nvs'
+    weight_store = nvs/'if_content'
+    (weight_store/'reader_weight').write_bytes(b'\x02')
+    def sample_ink():
+        pixels = output.read_bytes()[668*342:868*342]
+        return sum(30-(byte&15)-(byte>>4) for byte in pixels)
+
+    original_body = frame()
+    assert frame(panel=2)['reader_weight'] == 0
+    neutral_ink = sample_ink()
+    light = frame(tap(300,287),panel=2)
+    reduction = neutral_ink-sample_ink()
+    weight_file = next(weight_store.glob('w??????????????'))
+    assert weight_file.read_bytes() == b'\x01builtin\0' and reduction > 0
+    heavy = frame(tap(574,287),panel=2)
+    increase = sample_ink()-neutral_ink
+    assert weight_file.read_bytes() == b'\x02builtin\0' and 0.65 < increase/reduction < 1.45
+    reloaded = frame()
+    assert all(state['reader_offset']==original_body['reader_offset'] for state in (light,heavy,reloaded))
+    failure = frame(tap(300,287),panel=2,PICO_TEST_NVS_SET_FAIL=weight_file.name)
+    assert failure['reader_weight'] == 2 and weight_file.read_bytes() == b'\x02builtin\0'
+    assert frame(tap(430,287),panel=2)['reader_weight'] == 0
+    assert not weight_file.exists() and sample_ink() == neutral_ink
+
+    # The active face owns the grade, even when it is also the system face.
+    fonts = base/'card/fonts'
+    fonts.mkdir(exist_ok=True)
+    for name in ('A','B'):
+        os.link(ROOT/'main/assets/builtin.ttf',fonts/f'{name}.ttf')
+    font_file, system_file = (nvs/'read_pico'/key for key in ('font','sys_font'))
+    def use_font(file,name):
+        file.write_bytes(f'/sdcard/fonts/{name}.ttf\0'.encode())
+    use_font(font_file,'A')
+    use_font(system_file,'A')
+    regular = frame(panel=2)
+    assert regular['reading_font_path'] == regular['system_font_path'] == '/sdcard/fonts/A.ttf'
+    system_row = output.read_bytes()[164*342:246*342]
+    assert frame(tap(574,287),panel=2)['reader_weight'] == 2
+    assert output.read_bytes()[164*342:246*342] == system_row
+    assert frame(panel=2,path=doc)['reader_weight'] == 2
+    use_font(font_file,'B')
+    assert frame(panel=2)['reader_weight'] == 0
+    assert frame(tap(300,287),panel=2,path=doc)['reader_weight'] == 1
+    assert frame(panel=2)['reader_weight'] == 1
+    use_font(font_file,'A')
+    assert frame(panel=2)['reader_weight'] == 2
+    picked = {}
+    picker = frame(panel=5)
+    picker_step = picker['reader_controls_geometry'][1]
+    for i in range(picker['reader_font_count']):
+        use_font(font_file,'A')
+        selected = frame(tap(300,196+i*picker_step+picker_step//2),panel=5)
+        assert selected['reader_panel'] == 2
+        picked[selected['reading_font_path']] = selected['reader_weight']
+    assert picked['/sdcard/fonts/A.ttf'] == 2 and picked['/sdcard/fonts/B.ttf'] == 1
+    use_font(font_file,'A')
+    assert frame(tap(438,287),panel=2)['reader_weight'] == 0
+    use_font(font_file,'B')
+    assert frame(panel=2)['reader_weight'] == 1
+    assert frame(tap(438,287),panel=2)['reader_weight'] == 0
+    font_file.unlink()
+    system_file.unlink()
+    for path in fonts.iterdir(): path.unlink()
 
     assert frame(tap(595,ay+height//2),panel=1)['reader_panel']==0
     state=frame(tap(160,220+3*rowh+rowh//2),panel=9)

@@ -90,6 +90,7 @@ static const char* TAG = "ttf_font";
 typedef struct glyph_entry {
     uint32_t codepoint;
     uint8_t size;
+    int8_t stroke;
     uint16_t weight;
     int16_t width;
     int16_t height;
@@ -208,6 +209,7 @@ static ttf_context_t s_font_contexts[2]={{.state_font_fd=-1,.state_font_file_pos
 static ttf_context_t *s_active_context=&s_font_contexts[0];
 // 名称预览有独立工作槽，其他调用仍按现有绘制锁串行。/ Name previews have a private face; other callers retain the existing draw lock.
 static _Thread_local ttf_context_t *s_name_face;
+static _Thread_local int s_stroke_adjust;
 static atomic_bool s_name_cancel;
 #define s_font_context (s_name_face ? s_name_face : s_active_context)
 #define font_fd (s_font_context->state_font_fd)
@@ -1895,11 +1897,17 @@ static void cache_reserve(size_t extra) {
     }
 }
 
-static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
+int ttf_set_stroke_adjust(int level) {
+    int previous = s_stroke_adjust;
+    s_stroke_adjust = (level > 0) - (level < 0);
+    return previous;
+}
+
+static glyph_entry_t* cache_lookup(uint32_t codepoint, int size, int stroke) {
     unsigned bucket = cache_bucket(codepoint, size);
     for (glyph_entry_t* entry = cache_buckets[bucket]; entry != NULL; entry = entry->hash_next) {
         if (entry->codepoint == codepoint && entry->size == (uint8_t)size
-            && entry->weight == (uint16_t)current_weight) {
+            && entry->weight == (uint16_t)current_weight && entry->stroke == stroke) {
             lru_touch(entry);
             return entry;
         }
@@ -1907,7 +1915,31 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
     return NULL;
 }
 
-static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
+static unsigned bitmap_coverage(const uint8_t *bitmap, int width, int height, int x, int y) {
+    return x >= 0 && x < width && y >= 0 && y < height ? bitmap[y*width+x] : 0;
+}
+
+static void adjust_stroke(uint8_t *dst, const uint8_t *src, int width, int height, int pad, int level, int px) {
+    const bool heavier = level > 0;
+    // Expansion adds ink on transparent pixels as well. Use a gentler step to balance both directions.
+    const unsigned strength = heavier ? 36 : px < 36 ? 64 : 84;
+    const int stride = width+2*pad;
+    for (int y = -pad; y < height+pad; ++y) {
+        for (int x = -pad; x < width+pad; ++x) {
+            unsigned alpha = bitmap_coverage(src,width,height,x,y);
+            const unsigned neighbors[] = {
+                bitmap_coverage(src,width,height,x-1,y), bitmap_coverage(src,width,height,x+1,y),
+                bitmap_coverage(src,width,height,x,y-1), bitmap_coverage(src,width,height,x,y+1),
+            };
+            unsigned edge = alpha;
+            for (unsigned i = 0; i < 4; ++i)
+                if (heavier ? neighbors[i] > edge : neighbors[i] < edge) edge = neighbors[i];
+            dst[(y+pad)*stride+x+pad] = (uint8_t)((alpha*(256-strength)+edge*strength+128)/256);
+        }
+    }
+}
+
+static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height, int stroke) {
     int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoint);
     if (!pack_glyph_tree(gid)) return NULL;
 
@@ -1922,7 +1954,8 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     if (s_name_face && (width > 128 || height > 128)) return NULL;
 
     size_t bitmap_bytes = (size_t)width * (size_t)height;
-    cache_reserve(bitmap_bytes + sizeof(glyph_entry_t));
+    int pad = stroke > 0 && bitmap_bytes ? 1 : 0;
+    cache_reserve((pad ? (size_t)(width+2)*(size_t)(height+2) : bitmap_bytes) + sizeof(glyph_entry_t));
 
     glyph_entry_t* entry = heap_caps_calloc(
         1, sizeof(*entry), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
@@ -1940,6 +1973,20 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
         stbtt_MakeGlyphBitmap(
             &font_info, entry->bitmap, width, height, width, scale, scale, gid
         );
+        if (stroke) {
+            size_t bytes = (size_t)(width+2*pad)*(size_t)(height+2*pad);
+            uint8_t *adjusted = heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (adjusted) {
+                adjust_stroke(adjusted,entry->bitmap,width,height,pad,stroke,pixel_height);
+                heap_caps_free(entry->bitmap);
+                entry->bitmap = adjusted;
+                bitmap_bytes = bytes;
+                width += 2*pad;
+                height += 2*pad;
+                x0 -= pad;
+                y0 -= pad;
+            }
+        }
     }
 
     int advance = 0;
@@ -1948,6 +1995,7 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
 
     entry->codepoint = codepoint;
     entry->size = (uint8_t)pixel_height;
+    entry->stroke = (int8_t)stroke;
     entry->weight = (uint16_t)current_weight;
     entry->width = (int16_t)width;
     entry->height = (int16_t)height;
@@ -1969,14 +2017,15 @@ static const glyph_entry_t* get_glyph(uint32_t codepoint, int pixel_height) {
     pixel_height = clamp_px(pixel_height);
     const bool measure = !s_name_face && bench_on;
     if (measure) bench.glyphs++;
-    glyph_entry_t* entry = cache_lookup(codepoint, pixel_height);
+    int stroke = s_name_face ? 0 : s_stroke_adjust;
+    glyph_entry_t* entry = cache_lookup(codepoint, pixel_height, stroke);
     if (entry != NULL) {
         if (measure) bench.hits++;
         return entry;
     }
     if (measure) bench.misses++;
     int64_t t0 = measure ? esp_timer_get_time() : 0;
-    entry = rasterize_glyph(codepoint, pixel_height);
+    entry = rasterize_glyph(codepoint, pixel_height, stroke);
     if (measure) bench.raster_us += esp_timer_get_time() - t0;
     return entry;
 }
@@ -2000,7 +2049,7 @@ static void warm_text_io(int pixel_height, const char* text) {
         }
         if (dup) continue;
         cps[seen++] = cp;
-        if (cache_lookup(cp, pixel_height) != NULL) continue;
+        if (cache_lookup(cp, pixel_height,s_name_face ? 0 : s_stroke_adjust) != NULL) continue;
         int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
         if (gid < 0 || gid >= num_glyphs) continue;
         io_touch(file_glyf_off + file_glyph_off(gid), file_glyph_len(gid));
@@ -2021,7 +2070,7 @@ static int measure_width(int pixel_height, const char* text) {
     const char* cursor = text;
     while (*cursor != '\0') {
         uint32_t cp = decode_utf8(&cursor);
-        const glyph_entry_t* glyph = cache_lookup(cp, pixel_height);
+        const glyph_entry_t* glyph = cache_lookup(cp, pixel_height,0);
         if (glyph != NULL) {
             width += glyph->advance_x;
         } else {
@@ -2340,6 +2389,7 @@ void ttf_measure_line(int size, const char* text, int* above, int* below) {
 void ttf_measure_line_px(
     int pixel_height, const char* text, int* above, int* below
 ) {
+    int previous = ttf_set_stroke_adjust(0);
     int max_above = 0;
     int max_below = 0;
     if (font_ready && text != NULL) {
@@ -2357,6 +2407,7 @@ void ttf_measure_line_px(
     }
     if (above != NULL) *above = max_above;
     if (below != NULL) *below = max_below;
+    ttf_set_stroke_adjust(previous);
 }
 
 int ttf_text_width_px(int pixel_height, const char* text) {
@@ -2369,7 +2420,7 @@ int ttf_text_left_bearing_px(int pixel_height, const char* text) {
     pixel_height = raster_px(pixel_height);
     const char *cursor = text;
     uint32_t cp = decode_utf8(&cursor);
-    const glyph_entry_t *glyph = cache_lookup(cp, pixel_height);
+    const glyph_entry_t *glyph = cache_lookup(cp, pixel_height,0);
     if (glyph) return glyph->left;
     int advance, lsb;
     int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
@@ -2942,7 +2993,7 @@ bool ttf_text_range_px(int px, const char *text, int tracking, int target, bool 
         if (at == start) { *first = offset; found_start = true; }
         if (at >= end) return found_start && at == end;
         uint32_t cp = decode_utf8(&cursor);
-        const glyph_entry_t *glyph = cache_lookup(cp, px);
+        const glyph_entry_t *glyph = cache_lookup(cp, px,0);
         int advance = 0;
         int bottom = 0;
         bool has_ink = false;

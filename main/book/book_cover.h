@@ -22,6 +22,10 @@ bool book_cover_image_grayscale(const uint8_t *data, size_t size, bool png,
                                 unsigned width, unsigned height, uint8_t *out);
 bool book_image_dimensions(const uint8_t *data, size_t size, bool png,
                            unsigned *width, unsigned *height);
+/// Each cropped row contains premultiplied gray and alpha byte pairs.
+typedef void (*book_png_alpha_row_fn)(void *context, unsigned y, const uint8_t *gray_alpha);
+bool book_png_alpha_rows(const uint8_t *data, size_t size, unsigned width, unsigned height,
+                         book_png_alpha_row_fn draw, void *context);
 
 /// 源图取样窗口，按「填满目标再居中裁剪」计算。
 /// 长宽比不同时按长边铺满、裁掉多余的一边，绝不拉伸。

@@ -11,6 +11,8 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='bundled-assets-') as d
     shutil.copyfile(ROOT/'main/bundled_assets.c',work/'bundled_assets.c')
     (work/'assets').mkdir();header=(ROOT/'main/assets/bundled_banner.h').read_text();(work/'assets/bundled_banner.h').write_text(header)
     wallpaper_header=(ROOT/'main/assets/bundled_wallpaper.h').read_text();(work/'assets/bundled_wallpaper.h').write_text(wallpaper_header)
+    cover_header=(ROOT/'main/assets/bundled_reading_cover.h').read_text()
+    cover_header_path=work/'assets/bundled_reading_cover.h';cover_header_path.write_text(cover_header)
     (work/'test.c').write_text('''#include "bundled_assets.h"
 #include <stdio.h>
 int main(void){printf("%d\\n",bundled_assets_install());return 0;}
@@ -27,6 +29,9 @@ int main(void){printf("%d\\n",bundled_assets_install());return 0;}
     assert run()==0 and target.read_bytes()==(ROOT/'assets/banner/default-banner.png').read_bytes()
     wallpaper=card/'pictures/wallpaper/默认壁纸.png'
     assert wallpaper.read_bytes()==(ROOT/'assets/wallpaper/default-wallpaper.png').read_bytes()
+    cover=card/'pictures/reading covers/动物书封.png'
+    expected_cover=(ROOT/'assets/wallpaper/animal-reading-cover.png').read_bytes()
+    assert cover.read_bytes()==expected_cover
     wallpaper_before=wallpaper.stat().st_mtime_ns
     before=target.stat().st_mtime_ns;assert run()==0 and target.stat().st_mtime_ns==before
     target.write_bytes(b'user artwork');assert run()==0 and target.read_bytes()==b'user artwork'
@@ -48,5 +53,12 @@ int main(void){printf("%d\\n",bundled_assets_install());return 0;}
     wallpaper.unlink()
     assert run()==0 and legacy_banner.read_bytes()==b'legacy banner'
     assert legacy_wall.read_bytes()==b'legacy default wallpaper' and not wallpaper.exists()
+    cover.write_bytes(b'user reading cover')
+    assert run()==0 and cover.read_bytes()==b'user reading cover'
+    cover.unlink()
+    cover_header_path.write_text(cover_header.replace('0x78,0xda', '0x79,0xda', 1));build()
+    assert run()!=0 and not cover.exists() and not cover.with_name('.动物书封.png.part').exists()
+    cover_header_path.write_text(cover_header);build()
+    assert run()==0 and cover.read_bytes()==expected_cover
     assert prefs.read_bytes()==b'unchanged Banner preferences'
 print('PASS: exact PNG extraction, no-card deferral, no settings changes, existing-file preservation, interrupted retry and corrupt archive rejection')

@@ -64,6 +64,7 @@ static uint8_t s_ime_disabled;
 #define NVS_KEY_SYS_FONT "sys_font"
 #define NVS_KEY_SYS_SIZE "sys_size"
 #define NVS_KEY_WALLPAPER "wallpaper"
+#define NVS_KEY_READING_COVER "reader_cover"
 #define NVS_KEY_WAKE "lwake"
 #define NVS_KEY_BOOT "lboot"
 #define NVS_KEY_PICKUP "pickup"
@@ -108,6 +109,7 @@ static uint8_t system_size_preset(uint8_t value) {
 }
 static uint8_t s_system_size = 120;
 static char s_wallpaper[288];
+static char s_reading_cover[288];
 static char s_wallpaper_last[288];
 static uint8_t s_last_wake;
 static uint8_t s_last_boot;
@@ -177,6 +179,7 @@ static esp_err_t settings_read_str(nvs_handle_t h,const char *key,char *value,si
         if(!strcmp(key,NVS_KEY_DEVICE_NAME)&&!value[0])e=ESP_ERR_INVALID_RESPONSE;
         if(!strcmp(key,NVS_KEY_AVATAR)&&value[0]&&strncmp(value,"/sdcard/",8))e=ESP_ERR_INVALID_RESPONSE;
         if((!strcmp(key,NVS_KEY_WALLPAPER)||!strcmp(key,"wp_last"))&&value[0]&&!wallpaper_card_path_valid(value))e=ESP_ERR_INVALID_RESPONSE;
+        if(!strcmp(key,NVS_KEY_READING_COVER)&&value[0]&&!reading_cover_card_path_valid(value))e=ESP_ERR_INVALID_RESPONSE;
     }
     if(e!=ESP_OK&&e!=ESP_ERR_NVS_NOT_FOUND&&!s_load_error)s_load_error=e;
     return e;
@@ -316,6 +319,9 @@ void app_settings_init(void) {
     size_t wallpaper_len = sizeof(s_wallpaper);
     if (settings_read_str(h, NVS_KEY_WALLPAPER, s_wallpaper, &wallpaper_len) != ESP_OK ||
         !wallpaper_card_path_valid(s_wallpaper)) s_wallpaper[0] = 0;
+    size_t cover_len = sizeof(s_reading_cover);
+    if (settings_read_str(h, NVS_KEY_READING_COVER, s_reading_cover, &cover_len) != ESP_OK)
+        s_reading_cover[0] = 0;
     size_t last_len=sizeof(s_wallpaper_last);
     if(settings_read_str(h,"wp_last",s_wallpaper_last,&last_len)!=ESP_OK || !wallpaper_card_path_valid(s_wallpaper_last)) s_wallpaper_last[0]=0;
     uint8_t wake = 0;
@@ -525,6 +531,14 @@ esp_err_t app_settings_set_system_font_size(uint8_t percent) {
     return err;
 }
 const char* app_settings_wallpaper_path(void) { return s_wallpaper; }
+const char *app_settings_reading_cover_path(void) { return s_reading_cover; }
+esp_err_t app_settings_save_reading_cover(const char *path) {
+    if (!path || strlen(path) >= sizeof(s_reading_cover) || (*path && !reading_cover_card_path_valid(path)))
+        return ESP_ERR_INVALID_ARG;
+    esp_err_t err = settings_storage_put_str(NVS_NS, NVS_KEY_READING_COVER, path);
+    if (err == ESP_OK) strlcpy(s_reading_cover, path, sizeof(s_reading_cover));
+    return settings_result(NVS_KEY_READING_COVER, err);
+}
 // 目录以末尾斜线存入既有字段，保持备份格式不变。/ A trailing slash encodes a directory in the existing backup field.
 bool app_settings_wallpaper_rotating(void) { size_t n=strlen(s_wallpaper);return n && s_wallpaper[n-1]=='/'; }
 static bool wallpaper_card_ready(void){read_pico_sd_info_t sd={0};return read_pico_sd_get_info(&sd)==ESP_OK&&sd.mounted;}

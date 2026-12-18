@@ -162,9 +162,9 @@ class Preview:
         if native=='cloud-0' or native.startswith('settings-'):
             path=CLOUD_PRIVATE/'ui-snapshot.json';path.write_text(json.dumps(self.cloud.snapshot(),ensure_ascii=False))
             if native=='cloud-0':aux=self.state.get('cloud_page',0)
-        if native.startswith('book-'):
+        if native.startswith('book-') or native=='lock-reading':
             path = self.state.get('root_path') if self.state['root_view'] else self.state['firmware_path']
-            if native in ('book-1','book-2'):
+            if native in ('book-1','book-2','lock-reading'):
                 physical=CARD/path[8:] if isinstance(path,str) and path.startswith('/sdcard/') else BUILD/'vfs/flash'/path[7:] if isinstance(path,str) and path.startswith('/flash/') else Path(path or '')
                 if not physical.is_file():
                     # 无有效阅读对象时仅在模拟器存储中准备示例，不修改用户TF卡。/ Keep fallback reading samples inside preview storage, never on the user's card.

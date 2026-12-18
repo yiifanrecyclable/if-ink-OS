@@ -22,6 +22,8 @@ int app_index_of(const app_desc_t* app);
 
 /// 开机默认产品页。/ Default production page at boot.
 const app_desc_t* app_home_page(void);
+/// 深睡唤醒期间预热首页，截止时间采用 esp_timer 微秒时钟。/ Prepare Home during deep wake, using an esp_timer deadline in microseconds.
+void app_dashboard_prepare_wake(int64_t deadline_us);
 
 #ifdef __cplusplus
 }

@@ -6,10 +6,10 @@ Unified wallpaper picking, subtree rotation, hit zones, decoding and restore on 
 from pathlib import Path
 import os,json,shutil,subprocess,tempfile,struct,zlib
 R=Path(__file__).resolve().parents[1]
-def png(w,h,pixels=None):
+def png(w,h,pixels=None,color=0):
  def chunk(t,b):return struct.pack('>I',len(b))+t+b+struct.pack('>I',zlib.crc32(t+b))
  if pixels is None:pixels=[bytes([170])*w]*h
- return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(b'\0'+row for row in pixels)))+chunk(b'IEND',b'')
+ return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,color,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(b'\0'+row for row in pixels)))+chunk(b'IEND',b'')
 with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
  base=Path(tmp);card=base/'card';card.mkdir()
  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-Imain/ui',f'-DWALLPAPER_CARD_ROOT="{card}"','tools/wallpaper_rotation_host_test.c','main/ui/ui_wallpaper_rotation.c','-o',str(base/'policy')],cwd=R,check=True)
@@ -19,8 +19,8 @@ with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
  (card/'pictures/a.png').write_bytes(png(342,608));(card/'pictures/b.png').write_bytes(png(684,1216))
  (card/'pictures/Albums/Child/c.png').write_bytes(png(342,608));(card/'pictures/Albums/wide.png').write_bytes(png(684,300));(card/'pictures/Empty/broken.png').write_text('broken')
  env={**os.environ,'PICO_SIM_CARD_ROOT':str(card)}
- def frame(view,events='',extra=None):
-  p=subprocess.run([str(R/'build/simulator/render'),view,'/sdcard/books/none.txt','0','48','build/simulator/frame.bin','titles.txt','0',','.join(['0']*30),'builtin',events],cwd=base,env={**env,**(extra or {})},capture_output=True,text=True,timeout=30)
+ def frame(view,events='',extra=None,book='/sdcard/books/none.txt'):
+  p=subprocess.run([str(R/'build/simulator/render'),view,book,'0','48','build/simulator/frame.bin','titles.txt','0',','.join(['0']*30),'builtin',events],cwd=base,env={**env,**(extra or {})},capture_output=True,text=True,timeout=30)
   assert p.returncode==0,p.stderr[-2000:]
   return json.loads(p.stdout)
  def tap(x,y):return f't,{x},{y},{x},{y}'
@@ -109,4 +109,58 @@ with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
   assert frame('lock-wallpaper')['wallpaper_last'].endswith(f'/{name}.png')
   assert image.read_bytes()==data
   image.unlink();outside.unlink()
+ # A transparent lock draws the actual reader body and leaves the regular wallpaper setting intact.
+ covers=card/'pictures/reading covers';covers.mkdir()
+ entry=tap(300,690)
+ empty=frame('settings-9',entry)
+ assert empty['settings_page']==41 and empty['wallpaper_picker'][6]==0 and empty['wallpaper_picker'][8]==1048
+ assert frame('settings-9',entry+';'+tap(626,1090))['wallpaper_picker'][5]==0
+ row=bytes([0,0,0,0])*114+bytes([0,0,0,128])*114+bytes([0,0,0,255])*114
+ cover=covers/'overlay.png';cover.write_bytes(png(342,608,[row]*608,color=6))
+ (covers/'opaque.png').write_bytes(png(342,608))
+ (card/'books').mkdir()
+ book='/sdcard/books/reading.txt'
+ (card/'books/reading.txt').write_text(('A quiet moment to read. '*25+'\n')*15)
+ original=frame('settings-9')['wallpaper_path']
+ state=frame('settings-9',entry)
+ assert state['settings_page']==41 and state['wallpaper_directory']=='/sdcard/pictures/reading covers'
+ opaque=item(state,'/sdcard/pictures/reading covers/opaque.png')
+ assert frame('settings-9',entry+';'+opaque)['wallpaper_picker'][3:5]==[1,0]
+ choose=item(state,'/sdcard/pictures/reading covers/overlay.png')
+ assert frame('settings-9',entry+';'+choose)['wallpaper_picker'][3:5]==[1,1]
+ state=frame('settings-9',entry+';'+choose+';'+tap(342,1090))
+ assert state['settings_page']==9 and state['reading_cover_path'].endswith('/overlay.png')
+ assert state['wallpaper_path']==original
+ assert frame('settings-9',entry+';'+tap(58,83))['reading_cover_path']==state['reading_cover_path']
+ kept=frame('settings-9',entry+';'+tap(342,1090))
+ assert kept['settings_page']==41 and kept['reading_cover_path']==state['reading_cover_path']
+ for n in range(18):
+  (covers/f'page-{n:02}.png').write_bytes(png(8,8))
+ for start in ('',tap(610,83)+';'):
+  turn=entry+';'+start+tap(626,1090)
+  assert frame('settings-9',turn)['wallpaper_picker'][5]==1
+  assert frame('settings-9',turn+';'+tap(58,1090))['wallpaper_picker'][5]==0
+ frame('lock-reading',book=book)
+ assert tones([(75,30),(75,115),(75,1170),(330,30),(610,30)]) in ([15,15,15,7,0],[15,15,15,8,0])
+ assert 10 in tones([(x,y) for y in range(190,570,2) for x in range(40,200)])
+ (card/'markdown').mkdir()
+ (card/'markdown/reading.md').write_text('# Reading\n\n'+('A quiet moment to read. '*25+'\n\n')*10)
+ frame('lock-reading',book='/sdcard/markdown/reading.md')
+ assert tones([(75,30),(610,30)])==[15,0]
+ assert 10 in tones([(x,y) for y in range(190,650,2) for x in range(40,200)])
+ orientation=base/'build/simulator/nvs/read_pico/book_screen'
+ orientation.write_bytes(b'\x02')
+ for reverse in ({},{'PICO_SIM_READER_REVERSE':'1'}):
+  frame('lock-reading',extra=reverse,book=book)
+  assert tones([(610,30),(610,1170)])==[0,0]
+  assert 10 in tones([(x,y) for y in range(40,1170,3) for x in range(55,200)])
+ orientation.unlink()
+ cover.unlink()
+ frame('lock-reading',book=book)
+ fallback=(base/'build/simulator/frame.bin').read_bytes()
+ frame('lock-wallpaper')
+ assert (base/'build/simulator/frame.bin').read_bytes()==fallback
+ off=frame('settings-9',entry+';'+tap(520,83))
+ assert off['settings_page']==9 and not off['reading_cover_path']
 print('PASS unified fixed/rotation browser, precise header hit zones, thumbnails, preview/save, root rejection, child images, no repeats, backup and safe fallback')
+print('PASS transparent cover selection, persistence, alpha blending, hidden reader chrome, missing image fallback and disable')

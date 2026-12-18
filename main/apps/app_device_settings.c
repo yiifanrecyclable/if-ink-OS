@@ -98,7 +98,7 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
 #ifdef IFINK_BLE_PAGER
                , SETTINGS_BLE_PAGER
 #endif
-               , SETTINGS_FIRMWARE_SUPPORT = 39, SETTINGS_NUTSTORE_FOLDERS
+               , SETTINGS_FIRMWARE_SUPPORT = 39, SETTINGS_NUTSTORE_FOLDERS, SETTINGS_READING_COVER
 } settings_page_t;
 static settings_page_t s_page;
 static int s_font_page, s_cloud_scroll;
@@ -389,8 +389,12 @@ static app_redraw_t settings_font_preview_tick(app_ctx_t *ctx) {
 }
 static int s_year, s_month, s_day, s_hour, s_minute;
 static bool s_status_notice_only;
-static bool wallpaper_picker_page(void){return s_page==SETTINGS_WALLPAPER_FIXED||s_page==SETTINGS_WALLPAPER_FOLDER;}
-static void wallpaper_picker_open(app_ctx_t *ctx,bool rotating){app_files_wallpaper_open(ctx,rotating);s_page=rotating?SETTINGS_WALLPAPER_FOLDER:SETTINGS_WALLPAPER_FIXED;s_notice[0]=0;}
+static bool wallpaper_picker_page(void){return s_page==SETTINGS_WALLPAPER_FIXED||s_page==SETTINGS_WALLPAPER_FOLDER||s_page==SETTINGS_READING_COVER;}
+static void wallpaper_picker_open(app_ctx_t *ctx,wallpaper_picker_t mode){
+    app_files_wallpaper_open(ctx,mode);
+    static const settings_page_t pages[]={SETTINGS_WALLPAPER_FIXED,SETTINGS_WALLPAPER_FOLDER,SETTINGS_READING_COVER};
+    s_page=pages[mode];s_notice[0]=0;
+}
 static app_redraw_t wallpaper_picker_result(app_redraw_t result){if(app_files_wallpaper_finished()){app_files_wallpaper_close();s_page=SETTINGS_WALLPAPER;return APP_REDRAW_PAGE;}return result;}
 
 
@@ -1527,12 +1531,21 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             ui_text_vc(fb,54,row.y+112,UI_TEXT_CAPTION,label,EPD_DRAW_ALIGN_LEFT,false);
             if(i==rotating)epd_fill_circle(612,row.y+48,6,UI_GRAY_BLACK,fb);
         }
+        const char *cover=app_settings_reading_cover_path();
+        EpdRect cover_row={36,UI_PAGE_Y(616),612,170};
+        settings_option(fb,cover_row,*cover!=0);
+        ui_text_vc(fb,54,cover_row.y+48,UI_TEXT_HEADING,UI_MSG("透明书封"),EPD_DRAW_ALIGN_LEFT,false);
+        char label[288];ui_snprintf(label,sizeof(label),"%s",*cover?strrchr(cover,'/')+1:UI_MSG("未启用"));
+        fit_value(label,510);
+        ui_text_vc(fb,54,cover_row.y+112,UI_TEXT_CAPTION,label,EPD_DRAW_ALIGN_LEFT,false);
+        if(*cover)epd_fill_circle(612,cover_row.y+48,6,UI_GRAY_BLACK,fb);
         if(rotating){
-            ui_text(fb,54,UI_PAGE_Y(690),UI_TEXT_CAPTION,UI_MSG("每次休眠随机更换，多张图片连续不重复"),EPD_DRAW_ALIGN_LEFT,false);
-            ui_text(fb,54,UI_PAGE_Y(744),UI_TEXT_CAPTION,UI_MSG("包含所选文件夹中的子文件夹"),EPD_DRAW_ALIGN_LEFT,false);
+            ui_text(fb,54,UI_PAGE_Y(822),UI_TEXT_CAPTION,UI_MSG("每次休眠随机更换，多张图片连续不重复"),EPD_DRAW_ALIGN_LEFT,false);
+            ui_text(fb,54,UI_PAGE_Y(866),UI_TEXT_CAPTION,UI_MSG("包含所选文件夹中的子文件夹"),EPD_DRAW_ALIGN_LEFT,false);
         }
-        ui_text(fb,54,UI_PAGE_Y(rotating?798:690),UI_TEXT_CAPTION,UI_MSG("JPG / JPEG / PNG · 单张不超过 2 MB"),EPD_DRAW_ALIGN_LEFT,false);
-        if(s_notice[0])ui_text(fb,54,UI_PAGE_Y(885),UI_TEXT_CAPTION,s_notice,EPD_DRAW_ALIGN_LEFT,false);
+        ui_text(fb,54,UI_PAGE_Y(rotating?910:822),UI_TEXT_CAPTION,UI_MSG("JPG / JPEG / PNG · 单张不超过 2 MB"),EPD_DRAW_ALIGN_LEFT,false);
+        ui_text(fb,54,UI_PAGE_Y(rotating?954:866),UI_TEXT_CAPTION,UI_MSG("透明书封仅在书籍或文档阅读锁屏时显示"),EPD_DRAW_ALIGN_LEFT,false);
+        if(s_notice[0])ui_text(fb,54,UI_PAGE_Y(998),UI_TEXT_CAPTION,s_notice,EPD_DRAW_ALIGN_LEFT,false);
         ui_nav_draw(fb,3);return;
     }
 
@@ -2204,8 +2217,9 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 
 
     if(s_page==SETTINGS_WALLPAPER){
-        if(y>=UI_PAGE_Y(236)&&y<UI_PAGE_Y(406)){wallpaper_picker_open(ctx,false);return APP_REDRAW_PAGE;}
-        if(y>=UI_PAGE_Y(426)&&y<UI_PAGE_Y(596)){wallpaper_picker_open(ctx,true);return APP_REDRAW_PAGE;}
+        if(y>=UI_PAGE_Y(236)&&y<UI_PAGE_Y(406)){wallpaper_picker_open(ctx,WALLPAPER_PICK_FIXED);return APP_REDRAW_PAGE;}
+        if(y>=UI_PAGE_Y(426)&&y<UI_PAGE_Y(596)){wallpaper_picker_open(ctx,WALLPAPER_PICK_ROTATION);return APP_REDRAW_PAGE;}
+        if(y>=UI_PAGE_Y(616)&&y<UI_PAGE_Y(786)){wallpaper_picker_open(ctx,WALLPAPER_PICK_READING_COVER);return APP_REDRAW_PAGE;}
         return APP_REDRAW_NONE;
     }
 

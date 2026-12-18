@@ -10,8 +10,11 @@ def prepare(root: Path):
     build = root / 'build/simulator'
     vfs = build / 'vfs'
     card = root.parent / 'TF卡'
-    for name in ('books','pictures/banner pic','pictures/wallpaper','fonts','notes','markdown/attachments'):
+    for name in ('books','pictures/banner pic','pictures/wallpaper','pictures/reading covers','fonts','notes','markdown/attachments'):
         (card/name).mkdir(parents=True,exist_ok=True)
+    reading_cover=card/'pictures/reading covers/动物书封.png'
+    if not reading_cover.exists() and not reading_cover.is_symlink():
+        shutil.copyfile(root/'assets/wallpaper/animal-reading-cover.png',reading_cover)
     if not (vfs/'.banner-sample-initialized').exists():
         sample=card/'pictures/banner pic/思考大猩猩.png'
         if not sample.exists():shutil.copyfile(root/'assets/banner/default-banner.png',sample)

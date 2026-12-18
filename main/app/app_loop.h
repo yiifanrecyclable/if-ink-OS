@@ -25,6 +25,8 @@ typedef struct {
     const app_desc_t* first_app;
     /// 深睡直接续读不重复装载系统字体。/ Direct reader resume skips redundant system-face loading.
     bool reader_resume;
+    /// 启动画面已推屏后，首页可用的预热截止时间（微秒）。/ Home preparation deadline after the startup notice was shown, in microseconds.
+    int64_t home_wake_deadline_us;
 } app_loop_config_t;
 
 /// 不返回。/ Does not return.

@@ -6,6 +6,7 @@ import subprocess,tempfile
 R=Path(__file__).resolve().parents[1]
 src=(R/'main/apps/app_dashboard.c').read_text()
 block=src[src.index('static uint8_t *s_quote_bitmap;'):src.index('\nstatic void draw_home_banner')]
+block+=src[src.index('static void home_exit('):src.index('\nstatic void draw_featured_book(')]
 unit=r'''
 #define _DEFAULT_SOURCE
 #include <assert.h>
@@ -21,8 +22,8 @@ unit=r'''
 #define ui_snprintf snprintf
 #define ESP_OK 0
 typedef struct{int unused;}app_ctx_t;
-enum { STANDARD_FONT_HOME = 1 };
-static void ui_standard_font_leave(int owner){assert(owner==STANDARD_FONT_HOME);}
+enum { STANDARD_FONT_HOME = 1, STANDARD_DICTIONARY_HOME };
+static void ui_standard_font_leave(int owner){assert(owner==STANDARD_FONT_HOME||owner==STANDARD_DICTIONARY_HOME);}
 static uint32_t s_reading_end_day=20760,epoch=8;
 static bool s_reading_days_valid=true,builtin=true;
 static bool s_home_prepared_once;

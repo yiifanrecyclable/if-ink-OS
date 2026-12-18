@@ -108,6 +108,7 @@ typedef enum { FILE_VIEW_LIST, FILE_VIEW_ACTIONS, FILE_VIEW_RENAME, FILE_VIEW_MO
 static file_view_t s_view;
 static char s_storage_entry[sizeof(s_dir)];
 static bool s_picker,s_picker_rotation,s_picker_done,s_picker_grid,s_picker_preview_ok,s_picker_eligible;
+static bool s_picker_reading_cover;
 static uint8_t *s_picker_preview;
 static bool picker_current(const file_item_t *item);
 static bool supported(int folder,const char *name);
@@ -197,7 +198,8 @@ static bool grid_active(void){int tree=s_folder>=0?image_tree(folder_root(s_fold
 static int grid_columns(void){return !s_picker&&image_tree(folder_root(s_folder))==1?2:3;}
 static int grid_rows(void){return !s_picker&&image_tree(folder_root(s_folder))==1?4:3;}
 static int file_row_height(void) { return ui_list_row_height(true); }
-static int file_pager_top(void){return UI_NAV_PAGER_TOP-(s_picker?90:0);}
+static bool picker_has_footer_action(void){return s_picker&&!s_picker_reading_cover;}
+static int file_pager_top(void){return UI_NAV_PAGER_TOP-(picker_has_footer_action()?90:0);}
 static int visible_rows(void) { return grid_active()?grid_columns()*grid_rows():ui_list_visible_rows(UI_PAGE_Y(214),s_view==FILE_VIEW_MOVE?865:file_pager_top(),file_row_height()); }
 static EpdRect grid_toggle_rect(void){return(EpdRect){576,UI_PAGE_Y(75),72,64};}
 static EpdRect grid_cell(int index){int cols=grid_columns(),height=(file_pager_top()-UI_PAGE_Y(214)-12)/grid_rows();return(EpdRect){36+(index%cols)*(612/cols),UI_PAGE_Y(214)+(index/cols)*height,612/cols,height};}
@@ -233,6 +235,7 @@ static const char *root_note(const char *path){
     if(!strcasecmp(path,PICO_PICTURES_PATH))return UI_MSG("图片目录");
     if(!strcasecmp(path,PICO_BANNER_PATH))return UI_MSG("横幅目录");
     if(!strcasecmp(path,PICO_WALLPAPER_PATH))return UI_MSG("壁纸目录");
+    if(!strcasecmp(path,PICO_READING_COVERS_PATH))return UI_MSG("透明书封目录");
     if(!strcasecmp(path,PICO_BANNER_LEGACY_PATH))return UI_MSG("旧版横幅");
     return NULL;
 }
@@ -636,6 +639,7 @@ static void scan_folder(int folder) {
         }
         if (!is_dir && !is_file) continue;
         if(s_picker&&!is_dir&&!supported(1,entry->d_name))continue;
+        if(s_picker&&s_picker_reading_cover&&!is_dir&&!reading_cover_card_path_valid(item->path))continue;
         if (s_view == FILE_VIEW_MOVE && !is_dir) continue;
         if(s_view==FILE_VIEW_MOVE&&moving_documents()&&!document_store_local_directory(item->path))continue;
         if (folder != 3 && (!is_file || !supported(folder, entry->d_name))) continue;
@@ -1003,7 +1007,8 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         else ui_nav_subpage_header(fb, s_view == FILE_VIEW_MOVE ? UI_MSG("选择目标文件夹") : names[s_folder], ui_text_effective_px(34));
         if(grid_available()){EpdRect toggle=grid_toggle_rect();ui_draw_icon(fb,toggle.x+toggle.width/2,toggle.y+toggle.height/2,42,grid_active()?UI_ICON_LIST:UI_ICON_LAYOUT_GRID,UI_GRAY_BLACK);}
         draw_folder_summary(fb);
-        if (!s_count) ui_text(fb, 36,UI_PAGE_Y(238), 27, UI_MSG("此目录还没有文件"), EPD_DRAW_ALIGN_LEFT, false);
+        if (!s_count) ui_text(fb, 36,UI_PAGE_Y(238), 27, s_picker&&s_picker_reading_cover?
+            UI_MSG("请将透明 PNG 放入此目录"):UI_MSG("此目录还没有文件"), EPD_DRAW_ALIGN_LEFT, false);
         batch_kind_t kind=batch_kind();
         if(grid_active())render_grid(fb);
         else for (int row = 0; row < visible_rows(); ++row) {
@@ -1037,14 +1042,15 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             ui_text(fb, 501,UI_PAGE_Y(897), 24, UI_MSG("移动到此处"), EPD_DRAW_ALIGN_CENTER, false);
         }
         if(kind)draw_batch_footer(fb,s_count?(s_count-1)/visible_rows()+1:1);
-        else if(s_count>visible_rows()){
-            int pages=(s_count+visible_rows()-1)/visible_rows();
-            if(!s_picker)ui_nav_draw_pager(fb,s_count,UI_MSG("项"),s_page,pages);
+        else if(s_count>visible_rows()||(s_picker&&s_picker_reading_cover)){
+            int pages=s_count?(s_count+visible_rows()-1)/visible_rows():1;
+            if(!picker_has_footer_action())ui_nav_draw_pager(fb,s_count,UI_MSG("项"),s_page,pages);
             else{char count[64];ui_snprintf(count,sizeof(count),UI_MSG("%d项 · %02d/%02d"),s_count,s_page+1,pages);int y=file_pager_top()+38;
                 ui_text_vc(fb,342,y,UI_TEXT_CAPTION,count,EPD_DRAW_ALIGN_CENTER,false);
                 ui_draw_icon(fb,58,y,28,UI_ICON_CHEVRON_LEFT,s_page?0:0x90);ui_draw_icon(fb,626,y,28,UI_ICON_CHEVRON_RIGHT,s_page+1<pages?0:0x90);}
         }
-        if(s_picker)picker_button(fb,s_picker_rotation?UI_MSG("使用此文件夹"):UI_MSG("使用默认壁纸"),!s_picker_rotation||wallpaper_rotation_selectable(s_dir));
+        if(picker_has_footer_action())picker_button(fb,s_picker_rotation?UI_MSG("使用此文件夹"):UI_MSG("使用默认壁纸"),
+            !s_picker_rotation||wallpaper_rotation_selectable(s_dir));
     } else {
         apps_draw(fb);
     }
@@ -1353,15 +1359,24 @@ static EpdRect picker_up_rect(void){
     return close;
 }
 static EpdRect picker_button_rect(void){return(EpdRect){142,UI_NAV_TOP-78,400,64};}
+static EpdRect reading_cover_off_rect(void){return(EpdRect){466,UI_STATUS_HEIGHT,106,68};}
+static bool reading_cover_off_visible(void){
+    return s_picker_reading_cover&&s_view==FILE_VIEW_LIST&&app_settings_reading_cover_path()[0];
+}
 static EpdRect picker_preview_rect(void) {
     const int width = 360;
     return (EpdRect){(UI_LOCK_WIDTH - width) / 2, UI_PAGE_Y(194), width,
                      width * UI_LOCK_HEIGHT / UI_LOCK_WIDTH};
 }
-static EpdRect file_pager_rect(int direction){EpdRect r=ui_nav_pager_rect(direction);if(s_picker)r.y-=90;return r;}
+static EpdRect file_pager_rect(int direction){
+    EpdRect r=ui_nav_pager_rect(direction);
+    r.y=file_pager_top();
+    return r;
+}
 static bool picker_current(const file_item_t *item){
-    if(!s_picker||s_picker_rotation!=app_settings_wallpaper_rotating())return false;
-    const char *saved=app_settings_wallpaper_path();size_t n=strlen(saved);while(n>7&&saved[n-1]=='/')--n;
+    if(!s_picker||(!s_picker_reading_cover&&s_picker_rotation!=app_settings_wallpaper_rotating()))return false;
+    const char *saved=s_picker_reading_cover?app_settings_reading_cover_path():app_settings_wallpaper_path();
+    size_t n=strlen(saved);while(n>7&&saved[n-1]=='/')--n;
     return strlen(item->path)==n&&!strncmp(item->path,saved,n);
 }
 static void picker_preview_clear(void){free(s_picker_preview);s_picker_preview=NULL;s_picker_preview_ok=s_picker_eligible=false;}
@@ -1369,18 +1384,30 @@ static void picker_preview_open(app_ctx_t *ctx){
     picker_preview_clear();EpdRect r=picker_preview_rect();
     s_picker_preview=heap_caps_malloc((size_t)((r.width+1)/2)*r.height,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(s_picker_preview){
-        s_picker_preview_ok=ui_wallpaper_draw(ctx->fb,s_selected.path,r);
+        if (s_picker_reading_cover) {
+            epd_fill_rect(r,UI_GRAY_WHITE,ctx->fb);
+            const char *sample=UI_MSG("清风明月，阅读此刻。");
+            for(int y=r.y+96;y<r.y+r.height-48;y+=56)
+                ui_text_fixed_vc_gray(ctx->fb,r.x+r.width/2,y,23,sample,EPD_DRAW_ALIGN_CENTER,10,15);
+            s_picker_preview_ok=ui_reading_cover_draw(ctx->fb,s_selected.path,r);
+        } else s_picker_preview_ok=ui_wallpaper_draw(ctx->fb,s_selected.path,r);
         // 真机缓冲按物理横屏存储，不能按逻辑竖屏行宽直接拷贝。
         // Capture through the rotation-aware bitmap API, never memcpy logical rows from the physical framebuffer.
         if(s_picker_preview_ok)ui_bitmap_capture(ctx->fb,r,s_picker_preview);
     }
-    s_picker_eligible=s_picker_preview_ok&&ui_wallpaper_eligible(s_selected.path);
+    s_picker_eligible=s_picker_preview_ok&&(s_picker_reading_cover||ui_wallpaper_eligible(s_selected.path));
     s_view=FILE_VIEW_WALLPAPER_PREVIEW;
 }
 static void picker_header(uint8_t *fb){
-    const char *title=s_picker_rotation?UI_MSG("壁纸轮播"):UI_MSG("固定壁纸");
-    ui_nav_subpage_header(fb,title,ui_text_fit_px(UI_TEXT_HEADING,title,320,60));
-    bool can_up=s_view==FILE_VIEW_WALLPAPER_PREVIEW||strcmp(s_dir,"/sdcard");
+    const char *title=s_picker_reading_cover?UI_MSG("透明书封"):
+        s_picker_rotation?UI_MSG("壁纸轮播"):UI_MSG("固定壁纸");
+    bool can_turn_off=reading_cover_off_visible();
+    ui_nav_subpage_header(fb,title,ui_text_fit_px(UI_TEXT_HEADING,title,can_turn_off?240:320,60));
+    if(can_turn_off){
+        EpdRect off=reading_cover_off_rect();
+        ui_text_vc(fb,off.x+off.width/2,off.y+off.height/2,UI_TEXT_CAPTION,UI_MSG("关闭"),EPD_DRAW_ALIGN_CENTER,false);
+    }
+    bool can_up=s_view==FILE_VIEW_WALLPAPER_PREVIEW||strcmp(s_dir,s_picker_reading_cover?PICO_READING_COVERS_PATH:"/sdcard");
     ui_nav_parent(fb,picker_up_rect(),can_up);
 }
 static void picker_button(uint8_t *fb,const char *label,bool enabled){
@@ -1393,12 +1420,13 @@ static void picker_render_preview(uint8_t *fb){
     else ui_text_vc(fb,342,r.y+r.height/2,UI_TEXT_BODY,UI_MSG("图片无法预览"),EPD_DRAW_ALIGN_CENTER,false);
     char name[128];snprintf(name,sizeof(name),"%s",s_selected.name);fit_name(name,UI_TEXT_CAPTION,600);
     ui_text_vc(fb,342,UI_PAGE_Y(865),UI_TEXT_CAPTION,name,EPD_DRAW_ALIGN_CENTER,false);
-    ui_text_vc(fb,342,UI_PAGE_Y(925),UI_TEXT_CAPTION,s_picker_eligible?UI_MSG("轻点图片返回文件夹"):UI_MSG("此图片不适合壁纸"),EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_vc(fb,342,UI_PAGE_Y(925),UI_TEXT_CAPTION,s_picker_eligible?UI_MSG("轻点图片返回文件夹"):
+        s_picker_reading_cover?UI_MSG("请选择带透明区域的 PNG"):UI_MSG("此图片不适合壁纸"),EPD_DRAW_ALIGN_CENTER,false);
     picker_button(fb,s_picker_rotation?UI_MSG("返回文件夹"):UI_MSG("使用此图片"),s_picker_rotation||s_picker_eligible);ui_nav_draw(fb,3);
 }
 static void picker_parent(void){
     if(s_view==FILE_VIEW_WALLPAPER_PREVIEW){picker_preview_clear();s_view=FILE_VIEW_LIST;return;}
-    if(!strcmp(s_dir,"/sdcard"))return;
+    if(!strcmp(s_dir,s_picker_reading_cover?PICO_READING_COVERS_PATH:"/sdcard"))return;
     char *slash=strrchr(s_dir,'/');if(slash&&slash>s_dir+6)*slash=0;scan_folder(3);
 }
 static app_redraw_t file_turn(int direction) {
@@ -1417,14 +1445,26 @@ static app_redraw_t picker_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev){
     if(ev->type!=UI_GESTURE_TAP)return APP_REDRAW_NONE;
     int x=ev->x0,y=ev->y0;
     if(ui_nav_subpage_close_hit(ev)){s_picker_done=true;return APP_REDRAW_PAGE;}
+    if(reading_cover_off_visible()&&file_tapped(reading_cover_off_rect(),ev)){
+        if(app_settings_save_reading_cover("")!=ESP_OK){
+            (void)app_settings_take_save_error();file_notice(UI_MSG("保存失败，请重试"));return APP_REDRAW_PAGE;
+        }
+        file_notice(UI_MSG("透明书封已关闭"));s_picker_done=true;return APP_REDRAW_PAGE;
+    }
     if(file_tapped(picker_up_rect(),ev)){picker_parent();return APP_REDRAW_PAGE;}
     int tab=ui_nav_hit(x,y);if(tab>=0){s_picker_done=true;ui_nav_request(ctx,tab);return APP_REDRAW_NONE;}
     if(s_view==FILE_VIEW_WALLPAPER_PREVIEW){
         if(ui_rect_hit(picker_button_rect(),x,y)){
             if(s_picker_rotation){picker_parent();return APP_REDRAW_PAGE;}
-            if(!s_picker_eligible||!ui_wallpaper_eligible(s_selected.path)){file_notice(UI_MSG("此图片不适合壁纸"));return APP_REDRAW_PAGE;}
-            if(app_settings_save_wallpaper_path(s_selected.path)!=ESP_OK){(void)app_settings_take_save_error();file_notice(UI_MSG("保存失败，请重试"));return APP_REDRAW_PAGE;}
-            file_notice(UI_MSG("已设为息屏壁纸"));s_picker_done=true;return APP_REDRAW_PAGE;
+            if(s_picker_reading_cover)picker_preview_open(ctx);
+            if(!s_picker_eligible||(!s_picker_reading_cover&&!ui_wallpaper_eligible(s_selected.path))){
+                file_notice(s_picker_reading_cover?UI_MSG("请选择带透明区域的 PNG"):UI_MSG("此图片不适合壁纸"));
+                return APP_REDRAW_PAGE;
+            }
+            esp_err_t saved=s_picker_reading_cover?app_settings_save_reading_cover(s_selected.path):
+                app_settings_save_wallpaper_path(s_selected.path);
+            if(saved!=ESP_OK){(void)app_settings_take_save_error();file_notice(UI_MSG("保存失败，请重试"));return APP_REDRAW_PAGE;}
+            file_notice(s_picker_reading_cover?UI_MSG("透明书封已启用"):UI_MSG("已设为息屏壁纸"));s_picker_done=true;return APP_REDRAW_PAGE;
         }
         if(y>=UI_PAGE_Y(194)&&y<UI_NAV_TOP-100){picker_parent();return APP_REDRAW_PAGE;}
         return APP_REDRAW_NONE;
@@ -1433,7 +1473,7 @@ static app_redraw_t picker_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev){
         int first=s_page*visible_rows();s_picker_grid=!s_picker_grid;s_page=first/visible_rows();clear_thumbnails();return APP_REDRAW_PAGE;
     }
     if(y<UI_PAGE_Y(202))return APP_REDRAW_NONE;
-    if(ui_rect_hit(picker_button_rect(),x,y)){
+    if(picker_has_footer_action()&&ui_rect_hit(picker_button_rect(),x,y)){
         if(!s_picker_rotation){
             if(app_settings_save_wallpaper_path("")!=ESP_OK){(void)app_settings_take_save_error();file_notice(UI_MSG("保存失败，请重试"));return APP_REDRAW_PAGE;}
             file_notice(UI_MSG("已使用默认壁纸"));s_picker_done=true;return APP_REDRAW_PAGE;
@@ -1727,11 +1767,13 @@ const app_desc_t app_files = {
     .on_gesture = on_gesture, .on_key = on_key, .defer_middle_short = true,
 };
 
-void app_files_wallpaper_open(app_ctx_t *ctx,bool rotating){
-    clear_thumbnails();picker_preview_clear();s_picker=true;s_picker_rotation=rotating;s_picker_done=false;s_now_ms=ctx->now_ms;
+void app_files_wallpaper_open(app_ctx_t *ctx,wallpaper_picker_t mode){
+    clear_thumbnails();picker_preview_clear();s_picker=true;s_picker_rotation=mode==WALLPAPER_PICK_ROTATION;
+    s_picker_reading_cover=mode==WALLPAPER_PICK_READING_COVER;s_picker_done=false;s_now_ms=ctx->now_ms;
     s_folder=3;s_page=0;s_view=FILE_VIEW_LIST;s_scan_pending=false;s_confirm=FILE_CONFIRM_NONE;s_message[0]=0;
     struct stat st;
-    const char *path=!stat(PICO_WALLPAPER_PATH,&st)&&S_ISDIR(st.st_mode)?PICO_WALLPAPER_PATH:PICO_PICTURES_PATH;
+    const char *path=s_picker_reading_cover?PICO_READING_COVERS_PATH:
+        !stat(PICO_WALLPAPER_PATH,&st)&&S_ISDIR(st.st_mode)?PICO_WALLPAPER_PATH:PICO_PICTURES_PATH;
     snprintf(s_dir,sizeof(s_dir),"%s",path);scan_folder(3);prepare_thumbnails();
 }
 void app_files_wallpaper_close(void){clear_thumbnails();picker_preview_clear();s_picker=false;s_picker_done=false;s_scan_pending=false;s_status_area=(EpdRect){0};}
@@ -1746,7 +1788,9 @@ app_redraw_t app_files_wallpaper_key(app_ctx_t *ctx,int key){
         return redraw;
     }
     // 壁纸入口和卡根退出，其余目录使用上一级。/ Exit from the wallpaper entry or card root; other folders go up.
-    bool exit = s_view == FILE_VIEW_LIST && (!strcmp(s_dir,PICO_WALLPAPER_PATH)||!strcmp(s_dir,PICO_PICTURES_PATH)||!strcmp(s_dir,"/sdcard"));
+    bool exit = s_view == FILE_VIEW_LIST && (s_picker_reading_cover?
+        !strcmp(s_dir,PICO_READING_COVERS_PATH):
+        (!strcmp(s_dir,PICO_WALLPAPER_PATH)||!strcmp(s_dir,PICO_PICTURES_PATH)||!strcmp(s_dir,"/sdcard")));
     EpdRect target = exit ? ui_nav_subpage_close_rect() : picker_up_rect();
     ui_gesture_event_t tap = ui_tap_at(target.x + target.width / 2, target.y + target.height / 2);
     return app_files_wallpaper_gesture(ctx,&tap);

@@ -112,6 +112,9 @@ static void ensure_media_dirs(void) {
     }
     (void)mkdir(PICO_BANNER_PATH,0777);
     (void)mkdir(PICO_WALLPAPER_PATH,0777);
+    if (mkdir(PICO_READING_COVERS_PATH, 0777) != 0 && errno != EEXIST) {
+        ESP_LOGW(TAG, "mkdir reading covers: %d", errno);
+    }
 }
 
 static esp_err_t mount_card(bool format_if_failed) {

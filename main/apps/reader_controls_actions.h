@@ -103,10 +103,7 @@ static app_redraw_t reader_layout_mode_action(EpdRect grid, uint16_t x, uint16_t
     return apply_book_presentation(vertical, screen);
 }
 static app_redraw_t reader_panel_item(app_ctx_t *ctx,int i,uint16_t x,uint16_t y) {
-    if(s_reader_panel==READER_PANEL_FONT_SETTINGS){
-        if(i==2)return reader_show_panel(READER_PANEL_FONT_PICKER);
-        if(i==3&&book_kind()==BOOK_KIND_MARKDOWN)return reader_show_panel(READER_PANEL_MARKDOWN_SIZES);
-    }else if(s_reader_panel==READER_PANEL_FONT_PICKER){
+    if(s_reader_panel==READER_PANEL_FONT_PICKER){
         return select_reading_font_item(ctx,reader_font_item(i));
     }else if(s_reader_panel==READER_PANEL_LAYOUT_SETTINGS){
         if(i==4)return apply_reader_indent(ctx,(reader_layout().indent+1)%4);
@@ -195,11 +192,23 @@ static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
             return APP_REDRAW_PAGE;}
         return APP_REDRAW_NONE;
     }
-    if(!book_excerpt_path(s_path) &&
-       (s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel())&&ui_rect_hit(reader_hyphen_row(),x,y))
+    if (reader_typography_panel()) {
+        if (ui_rect_hit(reader_type_section(false,TYPE_FONT),x,y)) return reader_show_panel(READER_PANEL_FONT_PICKER);
+        EpdRect weight = reader_type_section(false,TYPE_WEIGHT);
+        if (ui_rect_hit(weight,x,y)) return reader_weight_action(ctx,weight,x,y);
+        if (ui_rect_hit(reader_hyphen_row(),x,y)) return toggle_reader_hyphenation(ctx);
+        if (reader_markdown_font_panel() && ui_rect_hit(reader_type_section(false,TYPE_SIZE),x,y))
+            return reader_size_grid_action(ctx,x,y);
+        return APP_REDRAW_NONE;
+    }
+    if(!book_excerpt_path(s_path) && reader_markdown_font_panel() && ui_rect_hit(reader_hyphen_row(),x,y))
         return toggle_reader_hyphenation(ctx);
     if(reader_markdown_font_panel()){
         if(ui_rect_hit(reader_markdown_font_row(),x,y))return reader_show_panel(READER_PANEL_FONT_PICKER);
+        if (s_reader_panel==READER_PANEL_FONT_SETTINGS) {
+            EpdRect weight=reader_excerpt_weight_row();
+            if (ui_rect_hit(weight,x,y)) return reader_weight_action(ctx,weight,x,y);
+        }
         return APP_REDRAW_NONE;
     }
     int count=reader_control_count(),rows=reader_control_rows();

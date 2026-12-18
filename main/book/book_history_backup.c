@@ -83,6 +83,8 @@ static bool valid_record(unsigned ns, uint8_t type, const char *key, const uint8
                                          content_home_quote_font_valid((const char *)data));
         if(!strcmp(key,"ex_sizes"))return type==NVS_TYPE_BLOB&&content_excerpt_sizes_valid(data,len);
         if(!strcmp(key,"en_hyphen"))return type==NVS_TYPE_U8&&len==1&&data[0]<=1;
+        if(!strcmp(key,"reader_weight"))return type==NVS_TYPE_U8&&len==1&&data[0]<=CONTENT_WEIGHT_HEAVY;
+        if(key[0]=='w')return type==NVS_TYPE_BLOB&&content_reader_weight_record_valid(key,data,len);
         if(!strcmp(key,"md_layout_v1")||!strcmp(key,"ex_layout_v1")){
             content_document_layout_t layout;
             if(type!=NVS_TYPE_BLOB||len!=sizeof(layout))return false;

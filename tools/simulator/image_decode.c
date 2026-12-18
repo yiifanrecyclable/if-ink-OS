@@ -5,6 +5,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#include <stdlib.h>
+#include <string.h>
 #include "book_cover.h"
 #include "book_cover_auto.h"
 #include "book_epub.h"
@@ -47,4 +49,48 @@ bool book_image_grayscale(const uint8_t*d,size_t n,bool png,unsigned w,unsigned 
 }
 bool book_cover_image_grayscale(const uint8_t*d,size_t n,bool png,unsigned w,unsigned h,uint8_t*out){
  return image_grayscale(d,n,png,w,h,out,true);
+}
+
+bool book_png_alpha_rows(const uint8_t *data, size_t size, unsigned width, unsigned height,
+                         book_png_alpha_row_fn draw, void *context) {
+    static const uint8_t signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (!data || size < 33 || memcmp(data, signature, sizeof(signature)) || data[28] != 0 ||
+        !width || !height || width > 1216 || height > 1216 || !draw) return false;
+    CGImageRef image = decoded(data, size);
+    if (!image) return false;
+    unsigned sw = (unsigned)CGImageGetWidth(image), sh = (unsigned)CGImageGetHeight(image);
+    book_crop_t crop = book_cover_crop(sw, sh, width, height);
+    CGImageRef clipped = NULL;
+    if (sw && sh && sw <= 4096 && sh <= 4096 && (uint64_t)sw * sh <= 4u * 1024 * 1024)
+        clipped = CGImageCreateWithImageInRect(image, CGRectMake(crop.x, crop.y, crop.width, crop.height));
+    CGImageRelease(image);
+    if (!clipped) return false;
+
+    size_t stride = width * 4u;
+    uint8_t *rgba = calloc(height, stride);
+    uint8_t *row = malloc(width * 2u);
+    CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+    CGContextRef bitmap = rgba && row && color ?
+        CGBitmapContextCreate(rgba, width, height, 8, stride, color,
+                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+    bool transparent = false;
+    if (bitmap) {
+        CGContextSetInterpolationQuality(bitmap, kCGInterpolationNone);
+        CGContextDrawImage(bitmap, CGRectMake(0, 0, width, height), clipped);
+        for (unsigned y = 0; y < height; ++y) {
+            const uint8_t *pixel = rgba + y * stride;
+            for (unsigned x = 0; x < width; ++x, pixel += 4) {
+                row[x * 2] = (uint8_t)((77u * pixel[0] + 150u * pixel[1] + 29u * pixel[2]) >> 8);
+                row[x * 2 + 1] = pixel[3];
+                transparent |= pixel[3] < 255;
+            }
+            draw(context, y, row);
+        }
+        CGContextRelease(bitmap);
+    }
+    if (color) CGColorSpaceRelease(color);
+    CGImageRelease(clipped);
+    free(row);
+    free(rgba);
+    return transparent;
 }

@@ -135,6 +135,8 @@ int ui_text_effective_px(int px);
 uint8_t ui_gray_level(uint8_t gray);
 /// 将刚绘制的底图临时淡化，保留白底；支持所有屏幕方向。/ Fade freshly drawn backdrop ink toward white in every display rotation.
 void ui_fade_region(uint8_t *framebuffer,EpdRect region,uint8_t darkest_gray);
+/// Read a logical pixel as a shade from 0 to 15.
+uint8_t ui_read_pixel(const uint8_t *framebuffer, int x, int y);
 void ui_text(
     uint8_t* framebuffer, int x, int y_top, int px, const char* text,
     enum EpdFontFlags align, bool inverted

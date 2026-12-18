@@ -206,6 +206,11 @@ static EpdRect excerpt_dictionary_action(EpdRect card) {
     return (EpdRect){start,card.y+4,end-start,DICTIONARY_CONTROLS-8};
 }
 
+static const char *reader_dictionary_excerpt_label(void) {
+    if (!reader_excerpt_allowed() || reader_book_vertical()) return "";
+    return reader_excerpt_marked(s_dictionary.hit) ? UI_MSG("编辑摘录") : UI_MSG("摘录整句");
+}
+
 static void draw_excerpt_range_label(uint8_t *fb, EpdRect rect, const char *label) {
     const bool restore_reading = app_font_reading_active();
     char face[TTF_FONT_PATH_MAX];
@@ -280,6 +285,9 @@ static void draw_reader_dictionary(uint8_t *fb) {
 
     int y = card.y+header+step/2;
     if (found) {
+        const char *definition_font=ttf_font_path();
+        unsigned weight=strcmp(definition_font,s_font_path) ? content_reader_weight(definition_font) : s_reader_weight;
+        int old_stroke=ttf_set_stroke_adjust(reader_weight_stroke(weight));
         const char *at = definition;
         for (unsigned i = 0; i < s_dictionary.page*per_page; ++i)
             at = dictionary_definition_line(definition,at,end,px,width,english,dash).next;
@@ -300,6 +308,7 @@ static void draw_reader_dictionary(uint8_t *fb) {
                 ttf_draw_text_px(fb,card.x+DICTIONARY_MARGIN,baseline,px,text,EPD_DRAW_ALIGN_LEFT,0,15);
             at = line.next;
         }
+        ttf_set_stroke_adjust(old_stroke);
     }
 
     app_font_activate_system();
@@ -359,8 +368,8 @@ static void draw_reader_dictionary(uint8_t *fb) {
         snprintf(counter,sizeof(counter),"%u / %u",s_dictionary.page+1,s_dictionary.pages);
         ui_text_fixed_vc(fb,card.x+card.width/2,cy,23,counter,EPD_DRAW_ALIGN_CENTER,false);
     }
-    if (reader_excerpt_allowed() && !reader_book_vertical())
-        draw_excerpt_range_label(fb,excerpt_dictionary_action(card),UI_MSG("摘录整句"));
+    const char *excerpt_label = reader_dictionary_excerpt_label();
+    if (*excerpt_label) draw_excerpt_range_label(fb,excerpt_dictionary_action(card),excerpt_label);
     app_font_restore_reading(face);
     epd_set_rotation(previous);
 }

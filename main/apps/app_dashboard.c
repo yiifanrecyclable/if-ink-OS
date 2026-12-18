@@ -128,6 +128,7 @@ static bool s_scan_pending;
 typedef enum { HOME_READY, HOME_RECENTS, HOME_BANNER, HOME_BOOKS } home_load_t;
 static home_load_t s_home_load;
 static bool s_home_prepared_once;
+static bool s_home_wake_banner;
 static int64_t s_home_next_ms;
 static bool s_books_cache_valid;
 static bool s_cached_sd_present;
@@ -440,7 +441,7 @@ static void restore_cover_cache(void) {
     for (int i = 0; i < 7; ++i) free(old[i].pixels);
 }
 
-static bool load_cover(home_book_t *item, int slot) {
+static bool load_cover(home_book_t *item, int slot, bool allow_decode) {
     book_cover_size_t size = BOOK_COVER_LARGE;
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     uint8_t *pixels = heap_caps_malloc(book_cover_capacity(size), caps);
@@ -450,7 +451,7 @@ static bool load_cover(home_book_t *item, int slot) {
     }
     unsigned width=0,height=0;
     bool ok = pixels && book_cover_load_fitted_gray(item->path, item->title, item->author,
-                                              size, pixels, true, NULL,&width,&height);
+                                              size, pixels, allow_decode, NULL,&width,&height);
     if (!ok) { free(pixels); return false; }
     struct stat st;
     if (stat(item->path, &st) || !S_ISREG(st.st_mode)) { free(pixels); return false; }
@@ -467,6 +468,15 @@ static bool load_cover(home_book_t *item, int slot) {
     item->cover = pixels;
     item->cover_width=width;item->cover_height=height;
     return ok;
+}
+
+static bool prepare_featured_cover(bool allow_decode) {
+    if (s_cover_next) return false;
+    int slot = s_current.path[0] ? 0 : 1;
+    home_book_t *item = book_at(slot);
+    bool loaded = item->path[0] && !item->cover && load_cover(item, slot, allow_decode);
+    s_cover_next = allow_decode || loaded || item->cover || !item->path[0];
+    return loaded;
 }
 
 static void fit(char *title, int px, int width) {
@@ -688,7 +698,10 @@ static void prepare_quote_bitmap(void){
 }
 static void draw_home_banner(uint8_t *fb) {
     SHELF_PERF_SCOPE(banner_paint,SP_HOME_BANNER_PAINT,0,0);
-    if(s_quote_bitmap && s_home_load == HOME_READY){ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},s_quote_bitmap);return;}
+    if(s_quote_bitmap && (s_home_load == HOME_READY || s_home_wake_banner)){
+        ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},s_quote_bitmap);
+        return;
+    }
     char date[160];ui_banner_date_line(s_reading_end_day,s_reading_days_valid,date,sizeof(date));
     content_banner_config_t cfg;content_banner_load(&cfg);
     ui_banner_positions_t p=ui_banner_positions(date);p.quote_align=cfg.align;p.quote_valign=cfg.valign;
@@ -889,6 +902,7 @@ static void on_enter(app_ctx_t *ctx) {
 #endif
     (void)ctx;
     s_history_open=false;
+    s_home_wake_banner=false;
     s_home_force_full_once = app_settings_home_full_refresh();
     {
         SHELF_PERF_SCOPE(home_history, SP_HOME_HISTORY_READ, 0, 0);
@@ -904,13 +918,11 @@ static void on_enter(app_ctx_t *ctx) {
     prepare_home_books();
 }
 
-static app_redraw_t finish_home_entry(app_ctx_t *ctx) {
-    if (ctx->now_ms < s_home_next_ms || ctx->pressed || ctx->released || ctx->consumed)
-        return APP_REDRAW_NONE;
+static bool advance_home_entry(void) {
     switch (s_home_load) {
         case HOME_RECENTS: {
             read_pico_sd_info_t sd = {0};
-            if (read_pico_sd_get_info(&sd) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
+            if (read_pico_sd_get_info(&sd) == ESP_ERR_NOT_FINISHED) return false;
             refresh_recent_documents();
             s_home_load = HOME_BANNER;
             break;
@@ -923,11 +935,35 @@ static app_redraw_t finish_home_entry(app_ctx_t *ctx) {
             prepare_home_books();
             s_home_load = HOME_READY;
             s_home_prepared_once = true;
-            return APP_REDRAW_PAGE;
-        case HOME_READY: return APP_REDRAW_NONE;
+            break;
+        case HOME_READY: return false;
     }
+    return true;
+}
+
+static app_redraw_t finish_home_entry(app_ctx_t *ctx) {
+    if (ctx->now_ms < s_home_next_ms || ctx->pressed || ctx->released || ctx->consumed ||
+        !advance_home_entry()) return APP_REDRAW_NONE;
+    if (s_home_load == HOME_READY) return APP_REDRAW_PAGE;
     s_home_next_ms = esp_timer_get_time()/1000 + 180;
     return APP_REDRAW_NONE;
+}
+
+void app_dashboard_prepare_wake(int64_t deadline_us) {
+    if (s_home_load == HOME_READY || esp_timer_get_time() >= deadline_us) return;
+    // 首帧前只读已有摘要，缺少摘要时仍由首页按原流程补建。
+    // Use existing summaries before the first frame. Missing summaries are rebuilt by the normal Home path.
+    if (!book_recent_index_get(false)) {
+        if (esp_timer_get_time() < deadline_us) {
+            prepare_quote_bitmap();
+            s_home_wake_banner = true;
+        }
+        return;
+    }
+    while (esp_timer_get_time() < deadline_us && advance_home_entry()) {}
+    s_home_wake_banner = s_home_load == HOME_BOOKS;
+    if (s_home_load == HOME_READY && esp_timer_get_time() < deadline_us)
+        (void)prepare_featured_cover(false);
 }
 
 static void on_media_lost(app_ctx_t *ctx) {
@@ -1002,15 +1038,8 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         }
         remember_scan_state(&info);
     }
-    bool cover_changed = false;
-    if (!s_cover_next) {
-        s_cover_next = 1;
-        int slot = s_current.path[0] ? 0 : 1;
-        home_book_t *item = book_at(slot);
-        if (item->path[0] && !item->cover) cover_changed = load_cover(item, slot);
-    }
     // 只更新续读卡片，不再逐本刷新首页。/ Update only the current-read card, never flash covers one by one.
-    if (cover_changed) {
+    if (prepare_featured_cover(true)) {
         SHELF_PERF_SCOPE(cover_paint,SP_NAV_RENDER,0,2);
         home_geometry_t g=home_geometry();
         s_area=(EpdRect){28,g.content_y,212,UI_NAV_TOP-g.content_y};

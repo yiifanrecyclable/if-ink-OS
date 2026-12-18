@@ -22,16 +22,15 @@ static EpdRect wide_detail_row(int row) {
     case READER_PANEL_BINDING: top = 68; step = 88; break;
     case READER_PANEL_LAYOUT_SETTINGS: top = WIDE_LAYOUT_MODES_TOP + READER_LAYOUT_MODES_HEIGHT + 16; step = 96; break;
     case READER_PANEL_RULE_SETTINGS: top = 74; step = 94; break;
-    case READER_PANEL_FONT_SETTINGS: top = 155; step = 78; break;
     case READER_PANEL_REFRESH_SETTINGS: step = 96; break;
     default: break;
     }
     return (EpdRect){24,top + row * step,WIDE_PANE_WIDTH-48,step};
 }
-static EpdRect wide_hyphen_row(void){return wide_detail_row(0);}
+static EpdRect wide_hyphen_row(void){return reader_type_section(true,TYPE_HYPHEN);}
 static EpdRect wide_slider_rect(int slider) {
     if (s_reader_panel == READER_PANEL_FONT_SETTINGS && slider == 0)
-        return (EpdRect){24,78,WIDE_PANE_WIDTH-48,58};
+        return reader_book_size_slider(true);
     if (s_reader_panel == READER_PANEL_LAYOUT_SETTINGS && s_control_page == 1 && slider >= 1 && slider <= 4)
         return (EpdRect){24,78+(slider-1)*142,WIDE_PANE_WIDTH-48,62};
     return (EpdRect){0};
@@ -157,7 +156,8 @@ static void wide_slider(uint8_t *fb,int x,int slider,const char *label,const cha
     draw_pill_slider(fb,r,"","",value,index,count,0,0);
 }
 static void draw_wide_font_sample(uint8_t *fb) {
-    int x=wide_panel_x(false)+36,px=s_reader_slider==0?s_reader_preview_px:s_px;
+    EpdRect sample = reader_type_sample_rect(true);
+    int x=wide_panel_x(false)+sample.x+12,px=s_reader_slider==0?s_reader_preview_px:s_px;
     char text[160];
     size_t offset=reader_page_offset(s_page);
     copy_text(text,sizeof(text),s_text&&offset<s_text_len?s_text+offset:"阅读 Aa 0123");
@@ -165,9 +165,9 @@ static void draw_wide_font_sample(uint8_t *fb) {
     int above=0, below=0;
     fit_fixed_text(text,px,WIDE_PANE_WIDTH-72);
     ttf_measure_line_px(px,text,&above,&below);
-    ttf_draw_text_px(fb,x,414+(above-below)/2,px,text,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+    reader_sample_text(fb,x,sample.y+42+(above-below)/2,px,text);
     ttf_measure_line_px(px,"Aa 0123",&above,&below);
-    ttf_draw_text_px(fb,x,552+(above-below)/2,px,"Aa 0123",EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+    reader_sample_text(fb,x,sample.y+138+(above-below)/2,px,"Aa 0123");
 }
 static void draw_wide_toc(app_ctx_t *ctx,uint8_t *fb,int x) {
     size_t count=book_toc_entry_count(),current=current_toc_position();
@@ -294,12 +294,7 @@ static void draw_wide_detail(app_ctx_t *ctx,uint8_t *fb,const char *face) {
     char value[48];
     int pages=wide_detail_pages();
     if(s_reader_panel==READER_PANEL_FONT_SETTINGS){
-        int px=s_reader_slider==0?s_reader_preview_px:s_px;
-        ui_snprintf(value,sizeof(value),"%d",px);
-        wide_slider(fb,x,0,UI_MSG("正文字号"),value,px-BOOK_PX_MIN,BOOK_PX_MAX-BOOK_PX_MIN+1);
-        draw_reader_hyphen_option(fb,wide_at(wide_hyphen_row(),x));
-        wide_label(fb,wide_at(wide_detail_row(1),x),reader_font_label(),face);
-        reader_control_text(fb,x+36,344,UI_TEXT_CAPTION,UI_MSG("正文效果"),EPD_DRAW_ALIGN_LEFT,false);
+        draw_reader_typography(fb,true,x,face);
     }else if(s_reader_panel==READER_PANEL_FONT_PICKER)draw_wide_font_names(fb);
     else if(s_reader_panel==READER_PANEL_BASIC)draw_wide_basic(fb,x);
     else if(s_reader_panel==READER_PANEL_LAYOUT_SETTINGS){

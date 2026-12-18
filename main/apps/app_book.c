@@ -101,6 +101,7 @@
 #include "book_index_cache.h"
 #include "book_toc.h"
 #include "app_font_context.h"
+#include "ui_wallpaper.h"
 #include "book_source.h"
 #include "book_markdown.h"
 #include "book_excerpts.h"
@@ -124,7 +125,6 @@
 #include "read_pico_transfer.h"
 #include "read_pico_search.h"
 #include "settings.h"
-#include "sleep_resume.h"
 #include "reader_input.h"
 #include "ttf_font.h"
 #include "ui_kit.h"
@@ -701,7 +701,7 @@ static char* s_text;
 typedef enum { EXCERPT_CLOSED, EXCERPT_PREVIEW, EXCERPT_LIST, EXCERPT_DETAIL, EXCERPT_ACTIONS } excerpt_panel_t;
 enum { READER_FEEDBACK_MS = 1600 };
 static excerpt_panel_t s_excerpt_panel;
-static book_excerpt_t *s_excerpt_entry, *s_excerpt_rows;
+static book_excerpt_t *s_excerpt_entry, *s_excerpt_rows, *s_excerpt_original;
 static EpdRect s_excerpt_focus;
 static size_t s_excerpt_first, s_excerpt_edit_origin, s_excerpt_focus_offset, s_excerpt_rows_capacity;
 static int64_t s_excerpt_saved_until;
@@ -714,12 +714,17 @@ static unsigned s_excerpt_text_page, s_excerpt_text_pages;
 static bool s_excerpt_confirm, s_excerpt_jump, s_excerpt_jump_from_detail;
 static bool s_excerpt_archive_missing;
 static book_text_range_t *s_excerpt_marks;
+static size_t s_excerpt_mark_count;
 bool app_book_reader_body_visible(void) {
     return s_view == READING && s_text && s_reader_panel == READER_PANEL_NONE && !s_clear_confirm &&
            s_excerpt_panel == EXCERPT_CLOSED && !s_excerpt_jump;
 }
 bool app_book_reader_active(void) {
     return s_view == READING || s_view == TOC;
+}
+const char *app_book_sleep_resume_path(void) {
+    return app_book_reader_active() && s_text && s_path[0] &&
+           !s_excerpt_catalog && !book_excerpt_path(s_path) ? s_path : NULL;
 }
 bool app_book_landscape_visible(void) {
     return reader_landscape() && s_text && app_book_reader_active();
@@ -732,6 +737,7 @@ static size_t s_text_cell_count;
 static bool s_md_committed;
 static char s_md_notice[64];
 static bool s_reader_hyphenate = true;
+static unsigned s_reader_weight;
 static uint8_t s_md_sizes[4] = {48,72,64,56}, s_md_draft[4];
 static char** s_images;
 static size_t s_image_count;
@@ -796,6 +802,7 @@ static reader_note_card_t *s_note_card;
 static struct {
     bool open;
     int x, y;
+    size_t hit;
     unsigned page, pages;
     EpdRect card;
     dictionary_range_t range;
@@ -845,6 +852,8 @@ static void fit_text(char* text, int px, int width);
 static void free_book(void);
 static void save_progress(void);
 static void invalidate_prep(void);
+static app_redraw_t reader_note_notice(app_ctx_t *ctx, const char *message);
+static app_redraw_t reader_wide_preview(app_ctx_t *ctx);
 static void prepare_inline_image(void);
 static void release_page_images(void);
 static void sort_shelf(app_ctx_t* ctx);
@@ -866,6 +875,7 @@ static app_redraw_t reader_excerpt_list(app_ctx_t *ctx);
 static void reader_excerpt_discard(void);
 static app_redraw_t reader_excerpt_select(app_ctx_t *ctx, size_t hit);
 static bool reader_excerpt_allowed(void);
+static bool reader_excerpt_marked(size_t hit);
 
 void app_book_request_excerpts(void) {
     s_excerpt_catalog_requested = true;
@@ -2058,6 +2068,27 @@ static bool reader_book_vertical(void) {
         book_kind() != BOOK_KIND_MARKDOWN && app_settings_book_vertical();
 }
 
+static int reader_weight_stroke(unsigned weight) {
+    return weight == CONTENT_WEIGHT_LIGHT ? -1 : weight == CONTENT_WEIGHT_HEAVY;
+}
+
+static int reader_stroke(void) {
+    return reader_weight_stroke(s_reader_weight);
+}
+
+static void reader_capture_font(void) {
+    const char *font=ttf_font_path();
+    if (!strcmp(s_font_path,font)) return;
+    copy_text(s_font_path,sizeof(s_font_path),font);
+    s_reader_weight=content_reader_weight(s_font_path);
+}
+
+static void reader_sample_text(uint8_t *fb, int x, int baseline, int px, const char *text) {
+    int previous = ttf_set_stroke_adjust(reader_stroke());
+    ttf_draw_text_px(fb,x,baseline,px,text,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+    ttf_set_stroke_adjust(previous);
+}
+
 static EpdRect reader_portrait_close_rect(void) {
     return ui_nav_subpage_close_rect();
 }
@@ -2166,6 +2197,7 @@ static void draw_reader_chapter(uint8_t *fb, size_t page, EpdRect body) {
         !((reader_book_vertical() || s_reader_screen == APP_BOOK_LANDSCAPE_TWO_COLUMNS) &&
           book_layout_page_image(page) >= 0 && !book_layout_page_image_count(page))) {
         const int label_px = 27, title_px = s_px;
+        int previous = ttf_set_stroke_adjust(reader_stroke());
         if (reader_book_vertical()) {
             const int label_inset = 26;
             int title_inset = label_inset + (label_px + title_px) / 2 + 4;
@@ -2178,6 +2210,7 @@ static void draw_reader_chapter(uint8_t *fb, size_t page, EpdRect body) {
             draw_chapter_line(fb, body, body.y + 15, label_px, s_chapter_heading_label);
             draw_chapter_line(fb, body, body.y + 87, title_px, s_chapter_heading_title);
         }
+        ttf_set_stroke_adjust(previous);
     }
 }
 
@@ -2230,6 +2263,7 @@ static void draw_reader_note_card(uint8_t *fb, reader_note_card_t *card) {
         epd_fill_rect((EpdRect){NOTE_CARD_WIDE_RAIL, rect.y + NOTE_CARD_DIVIDER_PAD, 1,
                               rect.height - 2 * NOTE_CARD_DIVIDER_PAD}, UI_GRAY_ITEM_LINE, fb);
     } else ui_nav_close_in(fb, reader_note_card_exit(rect));
+    int old_stroke=ttf_set_stroke_adjust(reader_stroke());
     for (size_t i = 0; i < card->count; ++i) {
         const reader_note_line_t *line = &card->lines[i];
         char *text = card->text + line->offset;
@@ -2241,14 +2275,11 @@ static void draw_reader_note_card(uint8_t *fb, reader_note_card_t *card) {
         *end = tail;
         if (line->hyphen) end[1] = after;
     }
+    ttf_set_stroke_adjust(old_stroke);
     epd_set_rotation(previous);
 }
 
-static void draw_reader_outer(uint8_t *fb,size_t page) {
-    if (s_reader_fullscreen && !s_reader_immersive) reader_page_status(fb);
-    else if (!s_reader_fullscreen) reader_status(fb,NULL,false);
-    if (!s_reader_fullscreen) draw_reader_header(fb);
-    EpdRect body = body_rect();
+static void draw_reader_art(uint8_t *fb, size_t page, EpdRect body) {
     draw_reader_chapter(fb, page, body);
     if (book_kind() == BOOK_KIND_EPUB || (book_kind()==BOOK_KIND_MARKDOWN && book_layout_page_image_count(page))) draw_reader_images(fb, page);
     else if (!app_settings_reader_hide_images() && book_layout_page_image(page) == s_inline_index && s_inline_gray) {
@@ -2263,6 +2294,13 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
         ui_text_vc(fb, body.x + body.width / 2, body.y + body.height / 2,
                    UI_PX_CAPTION, UI_MSG("此插图暂无法显示"), EPD_DRAW_ALIGN_CENTER, false);
     }
+}
+
+static void draw_reader_outer(uint8_t *fb,size_t page) {
+    if (s_reader_fullscreen && !s_reader_immersive) reader_page_status(fb);
+    else if (!s_reader_fullscreen) reader_status(fb,NULL,false);
+    if (!s_reader_fullscreen) draw_reader_header(fb);
+    draw_reader_art(fb, page, body_rect());
     if (s_note_open) {
         if (!s_toolbar) draw_note_return(fb);
     } else if (s_reader_fullscreen) {
@@ -2301,13 +2339,37 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
     if(s_reader_panel==READER_PANEL_TOOLS)ui_fade_region(fb,(EpdRect){0,0,684,reader_control_top()},0x99);
     draw_reader_panel(fb);
 }
+static void draw_reader_body(uint8_t *fb, size_t page, EpdRect rect) {
+    int previous = ttf_set_stroke_adjust(reader_stroke());
+    book_layout_draw_page(fb,page,rect,s_px);
+    ttf_set_stroke_adjust(previous);
+}
+
+bool app_book_draw_reading_cover(uint8_t *fb) {
+    const char *cover = app_settings_reading_cover_path();
+    if (!cover[0] || s_view != READING || !app_book_sleep_resume_path()) return false;
+    lock_draw();
+    enum EpdRotation previous = epd_get_rotation();
+    if (reader_landscape()) reader_set_landscape_rotation();
+    ui_clear_page(fb);
+    EpdRect body = body_rect();
+    draw_reader_body(fb, s_page, body);
+    draw_reader_art(fb, s_page, body);
+    EpdRect page = reader_landscape() ? (EpdRect){0, 0, UI_LOCK_HEIGHT, UI_LOCK_WIDTH} :
+                                      (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT};
+    ui_fade_region(fb, page, 0xa0);
+    epd_set_rotation(previous);
+    unlock_draw();
+    return ui_reading_cover_draw(fb, cover, (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT});
+}
+
 static void draw_landscape_body(uint8_t *fb, size_t page, bool example) {
     enum EpdRotation previous = epd_get_rotation();
     reader_set_landscape_rotation();
     ui_clear_page(fb);
     EpdRect body = body_rect();
     if (!example) {
-        book_layout_draw_page(fb, page, body, s_px);
+        draw_reader_body(fb,page,body);
         draw_reader_chapter(fb, page, body);
         if (book_kind() == BOOK_KIND_EPUB) draw_reader_images(fb, page);
     }
@@ -2397,7 +2459,7 @@ static void draw_reader(app_ctx_t *ctx,uint8_t *fb,size_t page) {
     if (reader_landscape()) draw_landscape_reader(ctx, fb, page, false);
     else {
         ui_clear_page(fb);
-        book_layout_draw_page(fb, page, body_rect(), s_px);
+        draw_reader_body(fb,page,body_rect());
         draw_reader_outer(fb, page);
     }
     if (s_note_card) draw_reader_note_card(fb, s_note_card);
@@ -2409,7 +2471,9 @@ static void draw_reader(app_ctx_t *ctx,uint8_t *fb,size_t page) {
 static int reader_prefetch_step(void) {
     if(!s_next_fb||s_prep_page<0)return -1;
     if(!s_prep_cursor.started)memset(s_next_fb,255,fb_bytes());
+    int previous = ttf_set_stroke_adjust(reader_stroke());
     int result=book_layout_draw_slice(s_next_fb,(size_t)s_prep_page,body_rect(),s_px,&s_prep_cursor);
+    ttf_set_stroke_adjust(previous);
     if(result<0)invalidate_prep();
     else if(result>0){draw_reader_outer(s_next_fb,(size_t)s_prep_page);s_next_page=s_prep_page;s_next_generation=book_layout_generation();}
     return result;
@@ -2830,6 +2894,7 @@ static void reader_excerpt_reload_marks(void) {
     book_layout_set_excerpts(marks,count);
     free(s_excerpt_marks);
     s_excerpt_marks = marks;
+    s_excerpt_mark_count = count;
     invalidate_prep();
     unlock_draw();
 }
@@ -2842,6 +2907,7 @@ static void free_book(void) {
     book_layout_set_excerpts(NULL,0);
     free(s_excerpt_marks);
     s_excerpt_marks = NULL;
+    s_excerpt_mark_count = 0;
     reader_note_card_close();
     book_layout_set_links(NULL, 0);
     for (size_t i = 0; i < s_chapter_link_count; ++i) free(s_chapter_links[i].href);
@@ -2898,6 +2964,8 @@ static void free_book(void) {
     book_close();
     s_path[0] = 0;
     s_book_title[0] = 0;
+    s_font_path[0] = 0;
+    s_reader_weight = CONTENT_WEIGHT_ORIGINAL;
     app_font_activate_system();
 }
 static void release_page_images(void) {
@@ -3508,7 +3576,7 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
     else if (epub) copy_text(s_title, sizeof(s_title), toc_title);
     else if (book_chapter_title(chapter, s_title, sizeof(s_title)) != ESP_OK)
         ui_snprintf(s_title, sizeof(s_title), UI_MSG("第 %u 节"), (unsigned)chapter + 1);
-    copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
+    reader_capture_font();
     book_remember_language(language);
     s_message[0] = 0;
     unlock_draw();
@@ -4692,6 +4760,35 @@ static bool reflow_reading_font(size_t offset) {
     return true;
 }
 
+static app_redraw_t reader_weight_action(app_ctx_t *ctx, EpdRect row, int x, int y) {
+    int weight = reader_weight_hit(row,x,y);
+    if (weight < 0 || (unsigned)weight == s_reader_weight) return APP_REDRAW_NONE;
+    if (content_set_reader_weight(s_font_path,(unsigned)weight) != ESP_OK)
+        return reader_note_notice(ctx,UI_MSG("保存失败，请重试"));
+    lock_draw();
+    s_reader_weight = (unsigned)weight;
+    invalidate_prep();
+    if (reader_landscape()) {
+        unlock_draw();
+        return reader_wide_preview(ctx);
+    }
+    char face[TTF_FONT_PATH_MAX];
+    copy_text(face,sizeof(face),ttf_font_path());
+    app_font_activate_system();
+    ui_text_set_system_scale(true);
+    epd_fill_rect(row,UI_GRAY_WHITE,ctx->fb);
+    draw_reader_weight(ctx->fb,row);
+    app_font_restore_reading(face);
+    ui_text_set_system_scale(false);
+    EpdRect sample = reader_font_sample_rect();
+    epd_fill_rect(sample,UI_GRAY_WHITE,ctx->fb);
+    reader_control_font_sample(ctx->fb);
+    s_area = ui_rect_union(row,sample);
+    s_mode = MODE_GL16;
+    unlock_draw();
+    return APP_REDRAW_AREA;
+}
+
 static app_redraw_t toggle_reader_hyphenation(app_ctx_t *ctx) {
     if (!s_text) return APP_REDRAW_NONE;
     bool enabled = !s_reader_hyphenate;
@@ -4759,7 +4856,9 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
         s_reader_notice_until = esp_timer_get_time()/1000+2500;
         return APP_REDRAW_PAGE;
     }
-    copy_text(s_font_path, sizeof(s_font_path), item->path);
+    lock_draw();
+    reader_capture_font();
+    unlock_draw();
     s_reader_panel = READER_PANEL_FONT_SETTINGS;
     prepare_inline_image();
     save_progress();
@@ -4775,9 +4874,11 @@ static int slider_index(EpdRect rect, int x, int count) {
     return index;
 }
 static bool reader_markdown_font_panel(void){return book_kind()==BOOK_KIND_MARKDOWN&&(s_reader_panel==READER_PANEL_FONT_SETTINGS||s_reader_panel==READER_PANEL_MARKDOWN_SIZES);}
-// 为96px标题预留100px，再排滑块。/ Reserve 100px for a 96px heading before the slider.
 static EpdRect reader_markdown_row(int index){
-    if (book_excerpt_path(s_path)) return (EpdRect){36,index ? 258+(index-2)*104 : 466,612,104};
+    if (book_excerpt_path(s_path)) {
+        int shift=s_reader_panel==READER_PANEL_FONT_SETTINGS ? 48 : 0;
+        return (EpdRect){36,(index ? 258+(index-2)*104 : 466)+shift,612,104};
+    }
     return index?(EpdRect){36,252+(index-1)*144,612,144}:(EpdRect){36,684,612,100};
 }
 static EpdRect reader_markdown_slider_rect(int index){
@@ -4792,6 +4893,7 @@ static int reader_markdown_size_max(int index) {
 }
 static EpdRect reader_slider_rect(int slider) {
     if(reader_landscape()) return wide_slider_rect(slider);
+    if(slider==0 && reader_typography_panel()) return reader_book_size_slider(false);
     if(slider>=5&&reader_markdown_font_panel())return reader_markdown_slider_rect(slider-5);
     int row=slider>=5?slider-5:slider==0?0:slider-1;
     if(slider>=1&&slider<5)row-=s_control_page*reader_control_rows();
@@ -4801,6 +4903,7 @@ static EpdRect reader_slider_rect(int slider) {
 
 static int reader_slider_at(uint16_t x, uint16_t y) {
     if (reader_markdown_font_panel()) {
+        if (reader_typography_panel()) return -1;
         for (int i=5;i<9;++i) {
             if (book_excerpt_path(s_path) && i == 6) continue;
             if (ui_rect_hit(reader_slider_rect(i),x,y)) return i;
@@ -4897,6 +5000,22 @@ static app_redraw_t apply_markdown_sizes(app_ctx_t *ctx) {
     prepare_inline_image();
     save_progress();
     return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t reader_size_grid_action(app_ctx_t *ctx, int x, int y) {
+    for (int i=0; i<4; ++i) {
+        EpdRect cell = reader_size_cell(i);
+        for (int direction=-1; direction<=1; direction+=2) {
+            if (!ui_rect_hit(reader_size_button(cell,direction),x,y)) continue;
+            int slot=reader_size_slot(i), next=s_md_sizes[slot]+direction;
+            if (next<reader_markdown_size_min(slot) || next>reader_markdown_size_max(slot))
+                return APP_REDRAW_NONE;
+            memcpy(s_md_draft,s_md_sizes,sizeof(s_md_sizes));
+            s_md_draft[slot]=(uint8_t)next;
+            return apply_markdown_sizes(ctx);
+        }
+    }
+    return APP_REDRAW_NONE;
 }
 
 static app_redraw_t reader_slider_commit(app_ctx_t* ctx) {
@@ -5053,20 +5172,17 @@ static void reader_dictionary_lookup(const size_t *offset) {
 
 static app_redraw_t reader_dictionary_open(uint16_t x, uint16_t y) {
     if (!s_text || s_reader_language == CONTENT_LANGUAGE_VIETNAMESE) return APP_REDRAW_NONE;
-    EpdRect body = body_rect();
-    if (!ui_rect_hit(body, x, y)) return APP_REDRAW_NONE;
     size_t offset;
-    lock_draw();
-    bool hit = book_layout_word_at(s_page, body, s_px, x, y, &offset);
-    unlock_draw();
-    if (!hit || !dictionary_word_range(s_text, s_text_len, offset, s_dictionary.word, &s_dictionary.range))
+    if (!reader_word_hit(x,y,&offset) ||
+        !dictionary_word_range(s_text,s_text_len,offset,s_dictionary.word,&s_dictionary.range))
         return APP_REDRAW_NONE;
     s_dictionary.x = x;
     s_dictionary.y = y;
+    s_dictionary.hit = offset;
     reader_dictionary_default(reader_dictionary_chinese(s_dictionary.word));
     reader_dictionary_lookup(&offset);
     lock_draw();
-    book_layout_selection(s_page,body,s_px,s_dictionary.range.start,s_dictionary.range.end,
+    book_layout_selection(s_page,body_rect(),s_px,s_dictionary.range.start,s_dictionary.range.end,
                           &s_dictionary.selection);
     unlock_draw();
     if (!s_dictionary.selection.count) return APP_REDRAW_NONE;
@@ -5151,10 +5267,9 @@ static app_redraw_t reader_dictionary_gesture(app_ctx_t *ctx, const ui_gesture_e
         }
     }
     EpdRect excerpt = excerpt_dictionary_action(card);
-    if (reader_excerpt_allowed() && ui_rect_hit(excerpt,x,y) && ui_rect_hit(excerpt,end_x,end_y)) {
-        s_excerpt_media = record_store_media_epoch();
-        return reader_excerpt_select(ctx,s_dictionary.range.start);
-    }
+    if (reader_excerpt_allowed() && !reader_book_vertical() &&
+        ui_rect_hit(excerpt,x,y) && ui_rect_hit(excerpt,end_x,end_y))
+        return reader_excerpt_select(ctx,s_dictionary.hit);
     EpdRect change = reader_dictionary_switch_rect(card);
     if (s_dictionary.switch_to[0] && ui_rect_hit(change,x,y) && ui_rect_hit(change,end_x,end_y)) {
         strcpy(s_dictionary.name,s_dictionary.switch_to);
@@ -6427,7 +6542,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
             s_page = book_layout_page_for_offset(s_excerpt_focus_offset);
             reader_excerpt_highlight();
         }
-        copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
+        reader_capture_font();
         unlock_draw();
         if (!ok) {
             ui_nav_notice_show(UI_MSG("排版失败，请重试"),ctx->now_ms);
@@ -6441,12 +6556,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 static void before_lock(app_ctx_t* ctx) {
     book_shelf_index_audit_stop();
     reader_stop_landscape_sensor(ctx);
-    reader_note_card_close();
-    s_dictionary.open = false;
-    if (s_excerpt_jump) (void)reader_excerpt_jump_action(ctx,false);
-    if (s_excerpt_panel == EXCERPT_PREVIEW) reader_excerpt_back();
-    reader_excerpt_discard();
-    if (s_view == READING) (void)reader_close_note(ctx);
+    // 浅睡仍使用当前页及其面板；进度保存自己处理注释原点与临时选区。
+    // Keep the current page and panels in light sleep. Saving already accounts for note origins and temporary selections.
     s_progress_drag=false;
     s_reader_slider=-1;
     s_toc_jump_drag=false;
@@ -6456,7 +6567,6 @@ static void before_lock(app_ctx_t* ctx) {
     book_recent_index_flush();
     shelf_index_checkpoint(ctx, false);
     if (s_count <= 64) shelf_index_publish();
-    if(s_text&&s_path[0]&&!book_excerpt_path(s_path))sleep_resume_set_target(1,s_path);
     flush_reading_stats();
     s_stats_last_ms = 0;
 }

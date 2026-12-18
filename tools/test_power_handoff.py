@@ -5,7 +5,7 @@ from pathlib import Path
 import re,subprocess,tempfile
 R=Path(__file__).resolve().parents[1]
 def function(path,name):
- s=(R/path).read_text();m=re.search(r'^(?:static )?(?:void|bool|esp_err_t|EpdRect|ui_power_action_t) '+name+r'\([^;]*?\)\s*\{',s,re.M);assert m,name
+ s=(R/path).read_text();m=re.search(r'^(?:static )?(?:(?:void|bool|esp_err_t|EpdRect|ui_power_action_t) |const char \*)'+name+r'\([^;]*?\)\s*\{',s,re.M);assert m,name
  a=m.start();i=s.index('{',a)+1;depth=1
  while depth:
   if s[i]=='{':depth+=1
@@ -61,10 +61,15 @@ static esp_err_t read_pico_pmu_action(int a,int b,int c){(void)a;(void)b;(void)c
 static void vTaskDelay(int ms){now+=ms;}
 static void read_pico_pmu_suppress_key_until_release(void){}
 static void display_resume_clean_next(void){}
-static void sleep_resume_set_target(unsigned tab,const char *path){(void)tab;(void)path;}
+static const char *wake_target;
+static void sleep_resume_set_target(unsigned tab,const char *path){assert(tab==0);wake_target=path;}
+enum { SHELF, READING, TOC };
+static int s_view;
+static const char *s_text, *s_path="/sdcard/books/fixture.epub";
+static bool s_excerpt_catalog;
+static bool book_excerpt_path(const char *path){return strncmp(path,"/sdcard/excerpts/",17)==0;}
 static void ttf_name_preview_stop(void){}
 static esp_err_t sleep_resume_clear(void){clears++;return clear_error;}
-static const app_desc_t *app_at(unsigned tab){return tab==0?&current:NULL;}
 static void storage_notice(const char *message){assert(message&&*message);}
 static void operation_log_event(int a,int b,int c,int d,int e,int f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;}
 static void operation_log_finish(void){}
@@ -78,6 +83,8 @@ static int64_t esp_timer_get_time(void){return now*1000;}
 static esp_err_t prepare(app_ctx_t *ctx){(void)ctx;prepares++;return prepare_error;}
 '''
 for name in ['app_enter_host_sleep_ex','app_restart_host_ex','app_enter_host_sleep','app_restart_host']:code+=function('main/sleep.c',name)
+for name in ['app_book_reader_active','app_book_sleep_resume_path']:
+ code+=function('main/apps/app_book.c',name)
 for name in ['prepare_lock_resume','run_power_action']:code+=function('main/app/app_loop.c',name)
 code+=r'''
 typedef struct {int x,y,width,height;} EpdRect;
@@ -93,6 +100,18 @@ for name in ['unsaved_button','ui_power_dialog_set_unsaved','ui_power_dialog_han
 code+=r'''
 static void reset(void){prepares=pmu_calls=radio_resumes=presents=final_frames=clears=0;now=0;radio_ok=pager_idle=true;flush_error=prepare_error=clear_error=pmu_result=pending_error=0;current.prepare_sleep=prepare;}
 int main(void){app_ctx_t ctx={0};
+ s_text="fixture";s_view=READING;
+ assert(prepare_lock_resume(&ctx,&app_book,true)&&wake_target==s_path);
+ s_path="/sdcard/markdown/fixture.md";s_view=TOC;
+ assert(prepare_lock_resume(&ctx,&app_book,true)&&wake_target==s_path);
+ assert(prepare_lock_resume(&ctx,&app_book,false)&&!wake_target);
+ s_view=SHELF;
+ assert(prepare_lock_resume(&ctx,&app_book,true)&&!wake_target);
+ s_view=READING;s_excerpt_catalog=true;
+ assert(prepare_lock_resume(&ctx,&app_book,true)&&!wake_target);
+ s_excerpt_catalog=false;s_path="/sdcard/excerpts/fixture.md";
+ assert(prepare_lock_resume(&ctx,&app_book,true)&&!wake_target);
+ assert(prepare_lock_resume(&ctx,&current,true)&&!wake_target);
  ui_gesture_event_t tap={.type=UI_GESTURE_TAP,.x0=200,.y0=630};
  ui_power_dialog_set_unsaved(false,false);assert(ui_power_dialog_handle(&tap)!=UI_POWER_ACTION_DISCARD);
  ui_power_dialog_set_unsaved(true,false);assert(ui_power_dialog_handle(&tap)==UI_POWER_ACTION_RETRY);

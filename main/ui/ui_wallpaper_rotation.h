@@ -40,9 +40,17 @@ bool wallpaper_rotation_directory_valid(const char *directory);
 /// 新轮播不可选横幅目录，已保存的路径仍可读取。/ Disallow new banner rotations without invalidating saved paths.
 static inline bool wallpaper_rotation_selectable(const char *directory) {
     const char banner[] = WALLPAPER_CARD_ROOT "/" PICO_BANNER_REL;
-    const size_t n = sizeof(banner) - 1;
+    const char covers[] = WALLPAPER_CARD_ROOT "/" PICO_READING_COVERS_REL;
+    const size_t n = sizeof(banner) - 1, m = sizeof(covers) - 1;
     return wallpaper_rotation_directory_valid(directory) &&
-        (strncasecmp(directory, banner, n) || (directory[n] && directory[n] != '/'));
+        (strncasecmp(directory, banner, n) || (directory[n] && directory[n] != '/')) &&
+        (strncasecmp(directory, covers, m) || (directory[m] && directory[m] != '/'));
+}
+static inline bool reading_cover_card_path_valid(const char *path) {
+    const char root[] = WALLPAPER_CARD_ROOT "/" PICO_READING_COVERS_REL "/";
+    if (!wallpaper_card_path_valid(path) || strncasecmp(path, root, sizeof(root) - 1)) return false;
+    const char *suffix = strrchr(path, '.');
+    return suffix && !strcasecmp(suffix, ".png");
 }
 typedef enum {WALLPAPER_ROTATION_OK,WALLPAPER_ROTATION_EMPTY,WALLPAPER_ROTATION_INVALID,WALLPAPER_ROTATION_IO,WALLPAPER_ROTATION_LIMIT,WALLPAPER_ROTATION_MEMORY} wallpaper_rotation_status_t;
 /// 区分无合格图片与扫描异常，失败绝不使用截断结果。/ Distinguish no usable images from scan failures; never use truncated results.

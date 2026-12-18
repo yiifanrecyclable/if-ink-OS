@@ -13,6 +13,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifdef ESP_PLATFORM
+#define lstat stat
+#endif
 
 #include "book_cover.h"
 #include "../assets/lock_fallback_text.h"
@@ -142,6 +145,42 @@ static bool draw_image(uint8_t *fb, const char *path, EpdRect area, int radius) 
 
 bool ui_wallpaper_draw(uint8_t *fb, const char *path, EpdRect area) {
     return draw_image(fb, path, area, 0);
+}
+
+typedef struct { uint8_t *fb; EpdRect area; } reading_cover_draw_t;
+
+static void reading_cover_row(void *context, unsigned row, const uint8_t *pixels) {
+    reading_cover_draw_t *draw = context;
+    int y = draw->area.y + (int)row;
+    for (int x = draw->area.x; x < draw->area.x + draw->area.width; ++x, pixels += 2) {
+        unsigned alpha = pixels[1];
+        if (!alpha) continue;
+        unsigned gray = pixels[0];
+        if (alpha < 255) {
+            unsigned background = ui_read_pixel(draw->fb, x, y) * 17u;
+            gray += (background * (255u - alpha) + 127u) / 255u;
+        }
+        epd_draw_pixel(x, y, ui_image_dither_gray((uint8_t)gray, x, y), draw->fb);
+    }
+}
+
+bool ui_reading_cover_draw(uint8_t *fb, const char *path, EpdRect area) {
+    if (!fb || !reading_cover_card_path_valid(path) || area.width <= 0 || area.height <= 0 ||
+        area.x < 0 || area.y < 0 || area.x + area.width > UI_LOCK_WIDTH ||
+        area.y + area.height > UI_LOCK_HEIGHT) return false;
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 2 * 1024 * 1024)
+        return false;
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    uint8_t *encoded = heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool read = encoded && fread(encoded, 1, (size_t)st.st_size, file) == (size_t)st.st_size;
+    fclose(file);
+    reading_cover_draw_t draw = {fb, area};
+    bool ok = read && book_png_alpha_rows(encoded, (size_t)st.st_size,
+        (unsigned)area.width, (unsigned)area.height, reading_cover_row, &draw);
+    free(encoded);
+    return ok;
 }
 
 bool ui_wallpaper_draw_rounded(uint8_t *fb, const char *path, EpdRect area, int radius) {

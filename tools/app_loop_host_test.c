@@ -16,8 +16,13 @@ esp_err_t bundled_assets_install(void){return ESP_OK;}
 const app_desc_t app_book = {.title="book"};
 const app_desc_t app_transfer = {.title="transfer"};
 static int pending_error;
+static bool reader_active;
+static unsigned home_prewarms;
 static unsigned power_dialog_draws, power_dialog_taps, poweroffs;
 esp_err_t app_book_flush_pending(void){return pending_error;}
+bool app_book_reader_active(void){return reader_active;}
+const char *app_book_sleep_resume_path(void){return NULL;}
+bool app_font_activate_system(void){return true;}
 EpdRect ui_power_dialog_rect(void) {return (EpdRect){72,240,540,700};}
 void ui_power_dialog_draw(uint8_t* fb) {(void)fb;++power_dialog_draws;}
 ui_power_action_t ui_power_dialog_handle(const ui_gesture_event_t* event) {
@@ -128,6 +133,10 @@ static void lost(app_ctx_t*c) {(void)c;media_lost++;loss_step=step;}
 static void ready(app_ctx_t*c) {(void)c;media_ready++;}
 EpdRect ui_content_refresh_area(void) {return (EpdRect){0,0,684,1000};}
 const app_desc_t* app_home_page(void) {return &first;}
+void app_dashboard_prepare_wake(int64_t deadline_us) {
+    assert(deadline_us == 2500000 && !fulls);
+    ++home_prewarms;
+}
 const app_desc_t* app_at(int i) {return i==0?&first:i==1?&second:NULL;}
 int ui_key_hit_test(uint16_t x,uint16_t y) {return y>=1300 && x<480?x/160:-1;}
 bool ui_menu_handle_hit_test(uint16_t x,uint16_t y) {return x>600 && y>1100 && y<1300;}
@@ -186,7 +195,8 @@ static void reset(void) {
     second=(app_desc_t){.title="second",.render=render,.on_enter=enter};
 }
 static void add(int x,int y,int count,int error) {samples[sample_count++]=(sample_t){x,y,count,error};}
-static void run(void) {app_loop_config_t cfg={.first_app=start_second?&second:&first};if(!setjmp(done))app_loop_run(&cfg);}
+static void run_config(const app_loop_config_t *cfg) {if(!setjmp(done))app_loop_run(cfg);}
+static void run(void) {app_loop_config_t cfg={.first_app=start_second?&second:&first};run_config(&cfg);}
 static app_redraw_t consumed_return_tick(app_ctx_t*c) { if(step==0){c->leaf=7;c->request_app=&second;}else c->request_return=true;return APP_REDRAW_NONE; }
 static app_redraw_t return_tick(app_ctx_t*c) { c->request_return=true; return APP_REDRAW_NONE; }
 static app_redraw_t origin_tick(app_ctx_t*c) { c->leaf=7; if(step==0 && request_on_tick)c->request_app=&second; return APP_REDRAW_NONE; }
@@ -196,6 +206,15 @@ static void home_case(void) {
     first.on_enter=home_enter;first.render=home_render;first.on_tick=NULL;first.on_touch=NULL;
 }
 int main(void) {
+    {
+        app_loop_config_t config={.first_app=&second,.reader_resume=true,.home_wake_deadline_us=2500000};
+        reset();reader_active=true;run_config(&config);
+        assert(enters==1&&!exits&&!home_prewarms);
+        reset();reader_active=false;second.on_exit=leave;run_config(&config);
+        assert(enters==2&&exits==1&&home_prewarms==1);
+        reset();home_prewarms=0;config.first_app=&first;config.reader_resume=false;run_config(&config);
+        assert(enters==1&&!exits&&home_prewarms==1);
+    }
     {
         app_ctx_t wake_ctx={0};app_desc_t wake_page={0};fulls=mode=0;resume_pending=true;
         app_present(&wake_ctx,&wake_page,APP_REDRAW_NONE);assert(resume_pending&&!fulls&&!mode);

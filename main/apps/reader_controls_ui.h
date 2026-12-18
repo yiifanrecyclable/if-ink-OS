@@ -419,33 +419,196 @@ static void reader_rule_preview(uint8_t *fb,EpdRect r,int style){
     if(style){int dash=style==1?19:2,period=style==1?31:13;for(int dx=0;dx<w;dx+=period)epd_fill_rect((EpdRect){x+dx,y+18,dx+dash>w?w-dx:dash,2},0x50,fb);}
 }
 static EpdRect reader_markdown_font_row(void){return (EpdRect){36,174,612,70};}
-static EpdRect reader_hyphen_row(void){
-    if(!reader_markdown_font_panel())return reader_control_row(1);
-    EpdRect body=reader_markdown_row(0);
-    return (EpdRect){body.x,body.y+body.height,body.width,76};
+static EpdRect reader_excerpt_weight_row(void){return (EpdRect){36,244,612,54};}
+typedef enum { TYPE_FONT, TYPE_WEIGHT, TYPE_SIZE, TYPE_HYPHEN, TYPE_PREVIEW } reader_type_section_t;
+
+static bool reader_typography_panel(void) {
+    return s_reader_panel == READER_PANEL_FONT_SETTINGS && !book_excerpt_path(s_path);
 }
-static void draw_reader_hyphen_option(uint8_t *fb,EpdRect row){
-    const char *label=UI_MSG("英文断词");
-    const char *value=s_reader_hyphenate?UI_MSG("开启"):UI_MSG("关闭");
-    const int cy=row.y+row.height/2;
-    int value_width=ui_text_fixed_width_px(reader_px(UI_TEXT_CAPTION),value);
-    int px=ui_text_fit_px(UI_TEXT_BODY,label,row.width-value_width-42,reader_px(UI_TEXT_BODY));
+
+static EpdRect reader_type_section(bool wide, reader_type_section_t section) {
+    static const int portrait_book[] = {164,246,328,508,590,1096};
+    static const int portrait_doc[] = {164,246,328,712,794,1096};
+    static const int landscape[] = {72,144,216,354,426,684};
+    const int *edges = wide ? landscape : reader_markdown_font_panel() ? portrait_doc : portrait_book;
+    return (EpdRect){wide ? 24 : 36,edges[section],wide ? WIDE_PANE_WIDTH-48 : 612,
+                     edges[section+1]-edges[section]};
+}
+
+enum { READER_WEIGHT_WIDTH = 126, READER_WEIGHT_GAP = 10 };
+static const unsigned reader_weight_order[] = {CONTENT_WEIGHT_LIGHT,CONTENT_WEIGHT_ORIGINAL,CONTENT_WEIGHT_HEAVY};
+static EpdRect reader_weight_button(EpdRect row, int i) {
+    int first = row.x+row.width-12-3*READER_WEIGHT_WIDTH-2*READER_WEIGHT_GAP;
+    return (EpdRect){first+i*(READER_WEIGHT_WIDTH+READER_WEIGHT_GAP),row.y+(row.height-44)/2,
+                     READER_WEIGHT_WIDTH,44};
+}
+
+static int reader_weight_hit(EpdRect row, int x, int y) {
+    for (int i=0; i<3; ++i)
+        if (ui_rect_hit(reader_weight_button(row,i),x,y)) return (int)reader_weight_order[i];
+    return -1;
+}
+
+static void reader_type_heading(uint8_t *fb, EpdRect row, const char *label, const char *value) {
+    int label_width = reader_weight_button(row,0).x-row.x-22;
+    int px = ui_text_fit_px(UI_TEXT_BODY,UI_MSG("字重调节"),label_width,reader_px(UI_TEXT_BODY));
+    int cy = row.y+row.height/2;
     ui_text_fixed_vc(fb,row.x+12,cy,px,label,EPD_DRAW_ALIGN_LEFT,false);
-    reader_control_text(fb,row.x+row.width-12,cy,UI_TEXT_CAPTION,value,EPD_DRAW_ALIGN_RIGHT,false);
+    if (value && value[0]) {
+        char text[192];
+        copy_text(text,sizeof(text),value);
+        int value_px = reader_px(UI_TEXT_CAPTION);
+        fit_fixed_text(text,value_px,row.width-ui_text_fixed_width_px(px,label)-44);
+        ui_text_fixed_vc(fb,row.x+row.width-12,cy,value_px,text,EPD_DRAW_ALIGN_RIGHT,false);
+    }
+}
+
+static void reader_type_rule(uint8_t *fb, EpdRect row) {
     ui_hairline(fb,row.y+row.height-1,row.x,row.width,UI_GRAY_ITEM_LINE);
 }
-static EpdRect reader_font_sample_rect(void){
-    if(!reader_markdown_font_panel())return (EpdRect){24,reader_control_row(3).y+60,636,280};
-    if (book_excerpt_path(s_path)) return (EpdRect){24,574,636,470};
-    EpdRect option=reader_hyphen_row();
-    return (EpdRect){24,option.y+option.height+44,636,108};
+
+static void draw_reader_weight(uint8_t *fb, EpdRect row) {
+    reader_type_heading(fb,row,UI_MSG("字重调节"),NULL);
+    const char *const names[] = {UI_MSG("稍细"),UI_MSG("原始"),UI_MSG("稍粗")};
+    for (int i=0; i<3; ++i) {
+        EpdRect button = reader_weight_button(row,i);
+        bool active = s_reader_weight == reader_weight_order[i];
+        if (active) ui_fill_round_rect(fb,button,button.height/2,UI_GRAY_BLACK);
+        else ui_draw_round_rect(fb,button,button.height/2,UI_GRAY_ITEM_LINE);
+        int button_px = ui_text_fit_px(UI_TEXT_CAPTION,names[i],button.width-14,button.height-8);
+        ui_text_fixed_vc(fb,button.x+button.width/2,button.y+button.height/2,button_px,
+                         names[i],EPD_DRAW_ALIGN_CENTER,active);
+    }
+    reader_type_rule(fb,row);
 }
+
+static EpdRect reader_hyphen_row(void) {
+    if (reader_typography_panel()) return reader_type_section(false,TYPE_HYPHEN);
+    EpdRect body = reader_markdown_row(0);
+    return (EpdRect){body.x,body.y+body.height,body.width,76};
+}
+
+static void draw_reader_hyphen_option(uint8_t *fb, EpdRect row) {
+    reader_type_heading(fb,row,UI_MSG("英文断词"),s_reader_hyphenate?UI_MSG("开启"):UI_MSG("关闭"));
+    reader_type_rule(fb,row);
+}
+
+static EpdRect reader_type_sample_rect(bool wide) {
+    EpdRect row = reader_type_section(wide,TYPE_PREVIEW);
+    int top = row.y+(wide ? 62 : 78);
+    return (EpdRect){row.x,top,row.width,row.y+row.height-top-18};
+}
+
+static EpdRect reader_font_sample_rect(void) {
+    if (book_excerpt_path(s_path)) {
+        EpdRect body=reader_markdown_row(0);
+        int top=body.y+body.height+4;
+        return (EpdRect){24,top,636,1044-top};
+    }
+    if (reader_typography_panel()) return reader_type_sample_rect(false);
+    EpdRect option = reader_hyphen_row();
+    return (EpdRect){24,option.y+option.height+32,636,108};
+}
+
+static EpdRect reader_book_size_slider(bool wide) {
+    EpdRect row = reader_type_section(wide,TYPE_SIZE);
+    return (EpdRect){row.x,row.y+row.height-(wide ? 65 : 80),row.width,60};
+}
+
+static int reader_size_slot(int cell) {
+    static const int order[] = {1,2,3,0};
+    return order[cell];
+}
+
+static EpdRect reader_size_cell(int cell) {
+    EpdRect row = reader_type_section(false,TYPE_SIZE);
+    int width = row.width-84, height = row.height-90;
+    return (EpdRect){row.x+42+(cell%2)*width/2,row.y+68+(cell/2)*height/2,width/2,height/2};
+}
+
+static EpdRect reader_size_button(EpdRect cell, int direction) {
+    return (EpdRect){cell.x+cell.width/2+direction*cell.width/4-34,
+                     cell.y+cell.height-57,68,54};
+}
+
 static const char *reader_markdown_heading_name(int index){
     static const char *const names[]={UI_MSG("正文"),UI_MSG("一级标题"),UI_MSG("二级标题"),UI_MSG("三级标题")};
     static const char *const english[]={"", "H1", "H2", "H3"};
     if (index && book_excerpt_path(s_path)) return index == 3 ? UI_MSG("摘录时间") : UI_MSG("章节标题");
     return s_reader_english&&index?english[index]:names[index];
 }
+static void draw_reader_size_grid(uint8_t *fb) {
+    EpdRect first = reader_size_cell(0);
+    ui_hairline(fb,first.y+first.height,first.x,first.width*2,UI_GRAY_ITEM_LINE);
+    epd_fill_rect((EpdRect){first.x+first.width,first.y,1,first.height*2},UI_GRAY_ITEM_LINE,fb);
+    int px=reader_px(UI_TEXT_CAPTION);
+    if (px > 38) px=38;
+    for (int i=0; i<4; ++i) {
+        EpdRect cell = reader_size_cell(i);
+        char value[8];
+        snprintf(value,sizeof(value),"%u",s_md_sizes[reader_size_slot(i)]);
+        int py = cell.y+cell.height-30;
+        ui_text_fixed_vc(fb,cell.x+cell.width/2,py,px,value,EPD_DRAW_ALIGN_CENTER,false);
+        for (int direction=-1; direction<=1; direction+=2) {
+            EpdRect button = reader_size_button(cell,direction);
+            ui_text_fixed_vc(fb,button.x+button.width/2,py,px,direction<0?"−":"+",
+                             EPD_DRAW_ALIGN_CENTER,false);
+        }
+    }
+}
+
+static void draw_reader_size_examples(uint8_t *fb) {
+    for (int i=0; i<4; ++i) {
+        EpdRect cell = reader_size_cell(i);
+        int slot = reader_size_slot(i), px = s_md_sizes[slot];
+        const char *label = ui_message(reader_markdown_heading_name(slot));
+        while (px > 16 && ttf_text_width_px(px,label) > cell.width-24) --px;
+        int above=0,below=0;
+        ttf_measure_line_px(px,label,&above,&below);
+        while (px > 16 && above+below > 82) ttf_measure_line_px(--px,label,&above,&below);
+        int x=cell.x+(cell.width-ttf_text_width_px(px,label))/2;
+        int baseline=cell.y+45+(above-below)/2;
+        ttf_draw_text_px(fb,x,baseline,px,label,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+    }
+}
+
+static void draw_reader_book_size(uint8_t *fb, EpdRect slider) {
+    int px=s_reader_slider==0?s_reader_preview_px:s_px;
+    char value[16];
+    snprintf(value,sizeof(value),"%d",px);
+    draw_pill_slider(fb,slider,"","",value,px-BOOK_PX_MIN,BOOK_PX_MAX-BOOK_PX_MIN+1,0,0);
+}
+
+static void draw_reader_typography(uint8_t *fb, bool wide, int x, const char *face) {
+    EpdRect font = reader_type_section(wide,TYPE_FONT);
+    EpdRect weight = reader_type_section(wide,TYPE_WEIGHT);
+    EpdRect size = reader_type_section(wide,TYPE_SIZE);
+    EpdRect hyphen = reader_type_section(wide,TYPE_HYPHEN);
+    EpdRect preview = reader_type_section(wide,TYPE_PREVIEW);
+    font.x+=x; weight.x+=x; size.x+=x; hyphen.x+=x; preview.x+=x;
+    reader_type_heading(fb,font,reader_font_label(),face);
+    reader_type_rule(fb,font);
+    draw_reader_weight(fb,weight);
+
+    EpdRect heading = size;
+    heading.height = wide ? 52 : 66;
+    reader_type_heading(fb,heading,UI_MSG("字号调节"),NULL);
+    if (!wide && reader_markdown_font_panel()) {
+        draw_reader_size_grid(fb);
+    } else {
+        EpdRect slider=reader_book_size_slider(wide);
+        slider.x+=x;
+        if (!wide)
+            ui_text_fixed_vc(fb,size.x+12,slider.y-16,reader_px(UI_TEXT_CAPTION),
+                             UI_MSG("正文字号"),EPD_DRAW_ALIGN_LEFT,false);
+        draw_reader_book_size(fb,slider);
+    }
+    reader_type_rule(fb,size);
+    draw_reader_hyphen_option(fb,hyphen);
+    preview.height = wide ? 52 : 66;
+    reader_type_heading(fb,preview,UI_MSG("正文预览"),NULL);
+}
+
 static void reader_markdown_label(uint8_t *fb,int index,int px){
     EpdRect row=reader_markdown_row(index);
     if(!index)return;
@@ -462,7 +625,6 @@ static void reader_markdown_slider(uint8_t *fb,int index,const uint8_t sizes[4])
 }
 static void reader_excerpt_font_sample(uint8_t *fb) {
     const uint8_t *sizes = s_reader_slider >= 5 ? s_md_draft : s_md_sizes;
-    int y = reader_font_sample_rect().y + 18;
     const char *lines[] = {
         s_reader_english ? "Chapter (1)" : "第一章 （1）",
         "2026-12-17",
@@ -470,6 +632,11 @@ static void reader_excerpt_font_sample(uint8_t *fb) {
         s_reader_english ? "Worth saving." : "保留此刻。",
     };
     const int size_slots[] = {2,3,0,0};
+    EpdRect area=reader_font_sample_rect();
+    int gap=(area.height-sizes[2]-sizes[3]-2*sizes[0]-16)/3;
+    if (gap>14) gap=14;
+    if (gap<0) gap=0;
+    int y=area.y+8;
     for (size_t i=0; i<sizeof(size_slots)/sizeof(size_slots[0]); ++i) {
         int px = sizes[size_slots[i]];
         char line[64];
@@ -477,19 +644,19 @@ static void reader_excerpt_font_sample(uint8_t *fb) {
         fit_fixed_text(line,px,600);
         int above = 0, below = 0;
         ttf_measure_line_px(px,line,&above,&below);
-        ttf_draw_text_px(fb,36,y+above,px,line,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
-        y += px + 14;
+        reader_sample_text(fb,36,y+px/2+(above-below)/2,px,line);
+        y += px+gap;
     }
 }
 
 static void reader_control_font_sample(uint8_t *fb){
         if (book_excerpt_path(s_path)) { reader_excerpt_font_sample(fb); return; }
         int px=reader_markdown_font_panel()?(s_reader_slider==5?s_md_draft[0]:s_md_sizes[0]):s_reader_slider==0?s_reader_preview_px:s_px;
+        EpdRect area=reader_font_sample_rect();
         if(reader_markdown_font_panel()){
             char line[128];copy_text(line,sizeof(line),s_reader_english?"The quick brown fox jumps 0123":"清风明月，阅读此刻。Aa 0123");size_t n=strlen(line);
-            while(n&&ttf_text_width_px(px,line)>600){do{--n;}while(n&&((unsigned char)line[n]&0xc0)==0x80);line[n]=0;}
-            EpdRect sample=reader_font_sample_rect();
-            int above=0,below=0;ttf_measure_line_px(px,line,&above,&below);ttf_draw_text_px(fb,36,sample.y+(sample.height+above-below)/2,px,line,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);return;
+            while(n&&ttf_text_width_px(px,line)>area.width-24){do{--n;}while(n&&((unsigned char)line[n]&0xc0)==0x80);line[n]=0;}
+            int above=0,below=0;ttf_measure_line_px(px,line,&above,&below);reader_sample_text(fb,area.x+12,area.y+55+(above-below)/2,px,line);return;
         }
         char sample[160];size_t offset=reader_page_offset(s_page),n=0;
         const char *example=s_reader_language==CONTENT_LANGUAGE_VIETNAMESE?"Đọc sách Aa 0123":
@@ -497,12 +664,12 @@ static void reader_control_font_sample(uint8_t *fb){
         const char *at=s_text&&offset<s_text_len?s_text+offset:example;
         while(*at&&n<sizeof(sample)-5){if(*at=='\n'||*at=='\r'||*at=='\t'){sample[n++]=' ';++at;continue;}const char *end=at+1;while((*end&0xc0)==0x80)++end;size_t bytes=(size_t)(end-at);memcpy(sample+n,at,bytes);n+=bytes;at=end;}
         sample[n]=0;
-        while(n&&ttf_text_width_px(px,sample)>600){do{--n;}while(n&&((unsigned char)sample[n]&0xc0)==0x80);sample[n]=0;}
+        while(n&&ttf_text_width_px(px,sample)>area.width-24){do{--n;}while(n&&((unsigned char)sample[n]&0xc0)==0x80);sample[n]=0;}
         int above=0,below=0;ttf_measure_line_px(px,sample,&above,&below);
-        int cy=reader_font_sample_rect().y+64;
-        ttf_draw_text_px(fb,36,cy+(above-below)/2,px,sample,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+        int cy=area.y+64;
+        reader_sample_text(fb,area.x+12,cy+(above-below)/2,px,sample);
         ttf_measure_line_px(px,example,&above,&below);
-        ttf_draw_text_px(fb,36,cy+px+24+(above-below)/2,px,example,EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+        reader_sample_text(fb,area.x+12,cy+px+24+(above-below)/2,px,example);
 }
 static void reader_control_slider_value(uint8_t *fb,int slider){
     char value[32];
@@ -529,6 +696,13 @@ static EpdRect reader_control_preview(uint8_t *fb,int slider){
         reader_control_text(fb,114,top+28+title+caption/2+14,UI_TEXT_CAPTION,UI_MSG("阅读进度"),EPD_DRAW_ALIGN_CENTER,false);
         epd_fill_rect((EpdRect){24,y-18,636,reader_actions_y()-y+18},UI_GRAY_WHITE,fb);reader_control_progress(fb);
         dirty=(EpdRect){0,top+1,684,reader_actions_y()-top-1};
+    }else if(slider==0 && reader_typography_panel()){
+        EpdRect slider_rect=reader_book_size_slider(false);
+        EpdRect value={slider_rect.x+slider_rect.width-180,slider_rect.y-52,180,52};
+        epd_fill_rect(slider_rect,UI_GRAY_WHITE,fb);
+        epd_fill_rect(value,UI_GRAY_WHITE,fb);
+        draw_reader_book_size(fb,slider_rect);
+        dirty=ui_rect_union(slider_rect,value);
     }else{
         int row=slider>=5?slider-5:slider==0?0:slider-1-s_control_page*reader_control_rows();
         dirty=slider>=5&&reader_markdown_font_panel()?reader_markdown_row(slider-5):reader_control_row(row);epd_fill_rect(dirty,UI_GRAY_WHITE,fb);reader_control_slider_value(fb,slider);
@@ -562,25 +736,22 @@ static void draw_reader_panel(uint8_t *fb){
         ui_text_set_system_scale(true);
         reader_control_header(fb,title);
         int rows=reader_control_rows(),first=s_control_page*rows;
-        if(!book_excerpt_path(s_path) && (s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel()))
-            draw_reader_hyphen_option(fb,reader_hyphen_row());
-        if(s_reader_panel==READER_PANEL_BASIC){draw_reader_basic(fb);}
+        if (reader_typography_panel()) {
+            draw_reader_typography(fb,false,0,s_reader_face_label);
+            if (s_md_notice[0] && reader_markdown_font_panel())
+                reader_control_text(fb,48,1056,UI_TEXT_CAPTION,s_md_notice,EPD_DRAW_ALIGN_LEFT,false);
+        } else if(s_reader_panel==READER_PANEL_BASIC){draw_reader_basic(fb);}
         else if(reader_markdown_font_panel()){
             const uint8_t *sizes=s_reader_slider>=5?s_md_draft:s_md_sizes;
             reader_control_label(fb,reader_markdown_font_row(),reader_font_label(),s_reader_face_label);
             bool excerpt_document = book_excerpt_path(s_path);
+            if (excerpt_document && s_reader_panel==READER_PANEL_FONT_SETTINGS)
+                draw_reader_weight(fb,reader_excerpt_weight_row());
             for(int i=excerpt_document?2:1;i<4;++i) reader_markdown_slider(fb,i,sizes);
             reader_markdown_slider(fb,0,sizes);
-            EpdRect sample=reader_font_sample_rect();
-            if (!excerpt_document)
-                reader_control_text(fb,36,sample.y-20,UI_TEXT_CAPTION,UI_MSG("正文效果"),EPD_DRAW_ALIGN_LEFT,false);
-            if(s_md_notice[0])reader_control_text(fb,36,excerpt_document?1064:sample.y+sample.height+24,UI_TEXT_CAPTION,s_md_notice,EPD_DRAW_ALIGN_LEFT,false);
-        }else if(s_reader_panel==READER_PANEL_FONT_SETTINGS){
-            int px=s_reader_slider>=0?s_reader_preview_px:s_px;char value[32];ui_snprintf(value,sizeof(value),"%d",px);
-            reader_control_slider(fb,0,UI_MSG("正文字号"),value,px-BOOK_PX_MIN,BOOK_PX_MAX-BOOK_PX_MIN+1);
-            reader_control_label(fb,reader_control_row(2),reader_font_label(),s_reader_face_label);
-            if(book_kind()==BOOK_KIND_MARKDOWN)reader_control_label(fb,reader_control_row(3),UI_MSG("标题与正文字号"),UI_MSG("设置 ›"));
-            reader_control_text(fb,36,reader_font_sample_rect().y-20,UI_TEXT_CAPTION,UI_MSG("正文效果"),EPD_DRAW_ALIGN_LEFT,false);
+            if (!excerpt_document) draw_reader_hyphen_option(fb,reader_hyphen_row());
+            if (s_md_notice[0])
+                reader_control_text(fb,36,1064,UI_TEXT_CAPTION,s_md_notice,EPD_DRAW_ALIGN_LEFT,false);
         }else if(s_reader_panel==READER_PANEL_MARKDOWN_SIZES){
             const uint8_t *sizes=s_reader_slider>=5?s_md_draft:s_md_sizes;
             for(int i=0;i<4;++i){char value[16];ui_snprintf(value,sizeof(value),"%u",sizes[i]);int min=i?24:BOOK_PX_MIN,max=i?96:BOOK_PX_MAX;reader_control_slider(fb,5+i,reader_markdown_heading_name(i),value,sizes[i]-min,max-min+1);}
@@ -658,7 +829,9 @@ static void draw_reader_panel(uint8_t *fb){
     if(system_controls)app_font_restore_reading(reader_face);
     ui_text_set_system_scale(false);
     if(s_reader_panel==READER_PANEL_FONT_SETTINGS||reader_markdown_font_panel())reader_control_font_sample(fb);
-    if(reader_markdown_font_panel() && !book_excerpt_path(s_path)){
+    if (reader_typography_panel() && reader_markdown_font_panel()) {
+        draw_reader_size_examples(fb);
+    } else if(reader_markdown_font_panel() && !book_excerpt_path(s_path)){
         const uint8_t *sizes=s_reader_slider>=5?s_md_draft:s_md_sizes;
         for(int i=1;i<4;++i)reader_markdown_label(fb,i,sizes[i]);
     }

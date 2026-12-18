@@ -48,7 +48,7 @@ add('image-list','图片列表','图片','image-0')
 add('image-view','查看图片','图片','image-1')
 for key,name in (('menu','系统菜单'),('power','电源菜单'),('shutdown','关机画面'),('restart','重启画面')):
     add(key,name,'系统',key)
-for key,name in (('loading','启动画面'),('lock-default','默认锁屏'),('lock-wallpaper','壁纸锁屏')):
+for key,name in (('loading','启动画面'),('lock-default','默认锁屏'),('lock-wallpaper','壁纸锁屏'),('lock-reading','阅读锁屏')):
     add(key,name,'系统',key)
 add('home','自定义首页原型','新功能原型','home')
 add('cloud','坚果云目录示例','新功能原型','cloud')

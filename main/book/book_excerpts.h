@@ -28,7 +28,11 @@ static inline bool book_excerpt_path(const char *path) {
 esp_err_t book_excerpt_list(const char *source, size_t first, book_excerpt_t *out,
                             size_t capacity, size_t *total);
 esp_err_t book_excerpt_save(const char *source, const book_excerpt_t *entry);
+esp_err_t book_excerpt_replace(const char *source, size_t index, const book_excerpt_t *expected,
+                              const book_excerpt_t *replacement);
 esp_err_t book_excerpt_delete(const char *source, size_t index, const book_excerpt_t *expected);
+esp_err_t book_excerpt_at(const char *source, size_t chapter, const char *text, size_t length,
+                         size_t hit, size_t *index, book_excerpt_t *out);
 /// 只返回当前章节可核实的摘录范围，已排序并合并。/ Return verified ranges for the current chapter, sorted and merged.
 esp_err_t book_excerpt_chapter_ranges(const char *source, size_t chapter, const char *text, size_t length,
                                       book_text_range_t **ranges, size_t *count, bool *archive_exists);

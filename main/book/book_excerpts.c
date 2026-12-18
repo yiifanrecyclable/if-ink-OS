@@ -21,6 +21,7 @@
 #define HEADING_CAP (sizeof(((book_excerpt_t *)0)->label) + 8)
 #define SOURCE_PREFIX BOOK_EXCERPT_SOURCE_MARK
 #define RECORD_PREFIX BOOK_EXCERPT_RECORD_MARK
+#define NAME_PREFIX "摘录·"
 #define BACKUP_SUFFIX ".if-excerpt-old"
 #define STAGE_SUFFIX ".if-excerpt-new"
 #define PIN_ROOT BOOK_EXCERPTS_ROOT "/.pins"
@@ -166,10 +167,10 @@ static esp_err_t archive_path(const char *source, char path[PATH_CAP], bool *exi
         hash = (hash ^ *p) * UINT32_C(16777619);
     char vacant[PATH_CAP] = "";
     for (unsigned attempt = 0; attempt < 16; ++attempt) {
-        if (!attempt) snprintf(path, PATH_CAP, BOOK_EXCERPTS_ROOT "/%s.md", stem);
-        else if (attempt == 1) snprintf(path, PATH_CAP, BOOK_EXCERPTS_ROOT "/%s-%08lx.md", stem,
+        if (!attempt) snprintf(path, PATH_CAP, BOOK_EXCERPTS_ROOT "/" NAME_PREFIX "%s.md", stem);
+        else if (attempt == 1) snprintf(path, PATH_CAP, BOOK_EXCERPTS_ROOT "/" NAME_PREFIX "%s-%08lx.md", stem,
                                         (unsigned long)hash);
-        else snprintf(path, PATH_CAP, BOOK_EXCERPTS_ROOT "/%s-%08lx-%u.md", stem,
+        else snprintf(path, PATH_CAP, BOOK_EXCERPTS_ROOT "/" NAME_PREFIX "%s-%08lx-%u.md", stem,
                       (unsigned long)hash, attempt);
         int status = ownership(path, source);
         if (status < 0) return ESP_FAIL;
@@ -272,10 +273,19 @@ static bool same_entry(const book_excerpt_t *stored, const book_excerpt_t *entry
         quote_matches(entry->text,stored->text,n);
 }
 
+static bool same_archive_record(const book_excerpt_t *stored, const book_excerpt_t *expected) {
+    return same_entry(stored,expected) && !strcmp(stored->label,expected->label) &&
+        !strcmp(stored->date,expected->date) && stored->ordinal == expected->ordinal &&
+        (!stored->ordinal || (stored->section_chapter == expected->section_chapter &&
+                              stored->section_offset == expected->section_offset));
+}
+
 typedef struct {
     size_t chapter, length, count, capacity;
     const char *text;
     book_text_range_t *ranges;
+    book_excerpt_t *hit_entry;
+    size_t hit, hit_index, hit_bytes;
 } chapter_ranges_t;
 
 static bool entry_at_saved_position(const char *text, size_t length, const book_excerpt_t *entry, size_t bytes) {
@@ -284,11 +294,20 @@ static bool entry_at_saved_position(const char *text, size_t length, const book_
         book_excerpt_context(text,length,entry->offset,entry->offset+bytes) == entry->context;
 }
 
-static bool collect_range(chapter_ranges_t *chapter, const book_excerpt_t *entry) {
+static bool collect_range(chapter_ranges_t *chapter, const book_excerpt_t *entry, size_t index) {
     if (entry->chapter != chapter->chapter) return true;
     size_t size = strlen(entry->text);
     // 自动标记只使用已核实的保存偏移；手动跳转才尝试重新定位。/ Verify saved offsets for passive marks; only explicit jumps search for relocated text.
     if (!entry_at_saved_position(chapter->text,chapter->length,entry,size)) return true;
+    if (chapter->hit_entry) {
+        if (chapter->hit >= entry->offset && chapter->hit-entry->offset < size &&
+            (!chapter->hit_bytes || size < chapter->hit_bytes)) {
+            *chapter->hit_entry = *entry;
+            chapter->hit_index = index;
+            chapter->hit_bytes = size;
+        }
+        return true;
+    }
     if (chapter->count == chapter->capacity) {
         size_t capacity = chapter->capacity ? chapter->capacity*2 : 8;
         book_text_range_t *grown = realloc(chapter->ranges,capacity*sizeof(*grown));
@@ -310,6 +329,22 @@ typedef struct {
 } excerpt_render_t;
 
 typedef struct { unsigned modern_max, legacy_count; } excerpt_numbering_t;
+typedef enum { EXCERPT_APPEND, EXCERPT_REPLACE, EXCERPT_DELETE } excerpt_operation_t;
+typedef struct {
+    long start, end;
+    size_t offset;
+    unsigned chapter;
+} excerpt_span_t;
+typedef struct {
+    excerpt_operation_t operation;
+    const book_excerpt_t *expected, *replacement;
+    size_t index;
+    bool matched;
+    excerpt_span_t *spans;
+    size_t count, capacity;
+    long input_end, matched_start, matched_body_end, matched_heading, matched_quote;
+    excerpt_numbering_t numbering;
+} excerpt_change_t;
 
 // Old and new archives keep the same editable Markdown record format on TF.
 static const char *excerpt_label(const char *label, char date[11]) {
@@ -398,10 +433,48 @@ static esp_err_t render_excerpt(excerpt_render_t *render, const book_excerpt_t *
     return ESP_OK;
 }
 
-static esp_err_t scan(FILE *in, FILE *out, size_t first, book_excerpt_t *list, size_t capacity,
-                      size_t *total, const book_excerpt_t *expected, bool deleting, bool *matched,
-                      chapter_ranges_t *chapter, excerpt_render_t *render, bool probe,
-                      excerpt_numbering_t *numbering) {
+static esp_err_t index_record(excerpt_change_t *edit, const book_excerpt_t *entry, size_t index,
+                              long start, long heading, long quote, long end) {
+    if (end < quote || quote < heading || end > MARKDOWN_INPUT_MAX) return ESP_ERR_INVALID_SIZE;
+    if (edit->count == edit->capacity) {
+        size_t capacity = edit->capacity ? edit->capacity + edit->capacity/2 : 8;
+        excerpt_span_t *spans = realloc(edit->spans,capacity*sizeof(*spans));
+        if (!spans) return ESP_ERR_NO_MEM;
+        edit->spans = spans;
+        edit->capacity = capacity;
+    }
+    if (edit->count) edit->spans[edit->count-1].end = start;
+    excerpt_span_t *span = &edit->spans[edit->count++];
+    *span = (excerpt_span_t){start,end,entry->offset,entry->chapter};
+    const book_excerpt_t *expected = edit->expected;
+    if (edit->operation != EXCERPT_APPEND) {
+        if (index != edit->index || !same_archive_record(entry,expected)) return ESP_OK;
+        edit->matched = true;
+        edit->matched_start = start;
+        edit->matched_body_end = end;
+        edit->matched_heading = heading;
+        edit->matched_quote = quote;
+        if (edit->replacement) span->offset = edit->replacement->offset;
+        return ESP_OK;
+    }
+    if (same_entry(entry,expected)) edit->matched = true;
+    excerpt_numbering_t *numbering = &edit->numbering;
+    if (entry->ordinal && entry->section_chapter == expected->section_chapter &&
+        entry->section_offset == expected->section_offset && entry->ordinal > numbering->modern_max)
+        numbering->modern_max = entry->ordinal;
+    if (!entry->ordinal && entry->chapter == expected->chapter) {
+        char date[11];
+        const char *label = excerpt_label(entry->label,date);
+        const char *leaf = strrchr(expected->label,'/');
+        if (!strcmp(label,expected->label) || (leaf && !strcmp(label,leaf+1)))
+            ++numbering->legacy_count;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t scan(FILE *in, size_t first, book_excerpt_t *list, size_t capacity,
+                      size_t *total, excerpt_change_t *change, chapter_ranges_t *chapter,
+                      excerpt_render_t *render, bool probe) {
     char *lines = malloc(2 * LINE_CAP + HEADING_CAP);
     book_excerpt_t *entry = malloc(sizeof(*entry));
     if (!lines || !entry) { free(lines); free(entry); return ESP_ERR_NO_MEM; }
@@ -424,36 +497,23 @@ static esp_err_t scan(FILE *in, FILE *out, size_t first, book_excerpt_t *list, s
                 result = render_excerpt(render,entry);
                 if (result != ESP_OK) break;
             }
-            if (chapter && !collect_range(chapter,entry)) { result = ESP_ERR_NO_MEM; break; }
+            if (chapter && !collect_range(chapter,entry,index)) { result = ESP_ERR_NO_MEM; break; }
             if (list && index >= first && index - first < capacity) list[index - first] = *entry;
-            bool matches = expected && (!deleting || index == first) && same_entry(entry, expected);
-            if (matches) *matched = true;
-            if (numbering) {
-                if (entry->ordinal && entry->section_chapter == expected->section_chapter &&
-                    entry->section_offset == expected->section_offset &&
-                    entry->ordinal > numbering->modern_max) numbering->modern_max = entry->ordinal;
-                if (!entry->ordinal && entry->chapter == expected->chapter) {
-                    char date[11];
-                    const char *label = excerpt_label(entry->label,date);
-                    const char *leaf = strrchr(expected->label,'/');
-                    if (!strcmp(label,expected->label) || (leaf && !strcmp(label,leaf+1)))
-                        ++numbering->legacy_count;
-                }
-            }
-            if (out && !(matches && deleting)) {
-                if (fputs(line,out) < 0 || fputs(heading,out) < 0 ||
-                    (entry->date[0] && fprintf(out,"%s\n\n",entry->date) < 0) || fputs(quote,out) < 0) {
-                    result = ESP_FAIL;
-                    break;
-                }
+            if (change) {
+                long end = ftell(in);
+                result = index_record(change,entry,index,before,next,end-(long)strlen(quote),end);
+                if (result != ESP_OK) break;
             }
         } else {
             if (next >= 0 && fseek(in, next, SEEK_SET)) { result = ESP_FAIL; break; }
-            bool legacy_title = !*total && line_start && !strncmp(line, "# ", 2);
-            if (out && !legacy_title && fputs(line, out) < 0) { result = ESP_FAIL; break; }
         }
     }
     if (ferror(in)) result = ESP_FAIL;
+    if (change && result == ESP_OK) {
+        change->input_end = ftell(in);
+        if (change->input_end < 0 || change->input_end > MARKDOWN_INPUT_MAX) result = ESP_ERR_INVALID_SIZE;
+        else if (change->count) change->spans[change->count-1].end = change->input_end;
+    }
     free(entry);
     free(lines);
     return result;
@@ -462,13 +522,13 @@ static esp_err_t scan(FILE *in, FILE *out, size_t first, book_excerpt_t *list, s
 esp_err_t book_excerpt_list(const char *source, size_t first, book_excerpt_t *out,
                             size_t capacity, size_t *total) {
     char path[PATH_CAP];
-    bool exists, ignored = false;
+    bool exists;
     esp_err_t result = archive_path(source, path, &exists);
     *total = 0;
     if (result != ESP_OK || !exists) return result;
     FILE *file = fopen(path, "rb");
     if (!file) return ESP_FAIL;
-    result = scan(file, NULL, first, out, capacity, total, NULL, false, &ignored, NULL, NULL, false, NULL);
+    result = scan(file,first,out,capacity,total,NULL,NULL,NULL,false);
     fclose(file);
     return result;
 }
@@ -478,10 +538,7 @@ static int compare_ranges(const void *left, const void *right) {
     return (a->start > b->start)-(a->start < b->start);
 }
 
-esp_err_t book_excerpt_chapter_ranges(const char *source, size_t chapter, const char *text, size_t length,
-                                      book_text_range_t **ranges, size_t *count, bool *archive_exists) {
-    *ranges = NULL;
-    *count = 0;
+static esp_err_t scan_chapter(const char *source, chapter_ranges_t *chapter, bool *archive_exists) {
     *archive_exists = false;
     struct stat root;
     if (stat(BOOK_EXCERPTS_ROOT,&root)) return errno == ENOENT ? ESP_OK : ESP_FAIL;
@@ -491,10 +548,29 @@ esp_err_t book_excerpt_chapter_ranges(const char *source, size_t chapter, const 
     if (result != ESP_OK || !*archive_exists) return result;
     FILE *file = fopen(path,"rb");
     if (!file) return ESP_FAIL;
-    chapter_ranges_t found = {.chapter=chapter,.text=text,.length=length};
     size_t total;
-    result = scan(file,NULL,0,NULL,0,&total,NULL,false,NULL,&found,NULL,false,NULL);
+    result = scan(file,0,NULL,0,&total,NULL,chapter,NULL,false);
     fclose(file);
+    return result;
+}
+
+esp_err_t book_excerpt_at(const char *source, size_t chapter, const char *text, size_t length,
+                         size_t hit, size_t *index, book_excerpt_t *out) {
+    chapter_ranges_t found = {.chapter=chapter,.text=text,.length=length,.hit_entry=out,.hit=hit};
+    bool exists;
+    esp_err_t result = scan_chapter(source,&found,&exists);
+    if (result != ESP_OK) return result;
+    if (!found.hit_bytes) return ESP_ERR_NOT_FOUND;
+    *index = found.hit_index;
+    return ESP_OK;
+}
+
+esp_err_t book_excerpt_chapter_ranges(const char *source, size_t chapter, const char *text, size_t length,
+                                      book_text_range_t **ranges, size_t *count, bool *archive_exists) {
+    *ranges = NULL;
+    *count = 0;
+    chapter_ranges_t found = {.chapter=chapter,.text=text,.length=length};
+    esp_err_t result = scan_chapter(source,&found,archive_exists);
     if (result != ESP_OK) {
         free(found.ranges);
         return result;
@@ -512,65 +588,140 @@ esp_err_t book_excerpt_chapter_ranges(const char *source, size_t chapter, const 
     return ESP_OK;
 }
 
-static void write_text(FILE *file, const char *text) {
-    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
-        if (punctuation(*p)) fputc('\\', file);
-        fputc(*p == '\r' || *p == '\n' ? ' ' : *p, file);
-    }
+static void write_position(FILE *out, const book_excerpt_t *entry, const book_excerpt_t *section,
+                           unsigned ordinal) {
+    fprintf(out,RECORD_PREFIX "%u %lu %08lx ",entry->chapter,(unsigned long)entry->offset,
+            (unsigned long)entry->context);
+    if (ordinal) fprintf(out,"%u %lu %u ",section->section_chapter,(unsigned long)section->section_offset,ordinal);
+    fputs("-->\n",out);
 }
 
-static esp_err_t change(const char *source, const book_excerpt_t *entry, size_t index, bool deleting) {
+static void write_quote(FILE *out, const char *text, const char *date) {
+    if (date[0]) fprintf(out,"%s\n\n",date);
+    fputs("> ",out);
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if (punctuation(*p)) fputc('\\',out);
+        fputc(*p == '\r' || *p == '\n' ? ' ' : *p,out);
+    }
+    fputc('\n',out);
+}
+
+static bool copy_span(FILE *in, FILE *out, long start, long end) {
+    if (start > end) return false;
+    if (start == end) return true;
+    if (ftell(in) != start && fseek(in,start,SEEK_SET)) return false;
+    char buffer[512];
+    while (start < end) {
+        size_t bytes = (size_t)(end-start);
+        if (bytes > sizeof(buffer)) bytes = sizeof(buffer);
+        if (fread(buffer,1,bytes,in) != bytes || fwrite(buffer,1,bytes,out) != bytes) return false;
+        start += (long)bytes;
+    }
+    return true;
+}
+
+static int compare_spans(const void *left, const void *right) {
+    const excerpt_span_t *a = left, *b = right;
+    if (a->chapter != b->chapter) return (a->chapter > b->chapter) - (a->chapter < b->chapter);
+    if (a->offset != b->offset) return (a->offset > b->offset) - (a->offset < b->offset);
+    return (a->start > b->start) - (a->start < b->start);
+}
+
+static esp_err_t write_new_record(FILE *out, const excerpt_change_t *edit) {
+    const book_excerpt_t *entry = edit->expected;
+    excerpt_numbering_t numbering = edit->numbering;
+    unsigned ordinal = numbering.modern_max > numbering.legacy_count ?
+                       numbering.modern_max : numbering.legacy_count;
+    char title[sizeof(entry->label)];
+    int length = ordinal == UINT_MAX ? -1 : numbered_title(title,sizeof(title),entry->label,ordinal+1);
+    if (length <= 0 || length >= (int)sizeof(title)) return ESP_ERR_INVALID_SIZE;
+    fputc('\n',out);
+    write_position(out,entry,entry,ordinal+1);
+    fprintf(out,"## %s\n",title);
+    write_quote(out,entry->text,entry->date);
+    fputc('\n',out);
+    return ferror(out) ? ESP_FAIL : ESP_OK;
+}
+
+static esp_err_t write_archive(FILE *in, FILE *out, const char *source, excerpt_change_t *edit) {
+    if (in) {
+        long head = edit->count ? edit->spans[0].start : edit->input_end;
+        if (!copy_span(in,out,0,head)) return ESP_FAIL;
+    } else {
+        fputs(SOURCE_PREFIX,out);
+        for (const unsigned char *p = (const unsigned char *)source; *p; ++p) fprintf(out,"%02x",*p);
+        fputs(" -->\n",out);
+    }
+
+    // Sort on source position and use file order for ties. Copy raw Markdown in bounded chunks.
+    if (edit->count > 1) qsort(edit->spans,edit->count,sizeof(*edit->spans),compare_spans);
+    bool pending = edit->operation == EXCERPT_APPEND;
+    excerpt_span_t added = {.start=LONG_MAX,.chapter=edit->expected->chapter,.offset=edit->expected->offset};
+    for (size_t i = 0; i < edit->count; ++i) {
+        const excerpt_span_t *span = &edit->spans[i];
+        if (pending && compare_spans(&added,span) < 0) {
+            esp_err_t result = write_new_record(out,edit);
+            if (result != ESP_OK) return result;
+            pending = false;
+        }
+        long start = span->start;
+        if (edit->matched && start == edit->matched_start) {
+            if (edit->replacement) {
+                write_position(out,edit->replacement,edit->expected,edit->expected->ordinal);
+                // Keep the original heading and date bytes, including a date embedded in a legacy title.
+                if (!copy_span(in,out,edit->matched_heading,edit->matched_quote)) return ESP_FAIL;
+                write_quote(out,edit->replacement->text,"");
+            }
+            start = edit->matched_body_end;
+        }
+        if (!copy_span(in,out,start,span->end)) return ESP_FAIL;
+    }
+    if (pending) return write_new_record(out,edit);
+    return ferror(out) ? ESP_FAIL : ESP_OK;
+}
+
+static esp_err_t change(const char *source, excerpt_change_t *edit) {
+    const book_excerpt_t *entry = edit->expected;
+    bool append = edit->operation == EXCERPT_APPEND;
     if (!entry || !excerpt_has_text(entry->text)) return ESP_ERR_INVALID_ARG;
     bool exists;
-    if (!deleting && mkdir(BOOK_EXCERPTS_ROOT, 0775) && errno != EEXIST) return ESP_FAIL;
+    if (append && mkdir(BOOK_EXCERPTS_ROOT,0775) && errno != EEXIST) return ESP_FAIL;
     char path[PATH_CAP], stage[PATH_CAP + sizeof(STAGE_SUFFIX)], backup[PATH_CAP + sizeof(BACKUP_SUFFIX)];
     esp_err_t result = archive_path(source, path, &exists);
     if (result != ESP_OK) return result;
-    if (!exists && deleting) return ESP_ERR_NOT_FOUND;
+    if (!exists && !append) return ESP_ERR_NOT_FOUND;
     snprintf(stage, sizeof(stage), "%s" STAGE_SUFFIX, path);
     snprintf(backup, sizeof(backup), "%s" BACKUP_SUFFIX, path);
     FILE *in = exists ? fopen(path, "rb") : NULL;
     if (exists && !in) return ESP_FAIL;
-    FILE *out = fopen(stage, "wb");
-    if (!out) { if (in) fclose(in); return ESP_FAIL; }
-    bool matched = false;
     size_t total = 0;
-    excerpt_numbering_t numbering = {0};
-    if (in) {
-        result = scan(in,out,index,NULL,0,&total,entry,deleting,&matched,NULL,NULL,false,
-                      deleting ? NULL : &numbering);
+    if (in) result = scan(in,0,NULL,0,&total,edit,NULL,NULL,false);
+    if (result == ESP_OK && !append && !edit->matched) result = ESP_ERR_NOT_FOUND;
+    if (result != ESP_OK || (append && edit->matched)) {
+        if (in) fclose(in);
+        free(edit->spans);
+        return result;
+    }
+    if (edit->operation == EXCERPT_DELETE && total == 1) {
         fclose(in);
-    } else {
-        fputs(SOURCE_PREFIX, out);
-        for (const unsigned char *p = (const unsigned char *)source; *p; ++p) fprintf(out, "%02x", *p);
-        fputs(" -->\n", out);
+        free(edit->spans);
+        return book_excerpt_document_delete(path);
     }
-    if (result == ESP_OK && deleting && !matched) result = ESP_ERR_NOT_FOUND;
-    if (result == ESP_OK && !deleting && !matched) {
-        unsigned ordinal = numbering.modern_max > numbering.legacy_count ?
-                           numbering.modern_max : numbering.legacy_count;
-        char title[sizeof(entry->label)];
-        int length = ordinal == UINT_MAX ? -1 : numbered_title(title,sizeof(title),entry->label,ordinal+1);
-        if (length <= 0 || length >= (int)sizeof(title)) result = ESP_ERR_INVALID_SIZE;
-        else {
-            fprintf(out,"\n" RECORD_PREFIX "%u %lu %08lx %u %lu %u -->\n## %s\n",
-                    entry->chapter,(unsigned long)entry->offset,(unsigned long)entry->context,
-                    entry->section_chapter,(unsigned long)entry->section_offset,ordinal+1,title);
-            if (entry->date[0]) fprintf(out,"%s\n\n",entry->date);
-            fputs("> ",out);
-            write_text(out,entry->text);
-            fputs("\n\n",out);
-        }
+    FILE *out = fopen(stage,"wb");
+    if (!out) {
+        if (in) fclose(in);
+        free(edit->spans);
+        return ESP_FAIL;
     }
-    bool remove_archive = deleting && matched && total == 1;
+    result = write_archive(in,out,source,edit);
     long bytes = ftell(out);
-    if (result == ESP_OK && (bytes < 0 || (unsigned long)bytes > MARKDOWN_INPUT_MAX))
+    if (result == ESP_OK && (bytes < 0 || bytes > MARKDOWN_INPUT_MAX))
         result = ESP_ERR_INVALID_SIZE;
-    if (result == ESP_OK && (ferror(out) || (!remove_archive && (fflush(out) || fsync(fileno(out))))))
-        result = ESP_FAIL;
+    if (result == ESP_OK && (fflush(out) || fsync(fileno(out)))) result = ESP_FAIL;
     if (fclose(out) && result == ESP_OK) result = ESP_FAIL;
-    if (result != ESP_OK || (matched && !deleting)) { remove(stage); return result; }
-    if (remove_archive) return book_excerpt_document_delete(path);
+    if (in) fclose(in);
+    free(edit->spans);
+    if (result != ESP_OK) { remove(stage); return result; }
     if ((exists && !remove_if_present(backup)) || (!exists && !clear_pin(path))) {
         remove(stage);
         return ESP_FAIL;
@@ -589,10 +740,21 @@ static esp_err_t change(const char *source, const book_excerpt_t *entry, size_t 
 }
 
 esp_err_t book_excerpt_save(const char *source, const book_excerpt_t *entry) {
-    return change(source, entry, 0, false);
+    excerpt_change_t edit = {.operation=EXCERPT_APPEND,.expected=entry};
+    return change(source,&edit);
 }
+
+esp_err_t book_excerpt_replace(const char *source, size_t index, const book_excerpt_t *expected,
+                              const book_excerpt_t *replacement) {
+    if (!expected || !replacement || replacement->chapter != expected->chapter ||
+        !excerpt_has_text(replacement->text)) return ESP_ERR_INVALID_ARG;
+    excerpt_change_t edit = {.operation=EXCERPT_REPLACE,.index=index,.expected=expected,.replacement=replacement};
+    return change(source,&edit);
+}
+
 esp_err_t book_excerpt_delete(const char *source, size_t index, const book_excerpt_t *expected) {
-    return change(source, expected, index, true);
+    excerpt_change_t edit = {.operation=EXCERPT_DELETE,.index=index,.expected=expected};
+    return change(source,&edit);
 }
 
 static esp_err_t scan_excerpt_document(FILE *file, html_text_t *text) {
@@ -607,7 +769,7 @@ static esp_err_t scan_excerpt_document(FILE *file, html_text_t *text) {
     do { ch = fgetc(file); } while (ch != '\n' && ch != EOF);
     excerpt_render_t render = {.text=text};
     size_t total = 0;
-    esp_err_t err = scan(file,NULL,0,NULL,0,&total,NULL,false,NULL,NULL,text ? &render : NULL,!text,NULL);
+    esp_err_t err = scan(file,0,NULL,0,&total,NULL,NULL,text ? &render : NULL,!text);
     free(render.groups);
     if (err == ESP_OK && !total) err = ESP_ERR_NOT_FOUND;
     if (text) {

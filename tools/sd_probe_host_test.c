@@ -3,6 +3,7 @@
  * A first insertion after empty boot mounts; removal of a mounted card still requires explicit remount.
  */
 #include <assert.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,13 +16,23 @@
 static bool test_present;
 static esp_err_t detect_error,space_error;
 static int mount_calls, unmount_calls;
+static int reading_cover_creates;
 static sdmmc_card_t test_card = {
     .cid.name = "TEST64G", .csd.capacity = 1024, .csd.sector_size = 512,
 };
 
-#define mkdir(path, mode) (0)
+static int test_mkdir(const char *path, mode_t mode);
+#define mkdir(path, mode) test_mkdir(path, mode)
 #include "../components/read_pico/read_pico_sd.c"
 #undef mkdir
+static int test_mkdir(const char *path, mode_t mode) {
+    assert(mode == 0777);
+    if (!strcmp(path, PICO_READING_COVERS_PATH) && reading_cover_creates++ > 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    return 0;
+}
 
 bool read_pico_sd_present(void) { return test_present; }
 esp_err_t read_pico_sd_detect(bool *present){*present=test_present;return detect_error;}
@@ -66,6 +77,7 @@ int main(void) {
     assert(read_pico_sd_start_probe() == ESP_ERR_NOT_FOUND);
     assert(read_pico_sd_get_info(&info) == ESP_ERR_NOT_FOUND);
     assert(!info.present && !info.mounted && mount_calls == 0);
+    assert(reading_cover_creates == 0);
 
     test_present = true;
     assert(read_pico_sd_get_info(&info) == ESP_ERR_INVALID_STATE);
@@ -73,6 +85,7 @@ int main(void) {
     assert(read_pico_sd_start_probe() == ESP_ERR_NOT_FINISHED);
     assert(read_pico_sd_get_info(&info) == ESP_OK);
     assert(info.present && info.mounted && mount_calls == 1);
+    assert(reading_cover_creates == 1);
 
     test_present = false;
     assert(read_pico_sd_get_info(&info) == ESP_ERR_NOT_FOUND);
@@ -86,6 +99,7 @@ int main(void) {
     assert(read_pico_sd_remount() == ESP_ERR_NOT_FINISHED);
     assert(read_pico_sd_get_info(&info) == ESP_OK);
     assert(info.mounted && mount_calls == 2 && unmount_calls == 1);
+    assert(reading_cover_creates == 2);
     detect_error=ESP_ERR_TIMEOUT;
     assert(read_pico_sd_get_info(&info)==ESP_OK&&info.mounted&&info.present);
     detect_error=ESP_OK;

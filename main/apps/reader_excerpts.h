@@ -8,6 +8,21 @@ static bool reader_excerpt_allowed(void) {
     return !book_excerpt_path(s_path) && s_chapter < book_chapter_count() && !s_note_open;
 }
 
+static bool reader_excerpt_marked(size_t hit) {
+    for (size_t i = 0; i < s_excerpt_mark_count && s_excerpt_marks[i].start <= hit; ++i)
+        if (hit < s_excerpt_marks[i].end) return true;
+    return false;
+}
+
+static bool reader_word_hit(int x, int y, size_t *offset) {
+    EpdRect body = body_rect();
+    if (!ui_rect_hit(body,x,y)) return false;
+    lock_draw();
+    bool hit = book_layout_word_at(s_page,body,s_px,x,y,offset);
+    unlock_draw();
+    return hit;
+}
+
 static EpdRect reader_excerpt_surface(void) {
     bool wide = reader_landscape();
     return (EpdRect){0, 0, wide ? UI_LOCK_HEIGHT : UI_LOCK_WIDTH, wide ? UI_LOCK_WIDTH : UI_LOCK_HEIGHT};
@@ -42,6 +57,8 @@ static void reader_excerpt_discard(void) {
     s_excerpt_rows_capacity = 0;
     free(s_excerpt_entry);
     s_excerpt_entry = NULL;
+    free(s_excerpt_original);
+    s_excerpt_original = NULL;
     s_excerpt_panel = EXCERPT_CLOSED;
     s_excerpt_saved_until = 0;
     s_excerpt_confirm = false;
@@ -184,31 +201,67 @@ static bool reader_excerpt_update(size_t start, size_t end, size_t focus, bool f
     return true;
 }
 
-static app_redraw_t reader_excerpt_select(app_ctx_t *ctx, size_t hit) {
-    if (!reader_excerpt_allowed() || reader_book_vertical()) return APP_REDRAW_NONE;
-    blk_t plain = {.len = s_text_len,.image = -1};
-    for (size_t i = 0; i < (s_block_count ? s_block_count : 1); ++i) {
-        const blk_t *block = s_block_count ? &s_blocks[i] : &plain;
+static bool reader_excerpt_paragraph(size_t hit, size_t *left, size_t *right) {
+    if (hit >= s_text_len) return false;
+    if (!s_block_count) {
+        if (!s_text[hit] || s_text[hit] == '\r' || s_text[hit] == '\n') return false;
+        *left = *right = hit;
+        while (*left && !strchr("\r\n",s_text[*left-1])) --*left;
+        while (*right < s_text_len && !strchr("\r\n",s_text[*right])) ++*right;
+        return true;
+    }
+    for (size_t i = 0; i < s_block_count; ++i) {
+        const blk_t *block = &s_blocks[i];
         if (hit < block->offset || hit-block->offset >= block->len) continue;
         if (block->image >= 0 || block->literal || block->table_id) break;
-        size_t left = block->offset, right = block->offset+block->len;
-        if (!s_block_count) {
-            left = right = hit;
-            while (left && !strchr("\r\n",s_text[left-1])) --left;
-            while (right < s_text_len && !strchr("\r\n",s_text[right])) ++right;
-        }
-        size_t start, end;
-        if (!book_excerpt_sentence(s_text+left,right-left,hit-left,&start,&end)) break;
-        s_excerpt_left = left;
-        s_excerpt_right = right;
-        s_excerpt_edit_origin = reader_page_offset(s_page);
-        if (!reader_excerpt_update(left+start,left+end,hit,false)) break;
-        s_dictionary.open = false;
-        s_reader_notice[0] = 0;
-        s_excerpt_panel = EXCERPT_PREVIEW;
-        return APP_REDRAW_PAGE;
+        *left = block->offset;
+        *right = block->offset+block->len;
+        return true;
     }
-    return reader_note_notice(ctx,UI_MSG("无法选取这句话"));
+    return false;
+}
+
+static app_redraw_t reader_excerpt_select(app_ctx_t *ctx, size_t hit) {
+    if (!reader_excerpt_allowed() || reader_book_vertical()) return APP_REDRAW_NONE;
+    bool editing = reader_excerpt_marked(hit);
+    const char *error = editing ? UI_MSG("无法编辑这条摘录") : UI_MSG("无法选取这句话");
+    if (!editing) hit = s_dictionary.range.start;
+    size_t left, right, start, end;
+    if (!reader_excerpt_paragraph(hit,&left,&right)) return reader_note_notice(ctx,error);
+    s_excerpt_media = record_store_media_epoch();
+    book_excerpt_t *original = NULL;
+    if (editing) {
+        original = heap_caps_malloc(sizeof(*original),MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!original) return reader_note_notice(ctx,UI_MSG("内存不足，请稍后重试"));
+        record_store_lock();
+        esp_err_t result = record_store_ready() && s_excerpt_media == record_store_media_epoch() ?
+            book_excerpt_at(s_path,s_chapter,s_text,s_text_len,hit,&s_excerpt_index,original) : ESP_ERR_INVALID_STATE;
+        record_store_unlock();
+        if (result != ESP_OK || original->offset < left || strlen(original->text) > right-original->offset) {
+            free(original);
+            if (result == ESP_ERR_NOT_FOUND) reader_excerpt_reload_marks();
+            return reader_note_notice(ctx,error);
+        }
+        start = original->offset;
+        end = start+strlen(original->text);
+    } else {
+        if (!book_excerpt_sentence(s_text+left,right-left,hit-left,&start,&end))
+            return reader_note_notice(ctx,error);
+        start += left;
+        end += left;
+    }
+    s_excerpt_left = left;
+    s_excerpt_right = right;
+    s_excerpt_edit_origin = reader_page_offset(s_page);
+    if (!reader_excerpt_update(start,end,hit,false)) {
+        free(original);
+        return reader_note_notice(ctx,error);
+    }
+    s_excerpt_original = original;
+    s_dictionary.open = false;
+    s_reader_notice[0] = 0;
+    s_excerpt_panel = EXCERPT_PREVIEW;
+    return APP_REDRAW_PAGE;
 }
 
 static EpdRect reader_excerpt_preview(void) {
@@ -292,10 +345,12 @@ static void excerpt_draw_line(uint8_t *fb, int x, int cy, int px, int width,
     int above, below;
     ttf_measure_line_px(px,row,&above,&below);
     int baseline = cy+(above-below)/2;
+    int previous=ttf_set_stroke_adjust(reader_stroke());
     if (justify && line.wrapped && !shorten)
         ttf_draw_text_px_fitted(fb,x,baseline,px,row,0,width,dictionary_definition_english(row),0,15);
     else
         ttf_draw_text_px(fb,x,baseline,px,row,EPD_DRAW_ALIGN_LEFT,0,15);
+    ttf_set_stroke_adjust(previous);
 }
 
 static void excerpt_draw_text(uint8_t *fb, EpdRect area, const char *text, bool detail) {
@@ -572,18 +627,24 @@ static void reader_excerpt_heading(book_excerpt_t *entry) {
 }
 
 static app_redraw_t reader_excerpt_save(app_ctx_t *ctx) {
-    reader_excerpt_heading(s_excerpt_entry);
-    s_excerpt_entry->date[0] = 0;
-    time_t now = time(NULL);
-    struct tm local;
-    if (localtime_r(&now,&local) && local.tm_year >= 120)
-        strftime(s_excerpt_entry->date,sizeof(s_excerpt_entry->date),"%Y-%m-%d",&local);
+    if (!s_excerpt_original) {
+        reader_excerpt_heading(s_excerpt_entry);
+        s_excerpt_entry->date[0] = 0;
+        time_t now = time(NULL);
+        struct tm local;
+        if (localtime_r(&now,&local) && local.tm_year >= 120)
+            strftime(s_excerpt_entry->date,sizeof(s_excerpt_entry->date),"%Y-%m-%d",&local);
+    }
     record_store_lock();
-    esp_err_t result = record_store_ready() && s_excerpt_media == record_store_media_epoch() ?
-        book_excerpt_save(s_path,s_excerpt_entry) : ESP_ERR_INVALID_STATE;
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    if (record_store_ready() && s_excerpt_media == record_store_media_epoch()) {
+        result = s_excerpt_original ? book_excerpt_replace(s_path,s_excerpt_index,s_excerpt_original,s_excerpt_entry) :
+                                     book_excerpt_save(s_path,s_excerpt_entry);
+    }
     record_store_unlock();
     if (result != ESP_OK)
-        return reader_note_notice(ctx,result == ESP_ERR_INVALID_SIZE ? UI_MSG("本书摘录文件已满") :
+        return reader_note_notice(ctx,result == ESP_ERR_NOT_FOUND ? UI_MSG("摘录已有变化，请重新打开") :
+                                  result == ESP_ERR_INVALID_SIZE ? UI_MSG("本书摘录文件已满") :
                                   UI_MSG("摘录保存失败，请检查 TF 卡"));
     s_excerpt_archive_missing = false;
     reader_excerpt_reload_marks();
@@ -596,8 +657,38 @@ static bool reader_excerpt_in(EpdRect rect, const ui_gesture_event_t *event) {
     return ui_rect_hit(rect,event->x0,event->y0) && ui_rect_hit(rect,event->x,event->y);
 }
 
+static app_redraw_t excerpt_extend_to_word(app_ctx_t *ctx, EpdRect card, const ui_gesture_event_t *event) {
+    if (s_excerpt_saved_until || ui_rect_hit(card,event->x0,event->y0) || ui_rect_hit(card,event->x,event->y))
+        return APP_REDRAW_NONE;
+    size_t hit;
+    if (!reader_word_hit(event->x0,event->y0,&hit) || hit < s_excerpt_left || hit >= s_excerpt_right)
+        return APP_REDRAW_NONE;
+    size_t start = s_excerpt_entry->offset, end = start+strlen(s_excerpt_entry->text);
+    if (hit >= start && hit < end) return APP_REDRAW_NONE;
+
+    const char *paragraph = s_text+s_excerpt_left;
+    const size_t length = s_excerpt_right-s_excerpt_left;
+    const size_t local = hit-s_excerpt_left;
+    char word[DICTIONARY_WORD_MAX];
+    dictionary_range_t range;
+    if (!dictionary_word_range(paragraph,length,local,word,&range)) return APP_REDRAW_NONE;
+    if ((unsigned char)word[0] >= 0x80) {
+        char name[DICTIONARY_NAME_MAX];
+        dictionary_default("zh",app_settings_dictionary_default(true),name);
+        if (name[0])
+            (void)dictionary_lookup_range(name,paragraph,length,local,word,s_dictionary.definition,&range);
+    }
+    const bool before = hit < start;
+    if (before) start = s_excerpt_left+range.start;
+    else end = s_excerpt_left+range.end;
+    if (end-start > BOOK_EXCERPT_TEXT_MAX)
+        return reader_note_notice(ctx,UI_MSG("这段文字太长，请缩小摘录范围"));
+    return reader_excerpt_update(start,end,before ? start : end,true) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+}
+
 static app_redraw_t excerpt_preview_event(app_ctx_t *ctx, const ui_gesture_event_t *event) {
     EpdRect card = reader_excerpt_preview();
+    if (event->type == UI_GESTURE_LONG_PRESS) return excerpt_extend_to_word(ctx,card,event);
     if (s_excerpt_saved_until || reader_excerpt_in(excerpt_action(card,0,2),event)) {
         reader_excerpt_back();
         return APP_REDRAW_PAGE;
@@ -656,7 +747,8 @@ static app_redraw_t excerpt_sheet_event(app_ctx_t *ctx, EpdRect screen, const ui
 
 static app_redraw_t reader_excerpt_event(app_ctx_t *ctx, const ui_gesture_event_t *input) {
     bool hold = input->type == UI_GESTURE_LONG_PRESS;
-    if (input->type != UI_GESTURE_TAP && !(hold && s_excerpt_panel == EXCERPT_LIST)) return APP_REDRAW_NONE;
+    if (input->type != UI_GESTURE_TAP && !(hold && (s_excerpt_panel == EXCERPT_LIST ||
+                                                   s_excerpt_panel == EXCERPT_PREVIEW))) return APP_REDRAW_NONE;
     ui_gesture_event_t event = *input;
     if (reader_landscape()) {
         reader_landscape_point(&event.x0,&event.y0);

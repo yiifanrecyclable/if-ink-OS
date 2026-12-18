@@ -44,7 +44,9 @@ int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
  if(page==SETTINGS_INPUT){s_main_group=SETTINGS_DEVICE;ui_standard_font_open(STANDARD_INPUT_SETTINGS);}
  if(page==SETTINGS_QUOTE_FONT)quote_font_picker_open();
  if(page==SETTINGS_WALLPAPER_PREVIEW)page=SETTINGS_WALLPAPER_FIXED;
- if(page==SETTINGS_WALLPAPER_FIXED||page==SETTINGS_WALLPAPER_FOLDER)wallpaper_picker_open(&ctx,page==SETTINGS_WALLPAPER_FOLDER);
+ if(page==SETTINGS_WALLPAPER_FIXED||page==SETTINGS_WALLPAPER_FOLDER||page==SETTINGS_READING_COVER)
+     wallpaper_picker_open(&ctx,page==SETTINGS_WALLPAPER_FOLDER?WALLPAPER_PICK_ROTATION:
+                                page==SETTINGS_READING_COVER?WALLPAPER_PICK_READING_COVER:WALLPAPER_PICK_FIXED);
 
  if(page==SETTINGS_TEXT_EDIT)profile_editor_open(true);
  s_page=quote?SETTINGS_TEXT_EDIT:(page==SETTINGS_RETIRED_4||page==SETTINGS_RETIRED_7||page==SETTINGS_RETIRED_15||page==SETTINGS_RETIRED_16||page==SETTINGS_RETIRED_17||page==SETTINGS_RETIRED_18)?SETTINGS_MAIN:(settings_page_t)page;

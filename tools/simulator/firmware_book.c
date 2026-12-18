@@ -78,6 +78,9 @@ const char *simulator_excerpt_text(void){
     return s_excerpt_panel && s_excerpt_entry ? s_excerpt_entry->text : "";
 }
 bool simulator_excerpt_saved(void) { return s_excerpt_saved_until != 0; }
+const char *simulator_dictionary_excerpt_label(void) {
+    return s_dictionary.open ? ui_message(reader_dictionary_excerpt_label()) : "";
+}
 size_t simulator_excerpt_first(void) { return s_excerpt_first; }
 size_t simulator_excerpt_rows(void) { return excerpt_rows(reader_excerpt_surface()); }
 static int simulator_excerpt_step(unsigned part) {
@@ -215,6 +218,7 @@ int simulator_reader_layout(void){return s_reader_fullscreen?(s_reader_immersive
 const char *simulator_reader_markdown_heading(int index){return ui_message(reader_markdown_heading_name(index));}
 bool simulator_reader_english(void){return s_reader_english;}
 bool simulator_reader_hyphenation(void){return s_reader_hyphenate;}
+unsigned simulator_reader_weight(void){return s_reader_weight;}
 int simulator_reader_hyphen_y(void){EpdRect row=reader_landscape()?wide_hyphen_row():reader_hyphen_row();return row.y+row.height/2;}
 bool simulator_reader_vertical(void){return reader_book_vertical();}
 int simulator_reader_font_count(void){return ttf_font_picker_count(reader_font_coverage());}

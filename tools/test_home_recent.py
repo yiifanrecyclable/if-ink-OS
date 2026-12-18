@@ -12,7 +12,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "main/apps/app_dashboard.c"
 
 def function(name):
     source = SOURCE.read_text(encoding="utf-8")
-    match = re.search(r"^static [^\n]+\b" + name + r"\([^\n]*\) \{", source, re.M)
+    match = re.search(r"^(?:static )?[^\n]+\b" + name + r"\([^\n]*\) \{", source, re.M)
     assert match, name
     start, cursor, depth = match.start(), match.end(), 1
     while depth:
@@ -44,15 +44,20 @@ typedef struct {int64_t now_ms;bool pressed,released,consumed;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE} app_redraw_t;
 typedef enum { HOME_READY, HOME_RECENTS, HOME_BANNER, HOME_BOOKS } home_load_t;
 static home_load_t s_home_load;
-static bool s_home_prepared_once;
+static bool s_home_prepared_once,s_home_wake_banner;
 static int64_t s_home_next_ms;
-static int64_t esp_timer_get_time(void){return 1000000;}
+static int64_t now_us=1000000,banner_cost;
+static int64_t esp_timer_get_time(void){return now_us;}
 typedef int esp_err_t;
 static home_book_t s_current, s_recent[6];
 static void refresh_recent_documents(void);
 static bool load_recent_document_summary(void){return false;}
 static int banners;
-static void prepare_quote_bitmap(void){++banners;}
+static void prepare_quote_bitmap(void){++banners;now_us+=banner_cost;}
+static int cover_probes;
+static bool cached_recent;
+static bool book_recent_index_get(bool rebuild){assert(!rebuild);return cached_recent;}
+static bool prepare_featured_cover(bool allow_decode){assert(!allow_decode);++cover_probes;return false;}
 static bool s_history_open;
 static bool s_books_cache_valid,s_cached_sd_present,s_cached_sd_mounted,s_scan_pending,s_home_force_full_once;
 static unsigned s_cached_store_revision,s_home_progress_revision,s_home_title_revision;
@@ -116,7 +121,8 @@ static int book_progress_snapshot_list(bool (*cb)(const char*,const book_progres
 '''
 UNIT += "\n".join(function(name) for name in ("recent_document_current", "insert_recent_document", "consider_document",
                                              "apply_recent_progress_change", "refresh_recent_documents")) + "\n"
-UNIT += "\n".join(function(name) for name in ("remember_scan_state","prepare_home_books","on_enter","finish_home_entry"))
+UNIT += "\n".join(function(name) for name in ("remember_scan_state","prepare_home_books","on_enter",
+                                             "advance_home_entry","finish_home_entry","app_dashboard_prepare_wake"))
 UNIT += function("home_heatmap_cell_month") + "\n" + function("home_heatmap_row_month") + "\n"
 UNIT += function("home_heatmap_history_index") + "\n" + function("home_heatmap_gray")
 UNIT += r'''
@@ -219,6 +225,17 @@ int main(void){
     }
     assert(home_heatmap_gray(5399,90)>0x33&&home_heatmap_gray(5400,90)==0x33);
     assert(home_heatmap_gray(5400,0)==home_heatmap_gray(5400,90));
+    s_home_load=HOME_RECENTS;s_home_prepared_once=false;s_books_cache_valid=false;
+    const int before_banners=banners,before_scans=scans;
+    app_dashboard_prepare_wake(now_us);
+    assert(banners==before_banners);
+    app_dashboard_prepare_wake(now_us+2500000);
+    assert(banners==before_banners+1&&scans==before_scans&&s_home_load==HOME_RECENTS);
+    cached_recent=true;banner_cost=2500000;
+    app_dashboard_prepare_wake(now_us+2500000);
+    assert(s_home_load==HOME_BOOKS&&scans==before_scans&&!cover_probes);
+    app_dashboard_prepare_wake(now_us+2500000);
+    assert(s_home_load==HOME_READY&&s_home_prepared_once&&scans==before_scans+1&&cover_probes==1);
     puts("home_heatmap: calendar boundaries, future dates and all six target scales passed");
     puts("home_recent: stable mount skips duplicate scan, pending or changed media defers, and latest book changes still rescan");
 }

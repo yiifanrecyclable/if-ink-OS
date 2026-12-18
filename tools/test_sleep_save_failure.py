@@ -53,7 +53,10 @@ static void read_pico_transfer_resume_after_sleep(void){resumes++;}
 static void app_time_service_stop(void){}
 static uint8_t *epd_hl_get_framebuffer(void *hl){(void)hl;return fb;}
 static void epd_hl_set_all_white(void *hl){(void)hl;}
-static bool ui_wallpaper_draw_lock(uint8_t *p){assert(p==fb);return wallpaper_ok;}
+static bool cover_ok;
+static unsigned cover_checks,wallpaper_checks;
+static bool app_book_draw_reading_cover(uint8_t *p){assert(p==fb);++cover_checks;return cover_ok;}
+static bool ui_wallpaper_draw_lock(uint8_t *p){assert(p==fb);++wallpaper_checks;return wallpaper_ok;}
 static void ui_wallpaper_draw_lock_fallback(uint8_t *p){assert(p==fb);++fallbacks;}
 static enum EpdDrawError update_display_image_gray(void *hl){(void)hl;return DRAW_OK;}
 static void guard_draw_result(void *hl,enum EpdDrawError result){(void)hl;(void)result;}
@@ -83,6 +86,12 @@ int main(void){int64_t ignore=0;
  waits=caches=pmu=0;transfer_ok=false;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(!waits&&!pmu);
  transfer_ok=true;pager_idle=false;enter_lock_and_sleep(NULL,&ignore,NULL,true);assert(!waits&&!pmu&&notices==1);
  assert(fallbacks==1);
+ pager_idle=true;s_lock_save_confirmed=false;cover_ok=true;waits=0;
+ unsigned covers=cover_checks,wallpapers=wallpaper_checks;
+ enter_lock_and_sleep(NULL,&ignore,NULL,true);
+ assert(waits==3&&cover_checks==covers+1&&wallpaper_checks==wallpapers);
+ waits=0;enter_lock_and_sleep(NULL,&ignore,NULL,false);
+ assert(waits==3&&cover_checks==covers+1&&wallpaper_checks==wallpapers+1);
  puts("PASS: persistent save/cache/handoff failure retains RAM in light sleep, timeouts stay locked, key wake works, active transfers are protected");}
 '''
 guard = timeout_guard[0] + '\n'

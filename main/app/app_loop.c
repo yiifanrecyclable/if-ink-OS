@@ -338,23 +338,23 @@ static bool poll_media(app_ctx_t* ctx, const app_desc_t* current,
     return true;
 }
 
-// 返回目标先清成当前主页面，阅读回调再补充文件路径。/ Start with the current root; the reader callback supplies its path.
-static bool prepare_lock_resume(app_ctx_t *ctx,const app_desc_t *current){
+static bool prepare_lock_resume(app_ctx_t *ctx,const app_desc_t *current,bool allow_reader_resume){
     ttf_name_preview_stop();
-    unsigned tab=0;for(unsigned i=0;i<4;++i)if(app_at(i)==current)tab=i;
-    sleep_resume_set_target(tab,NULL);
+    sleep_resume_set_target(0,NULL);
     esp_err_t error=ESP_OK;
     if(current->prepare_sleep)error=current->prepare_sleep(ctx);
     else if(current->on_before_lock)current->on_before_lock(ctx);
     if(error==ESP_OK && current!=&app_book)error=app_book_flush_pending();
     if(error!=ESP_OK){app_settings_trace_storage_result("page_save_failed",error);storage_notice(UI_MSG("保存失败，请重试"));return false;}
+    if (allow_reader_resume && current == &app_book)
+        sleep_resume_set_target(0, app_book_sleep_resume_path());
     operation_log_event(OPLOG_SLEEP,1,0,0,0,0);operation_log_finish();return true;
 }
 
 // 电源动作先保存当前页面，再定稿一张不带时钟的静态画面；避免关机后留下会误读的冻结时间。
 // Save the current page first, then settle a clock-free static frame so shutdown never leaves a misleading frozen time.
 static bool run_power_action(app_ctx_t *ctx,const app_desc_t *current,bool restart,bool discard_unsaved){
-    bool saved=prepare_lock_resume(ctx,current);
+    bool saved=prepare_lock_resume(ctx,current,false);
     if(!saved&&!discard_unsaved)return false;
     esp_err_t error=sleep_resume_clear();
     if(error!=ESP_OK){app_settings_trace_storage_result("resume_clear_failed",error);if(!discard_unsaved)return false;}
@@ -457,6 +457,15 @@ void app_loop_run(const app_loop_config_t* config) {
 #endif
         poll_media(&ctx, current, &media_mounted, &media_invalidated);
     }
+    if (config->reader_resume && !app_book_reader_active()) {
+        if (current->on_exit) current->on_exit(&ctx);
+        current = app_home_page();
+        ctx.leaf = 0;
+        app_font_activate_system();
+        if (current->on_enter) current->on_enter(&ctx);
+    }
+    if (current == app_home_page() && config->home_wake_deadline_us > 0)
+        app_dashboard_prepare_wake(config->home_wake_deadline_us);
     // 首帧必须整屏 GC16：fb 里还是 app_main 画的开机图，DU 盖不掉。
     // First frame must be full GC16: fb still holds the splash; DU cannot cover it.
     if(app_settings_load_status()!=ESP_OK)storage_notice(UI_MSG("部分设置读取异常，请检查"));
@@ -593,7 +602,7 @@ void app_loop_run(const app_loop_config_t* config) {
                     else app_present(&ctx, current, APP_REDRAW_PAGE);
                 } else if((action==UI_POWER_ACTION_SHUTDOWN||(action==UI_POWER_ACTION_RETRY&&!pending_power_restart))&&app_settings_staged_shutdown()){
                     pending_power_restart=false;ui_gesture_reset(&power_gesture);
-                    bool saved=prepare_lock_resume(&ctx,current);
+                    bool saved=prepare_lock_resume(&ctx,current,!menu_open);
                     power_dialog_open=!saved;
                     if(!saved){
                         ui_power_dialog_set_unsaved(true,false);
@@ -603,10 +612,12 @@ void app_loop_run(const app_loop_config_t* config) {
                     }else{
                         app_settings_trace_storage("menu_staged_sleep");
                         app_lock_set_save_confirmed(true);
-                        enter_lock_and_sleep(ctx.hl,&s_lock_ignore_until_ms,ctx.acc,current==&app_book&&app_book_reader_body_visible());
+                        enter_lock_and_sleep(ctx.hl,&s_lock_ignore_until_ms,ctx.acc,!menu_open&&current==&app_book);
                         ctx.now_ms=esp_timer_get_time()/1000;last_activity_ms=ctx.now_ms;
                         poll_media(&ctx,current,&media_mounted,&media_invalidated);last_media_poll_ms=ctx.now_ms;
-                        ctx.pressed=ctx.released=false;app_present(&ctx,current,APP_REDRAW_PAGE);
+                        ctx.pressed=ctx.released=false;
+                        if (menu_open) present_menu(&ctx, current, menu_leaf, &feedback);
+                        else app_present(&ctx,current,APP_REDRAW_PAGE);
                     }
                 } else if(action==UI_POWER_ACTION_SHUTDOWN||action==UI_POWER_ACTION_RESTART||action==UI_POWER_ACTION_RETRY||action==UI_POWER_ACTION_DISCARD){
                     if(action==UI_POWER_ACTION_SHUTDOWN||action==UI_POWER_ACTION_RESTART)pending_power_restart=action==UI_POWER_ACTION_RESTART;
@@ -748,7 +759,7 @@ void app_loop_run(const app_loop_config_t* config) {
                     bool reader_power_lock = !menu_open && current == &app_book &&
                         app_book_reader_body_visible() && app_settings_reader_power_turn();
                     if (reader_power_lock) {
-                        app_lock_set_save_confirmed(prepare_lock_resume(&ctx,current));enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc, true);
+                        app_lock_set_save_confirmed(prepare_lock_resume(&ctx,current,true));enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc, true);
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_activity_ms=ctx.now_ms;
                         poll_media(&ctx, current, &media_mounted, &media_invalidated);
@@ -782,8 +793,8 @@ void app_loop_run(const app_loop_config_t* config) {
                         present_page(&ctx, current, &gesture, power_redraw);
                         ctx.consumed = true;
                     } else {
-                        app_lock_set_save_confirmed(prepare_lock_resume(&ctx,current));enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc,
-                                             !menu_open && current == &app_book && app_book_reader_body_visible());
+                        app_lock_set_save_confirmed(prepare_lock_resume(&ctx,current,!menu_open));enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, ctx.acc,
+                                             !menu_open && current == &app_book);
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_activity_ms=ctx.now_ms;
                         poll_media(&ctx, current, &media_mounted, &media_invalidated);
@@ -966,7 +977,7 @@ void app_loop_run(const app_loop_config_t* config) {
                 held_key=-1;cancel_gesture(&ctx,current,&gesture);
                 if(menu_pressed>=0)menu_feedback(&ctx,current,menu_leaf,menu_pressed,false,&feedback);
                 menu_pressed=UI_MENU_HIT_NONE;
-                app_lock_set_save_confirmed(prepare_lock_resume(&ctx,current));enter_lock_and_sleep(ctx.hl,&s_lock_ignore_until_ms,ctx.acc,!menu_open&&current==&app_book&&app_book_reader_body_visible());
+                app_lock_set_save_confirmed(prepare_lock_resume(&ctx,current,!menu_open));enter_lock_and_sleep(ctx.hl,&s_lock_ignore_until_ms,ctx.acc,!menu_open&&current==&app_book);
                 ctx.now_ms=esp_timer_get_time()/1000;last_activity_ms=last_idle_poll_ms=ctx.now_ms;
                 poll_media(&ctx,current,&media_mounted,&media_invalidated);last_media_poll_ms=ctx.now_ms;
                 ctx.consumed=true;ctx.pressed=ctx.released=false;was_touched=false;

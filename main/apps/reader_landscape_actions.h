@@ -103,7 +103,9 @@ static app_redraw_t wide_detail_action(app_ctx_t *ctx, uint16_t x,uint16_t y) {
     }
     if(s_reader_panel==READER_PANEL_FONT_SETTINGS){
         if(ui_rect_hit(wide_hyphen_row(),x,y))return toggle_reader_hyphenation(ctx);
-        return ui_rect_hit(wide_detail_row(1),x,y)?reader_show_panel(READER_PANEL_FONT_PICKER):APP_REDRAW_NONE;
+        EpdRect weight = reader_type_section(true,TYPE_WEIGHT);
+        if(ui_rect_hit(weight,x,y))return reader_weight_action(ctx,weight,x,y);
+        return ui_rect_hit(reader_type_section(true,TYPE_FONT),x,y)?reader_show_panel(READER_PANEL_FONT_PICKER):APP_REDRAW_NONE;
     }
     int rows=wide_detail_rows(),count=reader_control_count();
     for(int row=0;row<rows;++row){

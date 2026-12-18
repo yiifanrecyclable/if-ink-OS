@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0
- * 中文：内置背景与壁纸PNG流式解压到TF；保留已有同名文件，校验后原子安装。
- * English: Stream bundled banner and wallpaper PNGs to TF, preserve existing files and install only after verification.
+ * 中文：内置背景、壁纸与透明书封流式解压到TF；保留已有同名文件，校验后原子安装。
+ * English: Extract bundled banner, wallpaper and reading cover PNGs to TF, preserving existing files.
  */
 #include "bundled_assets.h"
 #include "../components/read_pico_media_paths.h"
 #include "assets/bundled_banner.h"
+#include "assets/bundled_reading_cover.h"
 #include "assets/bundled_wallpaper.h"
 #include <errno.h>
 #include <stdbool.h>
@@ -70,5 +71,9 @@ esp_err_t bundled_assets_install(void) {
     if (lstat(PICO_WALLPAPER_LEGACY_DEFAULT, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0)
         wallpaper=install_asset(PICO_WALLPAPER_PATH,PICO_WALLPAPER_DEFAULT,
             PICO_WALLPAPER_PATH "/.默认壁纸.png.part",bundled_wallpaper_z,sizeof(bundled_wallpaper_z),BUNDLED_WALLPAPER_SIZE,BUNDLED_WALLPAPER_CRC);
-    return banner!=ESP_OK?banner:wallpaper;
+    esp_err_t cover=install_asset(PICO_READING_COVERS_PATH,PICO_READING_COVERS_PATH "/" PICO_READING_COVER_BUNDLED_NAME,
+        PICO_READING_COVERS_PATH "/." PICO_READING_COVER_BUNDLED_NAME ".part",bundled_reading_cover_z,
+        sizeof(bundled_reading_cover_z),BUNDLED_READING_COVER_SIZE,BUNDLED_READING_COVER_CRC);
+    if (banner != ESP_OK) return banner;
+    return wallpaper != ESP_OK ? wallpaper : cover;
 }

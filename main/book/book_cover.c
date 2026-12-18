@@ -207,6 +207,18 @@ static unsigned png_pixel_gray(const uint8_t *pixel) {
     unsigned gray = luminance(pixel[0], pixel[1], pixel[2]);
     return (gray * pixel[3] + 255u * (255u - pixel[3])) / 255u;
 }
+static void png_prepare_rgba(png_structp png, png_infop info) {
+    int color = png_get_color_type(png, info), depth = png_get_bit_depth(png, info);
+    bool transparency = png_get_valid(png, info, PNG_INFO_tRNS) != 0;
+    if (depth == 16) png_set_strip_16(png);
+    if (color == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (color == PNG_COLOR_TYPE_GRAY && depth < 8) png_set_expand_gray_1_2_4_to_8(png);
+    if (transparency) png_set_tRNS_to_alpha(png);
+    if (color == PNG_COLOR_TYPE_GRAY || color == PNG_COLOR_TYPE_GRAY_ALPHA) png_set_gray_to_rgb(png);
+    if (!(color & PNG_COLOR_MASK_ALPHA) && !transparency)
+        png_set_filler(png, 0xff, PNG_FILLER_AFTER);
+    png_read_update_info(png, info);
+}
 static bool png_gray(const uint8_t *data, size_t size, unsigned out_width,
                      unsigned out_height, uint8_t *out, bool fitted) {
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
@@ -221,15 +233,7 @@ static bool png_gray(const uint8_t *data, size_t size, unsigned out_width,
     png_read_info(png, info);
     png_uint_32 width = png_get_image_width(png, info), height = png_get_image_height(png, info);
     if (!width || !height || width > 8192 || height > 8192) goto done;
-    int color = png_get_color_type(png, info), depth = png_get_bit_depth(png, info);
-    if (depth == 16) png_set_strip_16(png);
-    if (color == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
-    if (color == PNG_COLOR_TYPE_GRAY && depth < 8) png_set_expand_gray_1_2_4_to_8(png);
-    if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
-    if (color == PNG_COLOR_TYPE_GRAY || color == PNG_COLOR_TYPE_GRAY_ALPHA) png_set_gray_to_rgb(png);
-    if (!(color & PNG_COLOR_MASK_ALPHA) && !png_get_valid(png, info, PNG_INFO_tRNS))
-        png_set_filler(png, 0xff, PNG_FILLER_AFTER);
-    png_read_update_info(png, info);
+    png_prepare_rgba(png, info);
     png_size_t stride = png_get_rowbytes(png, info);
     if (stride < width * 4 || stride > 65536) goto done;
     row = cover_alloc(stride);
@@ -263,6 +267,54 @@ static bool png_gray(const uint8_t *data, size_t size, unsigned out_width,
     ok = next_y == out_height;
 done:
     free((void *)row);
+    png_destroy_read_struct(&png, &info, NULL);
+    return ok;
+}
+
+bool book_png_alpha_rows(const uint8_t *data, size_t size, unsigned width, unsigned height,
+                         book_png_alpha_row_fn draw, void *context) {
+    if (!data || !size || !width || !height || width > 1216 || height > 1216 || !draw) return false;
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if (!png) return false;
+    png_infop info = png_create_info_struct(png);
+    if (!info) { png_destroy_read_struct(&png, NULL, NULL); return false; }
+
+    uint8_t *volatile rows = NULL;
+    png_input_t input = {data, size, 0};
+    bool ok = false;
+    if (setjmp(png_jmpbuf(png))) goto done;
+    png_set_read_fn(png, &input, png_read_mem);
+    png_read_info(png, info);
+    unsigned sw = png_get_image_width(png, info), sh = png_get_image_height(png, info);
+    if (!sw || !sh || sw > 4096 || sh > 4096 || (uint64_t)sw * sh > 4u * 1024 * 1024 ||
+        png_get_interlace_type(png, info) != PNG_INTERLACE_NONE ||
+        (!(png_get_color_type(png, info) & PNG_COLOR_MASK_ALPHA) &&
+         !png_get_valid(png, info, PNG_INFO_tRNS))) goto done;
+    png_prepare_rgba(png, info);
+    if (png_get_rowbytes(png, info) != sw * 4u) goto done;
+    rows = cover_alloc(sw * 4u + width * 2u);
+    if (!rows) goto done;
+    uint8_t *scaled = rows + sw * 4u;
+    book_crop_t crop = book_cover_crop(sw, sh, width, height);
+    unsigned next_y = 0;
+    bool transparent = false;
+    for (unsigned y = 0; y < sh; ++y) {
+        png_read_row(png, rows, NULL);
+        if (next_y == height || y != crop.y + next_y * crop.height / height) continue;
+        for (unsigned x = 0; x < width; ++x) {
+            const uint8_t *rgba = rows + (crop.x + x * crop.width / width) * 4u;
+            scaled[x * 2] = (uint8_t)((luminance(rgba[0], rgba[1], rgba[2]) * rgba[3] + 127u) / 255u);
+            scaled[x * 2 + 1] = rgba[3];
+            transparent |= rgba[3] < 255;
+        }
+        do {
+            draw(context, next_y++, scaled);
+        } while (next_y < height && y == crop.y + next_y * crop.height / height);
+    }
+    png_read_end(png, NULL);
+    ok = next_y == height && transparent;
+done:
+    free((void *)rows);
     png_destroy_read_struct(&png, &info, NULL);
     return ok;
 }
