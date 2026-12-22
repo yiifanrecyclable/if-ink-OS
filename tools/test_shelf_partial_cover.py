@@ -30,9 +30,12 @@ unit=r'''
 #define UI_NAV_PAGER_TOP 1048
 #define CONTENT_LIST_TOP 148
 #define UI_TEXT_BODY 28
+#define UI_TEXT_CAPTION 22
+#define BOOK_ROWS 13
 #define UI_GRAY_WHITE 255
 #define UI_GRAY_LIGHT 208
 #define UI_GRAY_BLACK 0
+static bool app_settings_shelf_list(void){return false;}
 #define SHELF_PERF_SCOPE(...) ((void)0)
 #define _swap_int(a,b) do{int temporary=(a);(a)=(b);(b)=temporary;}while(0)
 typedef struct {int x,y;} Coord_xy;
@@ -65,8 +68,8 @@ void epd_draw_pixel(int x,int y,uint8_t c,uint8_t *fb){
 '''
 for n in ['epd_draw_hline','epd_draw_vline','epd_fill_rect','epd_fill_circle_helper']:unit+=function(epd,n)
 for n in ['ui_gray_level','clamp_radius','draw_arc','ui_draw_round_rect','ui_fill_round_rect']:unit+=function(kit,n)
-unit+=function((R/'main/ui/ui_image_dither.c').read_text(),'ui_image_dither_gray')
-for n in ['shelf_grid_side','shelf_rows','shelf_cell_height','row_rect','shelf_cover_height','shelf_cover_top','shelf_caption_width','shelf_image_rect','draw_shelf_cover','render_shelf_cover']:unit+=function(book,n)
+unit+=(R/'main/ui/ui_image_dither.c').read_text().replace('#include "ui_image_dither.h"','')
+for n in ['shelf_grid_side','shelf_list_step','shelf_rows','shelf_cell_height','row_rect','shelf_cover_height','shelf_cover_top','shelf_caption_width','shelf_image_rect','draw_shelf_cover','render_shelf_cover']:unit+=function(book,n)
 pending=function(book,'shelf_cover_tick')
 assert 'render_shelf_cover(ctx, row);' in pending and 'render(ctx, ctx->fb);' not in pending
 unit+=r'''
@@ -75,6 +78,16 @@ static void full_cover_layer(uint8_t *fb){
  for(int i=0;i<shelf_rows();++i){epd_fill_rect(band(i),255,fb);draw_shelf_cover(fb,row_rect(i),i,s_shelf[i].name);}
 }
 int main(void){
+ for(int tone=0;tone<256;++tone){
+  int total=0;
+  for(int y=0;y<4;++y)for(int x=0;x<4;++x){
+   int gray=ui_image_dither_cover_gray(tone,x,y);
+   if(tone>=85&&tone<=170)assert(gray==85||gray==170);
+   else assert(gray==ui_image_dither_gray(tone,x,y));
+   total+=gray;
+  }
+  if(tone>=85&&tone<=170)assert(abs(total-16*tone)<=42);
+ }
  enum {BYTES=684*1216/2};uint8_t *fb=malloc(BYTES),*expected=malloc(BYTES),*before=malloc(BYTES);assert(fb&&expected&&before);
  uint8_t *pixels[9];for(int i=0;i<9;++i){pixels[i]=malloc(BOOK_COVER_W*BOOK_COVER_H);assert(pixels[i]);for(int k=0;k<BOOK_COVER_W*BOOK_COVER_H;++k)pixels[i][k]=(uint8_t)(k*7+i*13);snprintf(s_shelf[i].name,256,"cover%d",i);}
  unsigned cases=0;const int presets[]={100,120,140,160};
@@ -94,6 +107,7 @@ int main(void){
  }
  for(int i=0;i<9;++i)free(pixels[i]);free(fb);free(expected);free(before);
  printf("PASS %u actual partial-cover transitions: four physical rotations, all four sizes, 2x2/3x3 cells, wide/tall aspect changes, repeatability; all writes inside image band and full physical framebuffer equals whole-cover-layer reference.\n",cases);
+ puts("PASS flat cover dither: middle levels avoided with bounded tile brightness error; highlight and shadow pixels match the ordinary dither");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='shelf-partial-',dir=R/'build') as tmp:

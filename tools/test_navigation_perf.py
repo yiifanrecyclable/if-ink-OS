@@ -57,6 +57,7 @@ static void operation_log_event(int a,int b,int c,int d,int e,int f){(void)a;(vo
 static int app_settings_take_save_error(void){return 0;}
 static void storage_notice(const char *s){(void)s;assert(!"unexpected save error");}
 static bool display_resume_clean_pending(void){return false;}
+static void app_time_service_stop_auto(void){}
 static bool draws_nav=true;
 static unsigned nav_revision, nav_clean_requests;
 static unsigned ui_nav_draw_revision(void){return nav_revision;}
@@ -80,6 +81,15 @@ static void entered(app_ctx_t *c){(void)c;step('N',13);++request;}
 '''
 # Home-only harness
 unit+=r'''
+static EpdRect s_cover_refresh;
+#define STANDARD_FONT_HOME 0
+#define STANDARD_DICTIONARY_HOME 1
+static bool ui_standard_font_visible(int tab){(void)tab;return false;}
+static EpdRect ui_rotate_rect_to_fb(EpdRect rect){return rect;}
+static bool display_area_changed(void *hl,EpdRect rect){(void)hl;(void)rect;return false;}
+static int update_display_cover_frame(void *hl,EpdRect art,EpdRect nav,EpdRect midtone,bool root){
+    (void)midtone;(void)root;return update_display_navigation_page(hl,art,nav);
+}
 enum {HOME_READY};
 static int s_home_load = HOME_READY;
 static int64_t s_home_next_ms;

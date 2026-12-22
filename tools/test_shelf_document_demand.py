@@ -81,7 +81,6 @@ static void scan_documents(app_ctx_t *c){
 }
 static bool open_book(app_ctx_t *c,const char *p){(void)c;assert(p[0]);++opens;if(open_ok)s_view=READING;return open_ok;}
 static void copy_text(char *d,size_t n,const char *s){snprintf(d,n,"%s",s);}
-static void prepare_covers(app_ctx_t *c){(void)c;}
 static void clear_content_search(app_ctx_t *c){(void)c;++clears;}
 static void track_reading_stats(app_ctx_t *c){(void)c;}
 static void book_recent_index_flush(void) {}

@@ -73,7 +73,7 @@ typedef struct {
     int col_band_n;
     const EpdRect* col_phase_rects;
     int col_phase_rect_count;
-    int col_phase_rect_lut;
+    const int8_t* col_phase_rect_luts;
 #ifdef IFINK_NAV_HEATMAP_WHITE
     EpdRect white_phase_area;
     const uint8_t *white_phase_mask;

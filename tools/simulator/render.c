@@ -81,6 +81,7 @@ bool simulator_document_starred_only(void),simulator_document_menu(void),simulat
 const char *simulator_document_first(void);
 const char *simulator_document_item(unsigned i),*simulator_shelf_item(unsigned i);
 int simulator_shelf_geometry(unsigned row,unsigned part);
+int simulator_shelf_geometry_rows(void);
 bool simulator_content_sort_open(void);
 unsigned simulator_content_sort_mode(bool documents);
 #include "book_source.h"
@@ -535,7 +536,7 @@ int main(int argc, char **argv) {
     printf(",\"home_has_documents\":%s,\"home_featured_path\":",simulator_home_has_documents()?"true":"false");json_string(simulator_home_featured_path());
     printf(",\"home_list_paths\":[");for(unsigned row=0;row<4;++row){if(row)printf(",");json_string(simulator_home_list_path(row));}printf("]");
     printf(",\"home_cover_geometry\":[");for(unsigned part=0;part<6;++part){if(part)printf(",");printf("%d",simulator_home_cover_geometry(part));}printf("]");
-    printf(",\"shelf_geometry\":[");for(unsigned row=0;row<9;++row){if(row)printf(",");printf("[");for(unsigned part=0;part<14;++part){if(part)printf(",");printf("%d",simulator_shelf_geometry(row,part));}printf("]");}printf("]");
+    printf(",\"shelf_geometry\":[");for(int row=0;row<simulator_shelf_geometry_rows();++row){if(row)printf(",");printf("[");for(unsigned part=0;part<14;++part){if(part)printf(",");printf("%d",simulator_shelf_geometry(row,part));}printf("]");}printf("]");
     extern int simulator_files_row_height(void),simulator_files_grid(void),simulator_files_grid_available(void),simulator_files_grid_modes(void),simulator_files_grid_geometry(int),simulator_files_count(void),simulator_files_item_image_folder(int),simulator_files_thumb_ready(int);
     extern const char *simulator_files_item(int),*simulator_files_note(int),*simulator_files_message(void);
     extern int simulator_files_card_geometry(int);extern unsigned simulator_files_notice_serial(void);extern const char *simulator_files_notice(void);

@@ -399,7 +399,7 @@ static void worker(void *argument){
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     if(!network.network_ready)err=ESP_ERR_TIMEOUT;
-    if(err==ESP_OK&&!atomic_load(&s_cancel)&&time(NULL)<1704067200){uint32_t utc;err=read_pico_transfer_sync_time_online(&utc);}
+    if(err==ESP_OK&&!atomic_load(&s_cancel))err=app_time_service_prepare_https();
     if(channels)check_offers(channels,err,network.network_ready);
     else{
         if(err==ESP_OK&&!atomic_load(&s_cancel))err=install_image();
@@ -434,7 +434,7 @@ static esp_err_t start(unsigned channels,if_update_channel_t channel){
         s_candidates[channel].channel!=channel||
         if_update_install_kind(s_candidates[channel].version,esp_app_get_description()->version,channel)==IF_UPDATE_INSTALL_NONE))
         return ESP_ERR_INVALID_STATE;
-    app_time_service_stop();
+    app_time_service_stop_auto();
     xSemaphoreTake(s_lock,portMAX_DELAY);
     s_status.channel=channel;s_status.installing=install;s_status.received=0;
     if(!install){

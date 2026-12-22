@@ -18,6 +18,11 @@
 extern "C" {
 #endif
 
+enum EpdDrawError e0470_update_midtone_cover(EpdiyHighlevelState* hl, EpdRect area, EpdRect art,
+    EpdRect navigation, const EpdWaveform* soft, const EpdWaveform* strong,
+    const EpdWaveform* nav, bool clean_navigation, const EpdRect* covers, unsigned count,
+    bool departure, EpdRect midtone);
+
 /// 逻辑屏幕上的揭页方向；库内按当前旋转映射到 framebuffer。/ Logical direction mapped through the current rotation.
 typedef enum {
     E0470_TURN_LTR = 0,

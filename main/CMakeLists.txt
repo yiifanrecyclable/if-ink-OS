@@ -35,6 +35,12 @@ set(main_requires
 if("$ENV{IFINK_BLE_PAGER_COMPONENTS}" STREQUAL "ON")
     list(APPEND main_requires read_pico_ble_pager)
 endif()
+set(use_rle_boot_splash OFF)
+if(IFINK_PUBLIC_BUILD OR IFINK_BETA_029_4_TEST OR IFINK_BETA_029_5_TEST)
+    set(use_rle_boot_splash ON)
+else()
+    set(boot_splash_embed "assets/loading_4bpp.bin")
+endif()
 idf_component_register(
     SRCS
         "app_main.c"
@@ -138,11 +144,24 @@ idf_component_register(
     REQUIRES ${main_requires}
     INCLUDE_DIRS "." "app" "apps" "font" "ui" "factory" "book" "cloud" "power"
     EMBED_FILES
-        "assets/loading_4bpp.bin"
+        ${boot_splash_embed}
         "assets/builtin.ttf"
         "assets/reading.md"
         "assets/display-test.png"
 )
+
+if(use_rle_boot_splash)
+    idf_build_get_property(python PYTHON)
+    set(splash_source "${CMAKE_CURRENT_SOURCE_DIR}/assets/loading_4bpp.bin")
+    set(splash_encoder "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_boot_splash.py")
+    set(splash_output "${CMAKE_CURRENT_BINARY_DIR}/loading_4bpp.rle")
+    add_custom_command(OUTPUT "${splash_output}"
+        COMMAND "${python}" "${splash_encoder}" "${splash_source}" "${splash_output}"
+        DEPENDS "${splash_encoder}" "${splash_source}"
+        VERBATIM)
+    target_add_binary_data(${COMPONENT_LIB} "${splash_output}" BINARY)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_RLE_BOOT_SPLASH=1)
+endif()
 
 # 网络与文档存储逻辑节约程序空间，渲染器和BSP保留原性能选项。
 # Size-optimize network/document storage logic; keep renderer and BSP performance options.
@@ -165,8 +184,11 @@ if(IFINK_INKBUDDY)
     target_sources(${COMPONENT_LIB} PRIVATE "apps/app_inkbuddy.c" "apps/inkbuddy_wire.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_INKBUDDY=1)
 endif()
-if(IFINK_BLE_PAGER_TEST)
+if(IFINK_BLE_PAGER_ENABLED)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_BLE_PAGER=1)
+endif()
+if(IFINK_PUBLIC_BUILD OR IFINK_BETA_029_5_TEST)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_COVER_MIDTONE_DITHER=1)
 endif()
 if(IFINK_DOCUMENT_TIMING)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE IFINK_DOCUMENT_TIMING=1)

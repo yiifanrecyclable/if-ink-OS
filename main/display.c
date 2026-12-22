@@ -428,6 +428,39 @@ enum EpdDrawError update_display_with(
     return result;
 }
 
+bool display_area_changed(const EpdiyHighlevelState* hl, EpdRect physical) {
+    DISPLAY_GUARD;
+    const int stride = epd_width() / 2;
+    const int right = physical.x + physical.width;
+    const int first = (physical.x + 1) / 2, end = right / 2;
+    for (int y = physical.y; y < physical.y + physical.height; ++y) {
+        const size_t offset = (size_t)y * stride + first;
+        if ((physical.x & 1) && ((hl->front_fb[offset-1]^hl->back_fb[offset-1])&0xf0)) return true;
+        if (end > first && memcmp(hl->front_fb + offset, hl->back_fb + offset, end-first)) return true;
+        const size_t last = (size_t)y * stride + end;
+        if ((right & 1) && ((hl->front_fb[last]^hl->back_fb[last])&0x0f)) return true;
+    }
+    return false;
+}
+
+enum EpdDrawError update_display_reader_area(EpdiyHighlevelState* hl, const EpdWaveform* waveform,
+                                             enum EpdDrawMode mode, EpdRect area, bool full) {
+    DISPLAY_GUARD;
+    if (s_resume_clean) return resume_clean(hl);
+    use_scan_for(waveform, mode);
+    epd_poweron();
+    epd_hl_waveform(hl, waveform);
+    enum EpdDrawError result = epd_hl_update_area_exact(hl, mode, 25, area, full);
+    epd_hl_waveform(hl, &E0470_WAVEFORM);
+    rails_keepalive();
+    return result;
+}
+
+enum EpdDrawError update_display_reader_status(EpdiyHighlevelState* hl,EpdRect strip) {
+    DISPLAY_GUARD;
+    return update_display_reader_area(hl,display_natural_waveform(),MODE_GL16,strip,false);
+}
+
 enum EpdDrawError update_display_area_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode,
     EpdRect area
@@ -484,7 +517,13 @@ enum EpdDrawError update_display_water_turn(EpdiyHighlevelState* hl, EpdRect are
     enum EpdDrawError result = e0470_page_turn_with_waveform(hl, area, dir, display_text_waveform());
     use_scan_for(&E0470_WAVEFORM, MODE_GL16);
     rails_keepalive();
-    if (result == EPD_DRAW_SUCCESS) return result;
+    if (result == EPD_DRAW_SUCCESS) {
+        // 竖屏未对齐的边缘尚未驱动；只补推仍有差异的像素。
+        // The unaligned portrait edges are still pending; settle only actual differences.
+        if (!landscape && ((area.y | (area.y + area.height)) & 15))
+            return update_display_reader_area(hl, &E0470_WAVEFORM, MODE_GL16, area, false);
+        return result;
+    }
     if (result == EPD_DRAW_NO_PHASES_AVAILABLE) {
         ESP_LOGW(TAG, "water turn phases unavailable; use regular GL16");
         if (landscape) return update_display_area_diff_with(hl, &E0470_WAVEFORM, MODE_GL16, area);
@@ -558,7 +597,7 @@ enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect ar
 
 static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRect art,
     EpdRect navigation, bool shelf_entry, const EpdRect* covers, unsigned cover_count,
-    bool content_turn, bool root_page) {
+    bool content_turn, bool root_page, EpdRect midtone) {
     DISPLAY_GUARD;
     if(s_resume_clean)return resume_clean(hl);
     const bool page = navigation.height > 0;
@@ -616,13 +655,14 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
     bool no_art=art.height<=0;
     if(no_art)art=(EpdRect){0,0,684,1216};
     use_scan_for(&E0470_WAVEFORM,MODE_GL16);
-    if (cover_count && !s_bulk_io) epd_lcd_set_prefill_lines(64);
+    if ((cover_count || midtone.width) && !s_bulk_io) epd_lcd_set_prefill_lines(64);
     epd_poweron();
     // 恢复底栏时只加重底栏序列，主体与封面按原有策略同步输出。
     // On reentry, strengthen only the footer while body and covers retain their existing profiles.
     const EpdWaveform* soft = display_natural_waveform();
     const EpdWaveform* art_wave = display_art_waveform();
-    const EpdWaveform* strong = no_art ? soft : art_wave;
+    const bool only_midtone = !page && !shelf_entry && !departure && midtone.width > 0;
+    const EpdWaveform* strong = no_art || only_midtone ? soft : art_wave;
     enum EpdDrawError err = EPD_DRAW_SUCCESS;
 #ifdef IFINK_NAV_REGIONAL_CLEAN
     if (clean_body) {
@@ -645,10 +685,13 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
     }
 #endif
     if (!clean_body) {
-        TRACE_PLAN(departure ? TRACE_DEPARTURE : cover_count ? TRACE_COVER : TRACE_NORMAL,
-                   departure ? TRACE_GC16_DEPARTURE : cover_count ? TRACE_GC16_COVER : TRACE_GL16_DIFF, area);
+        TRACE_PLAN(departure ? TRACE_DEPARTURE : (cover_count || midtone.width) ? TRACE_COVER : TRACE_NORMAL,
+                   departure ? TRACE_GC16_DEPARTURE : (cover_count || midtone.width) ? TRACE_GC16_COVER : TRACE_GL16_DIFF, area);
         if (clean_navigation) TRACE_PLAN(TRACE_FOOTER, TRACE_GC16_FOOTER, navigation);
-        if (departure)
+        if (midtone.width > 0)
+            err = e0470_update_midtone_cover(hl,area,art,navigation,soft,strong,art_wave,
+                                           clean_navigation,covers,cover_count,departure,midtone);
+        else if (departure)
             err = e0470_update_content_departure(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count);
         else if (cover_count || !page)
             err = e0470_update_cover_regions(hl,area,art,navigation,soft,strong,art_wave,clean_navigation,covers,cover_count);
@@ -658,7 +701,7 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
 #ifdef IFINK_NAV_HEATMAP_WHITE
     if (err != EPD_DRAW_SUCCESS) e0470_discard_home_heatmap();
 #endif
-    if(err==EPD_DRAW_NO_PHASES_AVAILABLE || ((shelf_entry || departure) && err==EPD_DRAW_INVALID_CROP)){
+    if(err==EPD_DRAW_NO_PHASES_AVAILABLE || ((shelf_entry || departure || midtone.width) && err==EPD_DRAW_INVALID_CROP)){
         bool fallback_full = clean_navigation && !shelf_entry && !departure;
         TRACE_PLAN(err == EPD_DRAW_INVALID_CROP ? TRACE_INVALID_CROP : TRACE_NO_PHASES,
                    fallback_full ? TRACE_GC16_FULL : page ? TRACE_GL16_ALL : TRACE_GL16_DIFF, area);
@@ -687,21 +730,26 @@ static enum EpdDrawError display_navigation_page(EpdiyHighlevelState* hl, EpdRec
 }
 
 enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation) {
-    return display_navigation_page(hl,art,navigation,false,NULL,0,false,false);
+    return display_navigation_page(hl,art,navigation,false,NULL,0,false,false,(EpdRect){0});
 }
 
 enum EpdDrawError update_display_root_page(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation) {
-    return display_navigation_page(hl,art,navigation,false,NULL,0,false,true);
+    return display_navigation_page(hl,art,navigation,false,NULL,0,false,true,(EpdRect){0});
+}
+
+enum EpdDrawError update_display_cover_frame(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
+                                             EpdRect midtone, bool root_page) {
+    return display_navigation_page(hl,art,navigation,false,NULL,0,false,root_page,midtone);
 }
 
 enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
-                                            const EpdRect* covers, unsigned cover_count) {
-    return display_navigation_page(hl,art,navigation,true,covers,cover_count,false,false);
+                                            const EpdRect* covers, unsigned cover_count,EpdRect midtone) {
+    return display_navigation_page(hl,art,navigation,true,covers,cover_count,false,false,midtone);
 }
 
 enum EpdDrawError update_display_content_turn(EpdiyHighlevelState* hl, EpdRect area,
-                                              const EpdRect* old_regions, unsigned count) {
-    return display_navigation_page(hl,area,(EpdRect){0},false,old_regions,count,true,false);
+                                              const EpdRect* old_regions, unsigned count,EpdRect midtone) {
+    return display_navigation_page(hl,area,(EpdRect){0},false,old_regions,count,true,false,midtone);
 }
 
 enum EpdDrawError update_display_natural_area(EpdiyHighlevelState *hl,EpdRect area){

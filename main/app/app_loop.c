@@ -231,6 +231,7 @@ static void switch_to(
 ) {
     operation_log_event(OPLOG_PAGE,app_index_of(next),0,0,0,0);
     if (next == NULL || next == *current) return;
+    app_time_service_stop_auto();
     const int from=app_index_of(*current),to=app_index_of(next);
     SHELF_PERF_SCOPE(nav_switch_perf,SP_NAV_SWITCH,from,to);
     {SHELF_PERF_SCOPE(nav_exit_perf,SP_NAV_EXIT,from,to);
@@ -490,6 +491,8 @@ void app_loop_run(const app_loop_config_t* config) {
 #ifdef IFINK_BLE_PAGER
     (void)read_pico_ble_pager_init();
     int64_t next_ble_scope_check = 0;
+    int64_t ble_settings_handoff_until = 0;
+    bool clock_ble_busy = false, ble_connected_drawn = false;
 #endif
 
     while (true) {
@@ -539,6 +542,7 @@ void app_loop_run(const app_loop_config_t* config) {
         operation_log_sample(&touch,err,pressed,released,app_book_reader_body_visible());
         debounce_touch(&latest, &touch, released);
         ctx.now_ms = esp_timer_get_time() / 1000;
+        if (pressed || released) app_time_service_stop_auto();
         if(ui_nav_notice_tick(ctx.now_ms)
 #ifdef IFINK_INKBUDDY
            && !(current == &app_inkbuddy && inkbuddy_owns_frame())
@@ -880,10 +884,10 @@ void app_loop_run(const app_loop_config_t* config) {
             !ctx.request_return && !usb_storage_active();
         read_pico_ble_pager_input_enable(pager_input);
         if (pager_input) {
-            int direction = read_pico_ble_pager_poll_event();
-            if (direction) {
+            int action = read_pico_ble_pager_poll_event();
+            if (action) {
                 last_activity_ms = ctx.now_ms;
-                present_page(&ctx,current,&gesture,app_book_bluetooth_turn(&ctx,direction));
+                present_page(&ctx,current,&gesture,app_book_bluetooth_turn(&ctx,action));
                 ctx.consumed = true;
             }
         }
@@ -951,9 +955,15 @@ void app_loop_run(const app_loop_config_t* config) {
             next_ble_scope_check = ctx.now_ms + 250;
             read_pico_ble_pager_status_t pager;
             read_pico_ble_pager_get_status(&pager);
+            clock_ble_busy = pager.scanning || pager.connecting || pager.connected;
+            const bool pager_settings = current == app_at(3) && app_device_settings_bluetooth_visible();
+            if (pager_settings) ble_settings_handoff_until = ctx.now_ms + 60000;
+            // 配对完成后给用户留出进入正文的时间，避免经过书架时主动断链。
+            // Keep the live link while the user navigates from pairing to a book.
+            const bool handing_off = pager.connected && ctx.now_ms < ble_settings_handoff_until;
             bool active = !power_dialog_open && !menu_open && !usb_storage_active() &&
                 ((pager.enabled && current == &app_book && app_book_reader_active()) ||
-                 (current == app_at(3) && app_device_settings_bluetooth_visible()));
+                 pager_settings || handing_off);
             if (active) {
                 read_pico_transfer_status_t network = {0};
                 read_pico_transfer_get_status(&network);
@@ -961,6 +971,19 @@ void app_loop_run(const app_loop_config_t* config) {
                          network.mode != READ_PICO_TRANSFER_MODE_AP;
             }
             (void)read_pico_ble_pager_set_active(active);
+            if (pager.connected != ble_connected_drawn && !power_dialog_open && !menu_open &&
+                !touch.touched && !ctx.consumed) {
+                ble_connected_drawn = pager.connected;
+                if (current == &app_book && app_book_reader_active()) {
+                    app_book_bluetooth_refresh_status(&ctx);
+                } else if (current == app_at(0) || current == app_at(1) || current == app_at(2) ||
+                           (current == app_at(3) && !pager_settings)) {
+                    const EpdRect strip = {0,0,UI_LOCK_WIDTH,UI_STATUS_HEIGHT};
+                    epd_fill_rect(strip,UI_GRAY_WHITE,ctx.fb);
+                    ui_nav_status(ctx.fb);
+                    guard_draw_result(ctx.hl,update_display_area_diff_with(ctx.hl,&E0470_WAVEFORM,MODE_GL16,strip));
+                }
+            }
         }
 #endif
         // 空闲倒计时只由真实输入重置，后台页面刷新不延长阅读亮屏。/ Only input resets idle time; periodic redraws do not keep the reader awake.
@@ -986,7 +1009,11 @@ void app_loop_run(const app_loop_config_t* config) {
             }
         }
         app_time_service_poll(ctx.now_ms,err==ESP_OK&&!touch.touched&&!ctx.released&&!ctx.consumed&&
-            !power_dialog_open&&!usb_storage_active()&&!current->holds_pmu);
+            !power_dialog_open&&!menu_open&&!usb_storage_active()&&!current->holds_pmu&&current!=&app_transfer
+#ifdef IFINK_BLE_PAGER
+            && !clock_ble_busy
+#endif
+            );
         if(!touch.touched&&!ctx.released&&!ctx.consumed&&!power_dialog_open)maintain_content_records();
         shelf_perf_poll(err==ESP_OK&&!touch.touched&&!usb_storage_active());
         operation_log_poll(err==ESP_OK&&!touch.touched&&!usb_storage_active());

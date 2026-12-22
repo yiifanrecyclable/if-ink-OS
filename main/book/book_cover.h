@@ -11,6 +11,20 @@
 #define BOOK_COVER_LARGE_H 300
 
 typedef enum { BOOK_COVER_SMALL, BOOK_COVER_LARGE } book_cover_size_t;
+// 大面积中灰更容易显出前一帧轮廓；仅少量采样，避免拖慢封面绘制。
+// Broad midtones expose old outlines. Sample sparsely to keep cover painting cheap.
+static inline bool book_cover_has_flat_midtones(const uint8_t *gray, unsigned width, unsigned height) {
+    if (!gray || !width || !height) return false;
+    unsigned midtones = 0;
+    for (unsigned y = 0; y < 12; ++y) {
+        const size_t row = (size_t)((2 * y + 1) * height / 24) * width;
+        for (unsigned x = 0; x < 12; ++x) {
+            const uint8_t tone = gray[row + (2 * x + 1) * width / 24];
+            if (tone >= 111 && tone <= 144) ++midtones;
+        }
+    }
+    return midtones >= 96;
+}
 static inline size_t book_cover_capacity(book_cover_size_t size) {
     return size == BOOK_COVER_LARGE ? BOOK_COVER_LARGE_W * BOOK_COVER_LARGE_H : BOOK_COVER_SMALL_W * BOOK_COVER_SMALL_H;
 }

@@ -229,10 +229,14 @@ unsigned simulator_reader_water_turns(void){return s_sim_water_turns;}
 int simulator_reader_detail_page(void){return s_control_page;}
 int simulator_toc_percent(void){return s_toc_jump_percent;}
 bool simulator_toc_drag(void){return s_toc_jump_drag;}
-// 宿主每帧完成有限个空闲封面任务；硬件仍一次只处理一张。
-// Settle a bounded number of idle cover jobs per host frame; hardware keeps one job per idle tick.
-static void simulator_settle_covers(app_ctx_t *ctx){
+// 宿主每帧完成有限个空闲书架任务；硬件仍逐本处理。
+// Settle bounded idle shelf jobs per host frame; hardware still handles one book at a time.
+static void simulator_settle_shelf(app_ctx_t *ctx){
  if(s_view!=SHELF&&s_view!=MANAGE)return;
+ if(app_settings_shelf_list()){
+     if(s_view==SHELF)for(int i=0;i<shelf_rows();++i)(void)shelf_author_tick(ctx);
+     return;
+ }
  book_view_t view=s_view;s_view=SHELF;prepare_covers(ctx);
  app_ctx_t idle=*ctx;idle.touch=NULL;idle.pressed=idle.released=idle.consumed=false;
  for(int i=0;i<2*BOOK_ROWS&&s_cover_pending_mask;++i){
@@ -275,7 +279,7 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  if(s_count)s_managed=s_shelf[0];
  if(view==EDIT)editor_start(false);
  if(view==SEARCH){s_search_parent=SHELF;ui_text_input_open(&s_search_input,s_search_draft,sizeof(s_search_draft),true,false,UI_INPUT_ENGLISH);}
- simulator_settle_covers(&ctx);render(&ctx,fb);s_presented_view=s_view;
+ simulator_settle_shelf(&ctx);render(&ctx,fb);s_presented_view=s_view;
  simulator_settle_documents(&ctx);
  simulator_settle_toc(&ctx);
  unsigned draws=s_sim_reader_draws,loads=ttf_sim_font_loads;
@@ -284,7 +288,7 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  // 宿主每帧是独立进程；退出前保存内存中的当前位置，模拟真机离页的保存边界。
  // Each host frame is a separate process; persist its current position to model the hardware leave-page save boundary.
  if(s_text&&(s_view==READING||s_view==TOC))save_progress();
- simulator_settle_covers(&ctx);render(&ctx,fb);
+ simulator_settle_shelf(&ctx);render(&ctx,fb);
  if(getenv("PICO_SIM_SHELF_INDEX") && s_view==SHELF && !s_sort_open) shelf_index_publish();
  if(s_view==READING&&s_reader_panel==READER_PANEL_FONT_PICKER&&!getenv("PICO_SIM_DEFER_FONT_NAMES")){
      ctx.consumed=ctx.pressed=ctx.released=false;
@@ -313,7 +317,14 @@ int simulator_document_row_height(void){return document_row_step();}
 const char *simulator_document_page_first(void){return simulator_document_item((unsigned)(simulator_reader_page*document_rows()));}
 
 int simulator_shelf_geometry(unsigned row,unsigned part){
- if(row>=(unsigned)shelf_rows())return 0;EpdRect card=row_rect((int)row),image=shelf_image_rect(card,(int)row),track=shelf_progress_rect(card);
+ if(row>=(unsigned)shelf_rows())return 0;
+ EpdRect card=shelf_item_rect((int)row);
+ if(app_settings_shelf_list()){
+     const int fields[]={card.x,card.y,card.width,card.height};
+     return part<4?fields[part]:0;
+ }
+ EpdRect image=shelf_image_rect(card,(int)row),track=shelf_progress_rect(card);
  int fields[]={card.x,card.y,card.width,card.height,image.x,image.y,image.width,image.height,(int)s_covers[row].width,(int)s_covers[row].height,track.x,track.y,track.width,track.height};
  return part<14?fields[part]:0;
 }
+int simulator_shelf_geometry_rows(void){return app_settings_shelf_list()?shelf_rows():9;}

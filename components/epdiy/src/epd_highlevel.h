@@ -149,6 +149,11 @@ enum EpdDrawError epd_hl_update_area_full(
     EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature, EpdRect area
 );
 
+/// 局刷只驱动并记录指定区域。/ Update and commit only pixels within the specified area.
+enum EpdDrawError epd_hl_update_area_exact(
+    EpdiyHighlevelState* state, enum EpdDrawMode mode, int temperature, EpdRect area, bool full
+);
+
 /**
  * Reset the front framebuffer to a white state.
  *

@@ -21,7 +21,7 @@ void epd_set_line_phase_luts(const uint8_t* const* phase_luts, const int8_t* lin
 void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, const int* x1,
                             const int8_t* phase, int nbands);
 void epd_clear_phase_luts(void);
-void epd_set_col_phase_rects(const EpdRect* rects, int count, int phase);
+void epd_set_col_phase_rects(const EpdRect* rects, const int8_t* phases, int count);
 void epd_set_white_phase_overlay(EpdRect area, const uint8_t *mask);
 enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop_to,
                                  enum EpdDrawMode mode, int temperature, const bool* drawn_lines,

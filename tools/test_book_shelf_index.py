@@ -36,7 +36,7 @@ esp_err_t progress_kv_get_u32(progress_kv_handle_t h, const char *key, uint32_t 
 }
 
 static void read_page(const book_shelf_index_t *index, uint32_t offset, uint32_t n) {
-    book_shelf_entry_t page[9];
+    book_shelf_entry_t page[BOOK_SHELF_PAGE_MAX];
     assert(book_shelf_index_page(index,offset,n,page));
     for (uint32_t i=0;i<n;++i) {
         char name[32];
@@ -76,7 +76,7 @@ int main(int argc,char **argv) {
         assert(!book_shelf_index_open(&index,roots,seq+1,3));
         assert(!book_shelf_index_open(&index,roots,seq,5));
         assert(!book_shelf_index_open(&index,roots+1,seq,3));
-        read_page(&index,0,9);read_page(&index,9,9);
+        read_page(&index,0,BOOK_SHELF_PAGE_MAX);read_page(&index,9,9);
         read_page(&index,4,4);
         if (!strcmp(cmd,"remote-missing")) {
             book_shelf_entry_t page[9];
@@ -85,14 +85,14 @@ int main(int argc,char **argv) {
             book_shelf_entry_t page[9];
             assert(!book_shelf_index_page(&index,1197,6,page));
         } else if (!strcmp(cmd,"patch") || !strcmp(cmd,"patch-fault")) {
-            book_shelf_entry_t page[9];
-            assert(book_shelf_index_page(&index,9,9,page));
-            page[0].pct=100;
+            book_shelf_entry_t page[BOOK_SHELF_PAGE_MAX];
+            assert(book_shelf_index_page(&index,9,BOOK_SHELF_PAGE_MAX,page));
+            page[BOOK_SHELF_PAGE_MAX-1].pct=100;
             bool fail=!strcmp(cmd,"patch-fault");
-            assert(book_shelf_index_update_page(&index,9,9,page,24)!=fail);
+            assert(book_shelf_index_update_page(&index,9,BOOK_SHELF_PAGE_MAX,page,24)!=fail);
             assert(book_shelf_index_open(&index,roots,24,3)!=fail);
             if (!fail) {
-                assert(book_shelf_index_page(&index,9,9,page) && page[0].pct==100);
+                assert(book_shelf_index_page(&index,9,BOOK_SHELF_PAGE_MAX,page) && page[BOOK_SHELF_PAGE_MAX-1].pct==100);
                 read_page(&index,0,9);
             }
         } else if (!strcmp(cmd,"advance")) {

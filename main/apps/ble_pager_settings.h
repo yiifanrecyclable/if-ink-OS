@@ -20,6 +20,32 @@ static EpdRect ble_pager_action(int column) {
     return (EpdRect){36 + 318*column, UI_PAGE_Y(438), 294, 76};
 }
 
+static EpdRect ble_key_row(unsigned slot) { return ble_pager_row(554+80*(slot-1),72); }
+static EpdRect ble_key_reset(void) { return (EpdRect){157,UI_PAGE_Y(885),370,70}; }
+
+static void draw_ble_keymap(uint8_t *fb,const read_pico_ble_pager_status_t *status) {
+    for (unsigned i = 0; i < 3; ++i) {
+        const char *actions[] = {UI_MSG("上一页"),UI_MSG("阅读面板"),UI_MSG("下一页")};
+        EpdRect row = ble_key_row(i+1);
+        char label[80];
+        ui_snprintf(label,sizeof(label),"KEY%u  %s",i+1,ui_message(actions[i]));
+        ui_text_vc(fb,48,row.y+row.height/2,UI_TEXT_BODY,label,EPD_DRAW_ALIGN_LEFT,false);
+        const char *value = status->learning == i+1 ? UI_MSG("等待按键…") :
+                           status->keymap[i] ? UI_MSG("已绑定") : UI_MSG("默认");
+        ui_text_vc(fb,636,row.y+row.height/2,UI_TEXT_CAPTION,value,EPD_DRAW_ALIGN_RIGHT,false);
+        ui_hairline(fb,row.y+row.height,36,612,UI_GRAY_ITEM_LINE);
+    }
+    char hint[120];
+    if (status->learning) ui_snprintf(hint,sizeof(hint),"%s",ui_message(UI_MSG("请按一下翻页器上的按键")));
+    else if (status->last_key) ui_snprintf(hint,sizeof(hint),ui_message(UI_MSG("最近识别按键 %04X:%04X")),
+                                        (unsigned)(status->last_key >> 16),(unsigned)(status->last_key & 0xffff));
+    else if (status->input_reports) ui_snprintf(hint,sizeof(hint),"%s",ui_message(UI_MSG("已收到报告，暂无可识别的按键")));
+    else ui_snprintf(hint,sizeof(hint),"%s",ui_message(UI_MSG("点选一项后按翻页器按键")));
+    int px = ui_text_fit_px(UI_TEXT_CAPTION,hint,612,44);
+    ui_text_fixed_vc(fb,342,UI_PAGE_Y(829),px,hint,EPD_DRAW_ALIGN_CENTER,false);
+    ui_draw_button(fb,ble_key_reset(),UI_MSG("恢复默认键位"),false);
+}
+
 static void ble_pager_draw(uint8_t *fb) {
     read_pico_ble_pager_status_t status;
     read_pico_ble_pager_get_status(&status);
@@ -60,6 +86,7 @@ static void ble_pager_draw(uint8_t *fb) {
             if (status.remembered) ui_draw_button(fb,ble_pager_action(1),UI_MSG("忘记设备"),false);
         } else ui_draw_button(fb,ble_pager_action(0),UI_MSG("搜索翻页器"),false);
     }
+    if (status.enabled && status.connected) draw_ble_keymap(fb,&status);
 
     if (status.enabled && !status.remembered && !status.connected && !status.connecting) {
         for (int row = 0; row < BLE_PAGER_ROWS; ++row) {
@@ -90,15 +117,27 @@ static app_redraw_t ble_pager_turn(int direction) {
 
 static app_redraw_t ble_pager_gesture(app_ctx_t *ctx,const ui_gesture_event_t *event) {
     if (event->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
-    if (settings_close_hit(event)) { s_page = SETTINGS_MAIN; return APP_REDRAW_PAGE; }
+    if (settings_close_hit(event)) { read_pico_ble_pager_learn_key(0); s_page = SETTINGS_MAIN; return APP_REDRAW_PAGE; }
     int tab = ui_nav_hit(event->x,event->y);
     if (tab >= 0 && tab != 3 && tab == ui_nav_hit(event->x0,event->y0)) {
+        read_pico_ble_pager_learn_key(0);
         ui_nav_request(ctx,tab);
         return APP_REDRAW_NONE;
     }
 
     read_pico_ble_pager_status_t status;
     read_pico_ble_pager_get_status(&status);
+    if (status.enabled && status.connected) {
+        for (unsigned slot = 1; slot <= 3; ++slot) {
+            if (!settings_tapped(ble_key_row(slot),event)) continue;
+            read_pico_ble_pager_learn_key(status.learning == slot ? 0 : slot);
+            return APP_REDRAW_PAGE;
+        }
+        if (settings_tapped(ble_key_reset(),event)) {
+            s_ble_action_error = read_pico_ble_pager_reset_keys();
+            return APP_REDRAW_PAGE;
+        }
+    }
     if (settings_tapped(ble_pager_row(176,82),event))
         s_ble_action_error = read_pico_ble_pager_set_enabled(!status.enabled);
     else if (settings_tapped(ble_pager_row(266,82),event))

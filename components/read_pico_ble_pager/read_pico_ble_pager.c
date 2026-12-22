@@ -37,13 +37,13 @@
 #define PAGER_COMMAND_COUNT 8
 #define PAGER_EVENT_COUNT 8
 
-typedef enum { CMD_ENABLE, CMD_SCAN, CMD_CONNECT, CMD_DISCONNECT, CMD_FORGET, CMD_REVERSE, CMD_PAUSE, CMD_WAKE } command_kind_t;
+typedef enum { CMD_ENABLE, CMD_SCAN, CMD_CONNECT, CMD_DISCONNECT, CMD_FORGET, CMD_REVERSE, CMD_PAUSE, CMD_WAKE, CMD_RESET_KEYS } command_kind_t;
 typedef struct { command_kind_t kind; bool value; read_pico_ble_pager_device_t peer; } command_t;
 typedef struct { int8_t direction; int64_t timestamp; } page_event_t;
 typedef struct {
     uint16_t value, end, cccd, reference;
     uint8_t id, type;
-    bool boot, subscribed;
+    bool boot, subscribed, indicate;
 } input_report_t;
 
 static const char *TAG = "ble_pager";
@@ -61,11 +61,13 @@ static unsigned s_submitters;
 static uintptr_t s_connect_generation;
 static atomic_bool s_stack_started, s_stopping, s_pause_pending, s_paused = true;
 static atomic_uint s_input_epoch;
+static atomic_uchar s_learning;
 static TaskHandle_t s_host_task;
 static struct ble_npl_event s_control_event;
 static struct ble_npl_callout s_poll_timer;
 static uint16_t s_connection = BLE_HS_CONN_HANDLE_NONE, s_service_start, s_service_end, s_map_handle, s_protocol_handle;
-static uint8_t s_own_address_type, s_report_count, s_report_cursor, s_boot_held, s_reconnect_attempts;
+static uint8_t s_own_address_type, s_report_count, s_report_cursor, s_protocol_properties, s_reconnect_attempts;
+static uint32_t s_boot_held;
 static int64_t s_retry_after, s_setup_deadline;
 static input_report_t s_reports[PAGER_MAX_REPORTS];
 static pager_hid_t s_hid;
@@ -131,9 +133,49 @@ static esp_err_t save_peer(const read_pico_ble_pager_device_t *peer)
     if (err != ESP_OK) return err;
     err = peer ? nvs_set_blob(nvs, "peer", peer, sizeof(*peer)) : nvs_erase_key(nvs, "peer");
     if (!peer && err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    if (err == ESP_OK) {
+        err = nvs_erase_key(nvs,"keymap");
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    }
     if (err == ESP_OK) err = nvs_commit(nvs);
     nvs_close(nvs);
     return err;
+}
+
+static void store_keymap(const uint32_t keys[3])
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("pico_ble",NVS_READWRITE,&nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(nvs,"keymap",keys,sizeof(s_status.keymap));
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    portENTER_CRITICAL(&s_lock);
+    if (err == ESP_OK) memcpy(s_status.keymap,keys,sizeof(s_status.keymap));
+    s_status.error = err;
+    bump_locked();
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void handle_input(uint32_t key,uint32_t epoch)
+{
+    const unsigned slot = atomic_exchange(&s_learning,0);
+    if (slot) {
+        uint32_t keys[3];
+        memcpy(keys,s_status.keymap,sizeof(keys));
+        for (unsigned i = 0; i < 3; ++i) if (keys[i] == key) keys[i] = 0;
+        keys[slot-1] = key;
+        store_keymap(keys);
+        return;
+    }
+    const int8_t actions[] = {-1,2,1};
+    for (unsigned i = 0; i < 3; ++i) if (s_status.keymap[i] == key) {
+        queue_page(actions[i],epoch,esp_timer_get_time());
+        return;
+    }
+    int direction = pager_hid_default_direction(key);
+    if (direction) queue_page(s_status.reversed ? -direction : direction,epoch,esp_timer_get_time());
 }
 
 static bool same_peer(const read_pico_ble_pager_device_t *a, const read_pico_ble_pager_device_t *b)
@@ -184,7 +226,12 @@ static void connection_ready(void)
     portENTER_CRITICAL(&s_lock);
     s_status.connecting = false;
     s_status.connected = true;
-    if (stored == ESP_OK && !remembered) s_remembered = s_peer;
+    s_status.last_key = 0;
+    s_status.input_reports = 0;
+    if (!remembered) {
+        if (stored == ESP_OK) s_remembered = s_peer;
+        memset(s_status.keymap,0,sizeof(s_status.keymap));
+    }
     s_status.remembered = stored == ESP_OK;
     s_status.error = stored;
     memcpy(s_status.name, s_peer.name, sizeof(s_status.name));
@@ -213,7 +260,7 @@ static void subscribe_report(input_report_t *r)
         for (unsigned i = 0; i < s_hid.field_count; ++i) if (s_hid.fields[i].report_id == r->id) supported = true;
         if (!supported) { ++s_report_cursor; next_report(); return; }
     }
-    uint8_t enable[2] = {1, 0};
+    uint8_t enable[2] = {r->indicate ? 2 : 1, 0};
     int rc = ble_gattc_write_flat(s_connection, r->cccd, enable, sizeof(enable), subscribed_cb, r);
     if (rc) { ++s_report_cursor; next_report(); }
 }
@@ -247,6 +294,10 @@ static int descriptor_cb(uint16_t conn, const struct ble_gatt_error *error, uint
     if (r->reference) {
         int rc = ble_gattc_read(conn, r->reference, reference_cb, r);
         if (!rc) return 0;
+    } else if (s_hid.report_count == 1 && s_hid.report_ids[0] == 0) {
+        r->type = 1;
+        subscribe_report(r);
+        return 0;
     }
     ++s_report_cursor; next_report();
     return 0;
@@ -265,16 +316,33 @@ static void next_report(void)
     connection_ready();
 }
 
+static int protocol_cb(uint16_t conn,const struct ble_gatt_error *error,struct ble_gatt_attr *attr,void *arg)
+{
+    (void)attr;
+    if (!current_connection(conn)) return 0;
+    if (error->status && !arg) connection_failed(error->status);
+    else next_report();
+    return 0;
+}
+
 static void begin_reports(void)
 {
     if (!current_connection(s_connection)) return;
-    if (!s_hid.field_count) {
-        if (!s_protocol_handle) { connection_failed(ESP_ERR_NOT_SUPPORTED); return; }
-        uint8_t boot_mode = 0;
-        int rc = ble_gattc_write_no_rsp_flat(s_connection, s_protocol_handle, &boot_mode, 1);
-        if (rc) { connection_failed(rc); return; }
-    }
     s_report_cursor = 0;
+    uint8_t mode = s_hid.field_count ? 1 : 0;
+    if (s_protocol_handle) {
+        if (s_protocol_properties & BLE_GATT_CHR_PROP_WRITE) {
+            int rc = ble_gattc_write_flat(s_connection,s_protocol_handle,&mode,1,protocol_cb,(void *)(uintptr_t)mode);
+            if (!rc) return;
+            if (!mode) { connection_failed(rc); return; }
+        } else if (s_protocol_properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) {
+            int rc = ble_gattc_write_no_rsp_flat(s_connection,s_protocol_handle,&mode,1);
+            if (rc && !mode) { connection_failed(rc); return; }
+        } else if (!mode) { connection_failed(ESP_ERR_NOT_SUPPORTED); return; }
+    } else if (!mode) {
+        connection_failed(ESP_ERR_NOT_SUPPORTED);
+        return;
+    }
     next_report();
 }
 
@@ -311,10 +379,13 @@ static int characteristic_cb(uint16_t conn, const struct ble_gatt_error *error,
         if (s_report_count && !s_reports[s_report_count - 1].end) s_reports[s_report_count - 1].end = chr->def_handle - 1;
         uint16_t uuid = ble_uuid_u16(&chr->uuid.u);
         if (uuid == 0x2a4b) s_map_handle = chr->val_handle;
-        if (uuid == 0x2a4e) s_protocol_handle = chr->val_handle;
-        if ((uuid == 0x2a4d || uuid == 0x2a22) && (chr->properties & BLE_GATT_CHR_PROP_NOTIFY)) {
+        if (uuid == 0x2a4e) { s_protocol_handle = chr->val_handle; s_protocol_properties = chr->properties; }
+        bool notify = chr->properties & BLE_GATT_CHR_PROP_NOTIFY;
+        bool indicate = chr->properties & BLE_GATT_CHR_PROP_INDICATE;
+        if ((uuid == 0x2a4d || uuid == 0x2a22) && (notify || indicate)) {
             if (s_report_count == PAGER_MAX_REPORTS) { connection_failed(ESP_ERR_NO_MEM); return BLE_HS_EAPP; }
-            s_reports[s_report_count++] = (input_report_t){.value = chr->val_handle, .boot = uuid == 0x2a22, .type = uuid == 0x2a22 ? 1 : 0};
+            s_reports[s_report_count++] = (input_report_t){.value = chr->val_handle, .boot = uuid == 0x2a22,
+                .type = uuid == 0x2a22 ? 1 : 0, .indicate = !notify};
         }
         return 0;
     }
@@ -346,6 +417,7 @@ static void begin_discovery(void)
     if (s_discovering || !current_connection(s_connection)) return;
     s_discovering = true;
     s_service_start = s_service_end = s_map_handle = s_protocol_handle = 0;
+    s_protocol_properties = 0;
     s_report_count = s_report_cursor = s_boot_held = 0;
     s_map_length = 0;
     memset(s_reports, 0, sizeof(s_reports));
@@ -430,6 +502,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         s_connection = BLE_HS_CONN_HANDLE_NONE;
         s_discovering = false;
         memset(&s_hid, 0, sizeof(s_hid)); s_boot_held = 0;
+        atomic_store(&s_learning,0);
         clear_events();
         portENTER_CRITICAL(&s_lock);
         s_status.connected = s_status.connecting = false; bump_locked();
@@ -446,11 +519,13 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             size_t n = OS_MBUF_PKTLEN(event->notify_rx.om);
             if (!n || n > sizeof(report) || os_mbuf_copydata(event->notify_rx.om, 0, n, report)) break;
             uint32_t epoch = atomic_load(&s_input_epoch);
-            int8_t page = r->boot ? pager_hid_boot_input(&s_boot_held, report, n) : pager_hid_input(&s_hid, r->id, report, n);
-            if (page) {
-                if (s_status.reversed) page = -page;
-                queue_page(page,epoch,esp_timer_get_time());
-            }
+            uint32_t key = r->boot ? pager_hid_boot_input(&s_boot_held, report, n) : pager_hid_input(&s_hid, r->id, report, n);
+            portENTER_CRITICAL(&s_lock);
+            if (s_status.input_reports != UINT16_MAX) ++s_status.input_reports;
+            if (key) s_status.last_key = key;
+            bump_locked();
+            portEXIT_CRITICAL(&s_lock);
+            if (key) handle_input(key,epoch);
             break;
         }
         break;
@@ -532,6 +607,7 @@ static esp_err_t start_stack(void)
 static void disconnect_now(void)
 {
     s_want_connection = false;
+    atomic_store(&s_learning,0);
     if (!s_stack_started) return;
     ble_gap_disc_cancel();
     ble_gap_conn_cancel();
@@ -649,6 +725,10 @@ static void handle_command(const command_t *cmd)
         s_status.reversed = cmd->value; s_status.error = 0; bump_locked();
         portEXIT_CRITICAL(&s_lock);
         clear_events();
+    } else if (cmd->kind == CMD_RESET_KEYS) {
+        atomic_store(&s_learning,0);
+        const uint32_t keys[3] = {0};
+        store_keymap(keys);
     } else if (cmd->kind == CMD_DISCONNECT || cmd->kind == CMD_FORGET) {
         s_manual_disconnect = cmd->kind == CMD_DISCONNECT;
         s_auto_reconnect = false;
@@ -661,6 +741,7 @@ static void handle_command(const command_t *cmd)
             if (err) { set_error(err); return; }
             portENTER_CRITICAL(&s_lock);
             memset(&s_remembered, 0, sizeof(s_remembered));
+            memset(s_status.keymap,0,sizeof(s_status.keymap));
             s_status.remembered = false; s_status.name[0] = 0; s_status.error = 0; bump_locked();
             portEXIT_CRITICAL(&s_lock);
         }
@@ -768,6 +849,11 @@ esp_err_t read_pico_ble_pager_init(void)
         if (nvs_get_blob(nvs, "peer", &s_remembered, &n) == ESP_OK && n == sizeof(s_remembered)) {
             s_remembered.name[sizeof(s_remembered.name) - 1] = '\0';
             s_status.remembered = true; memcpy(s_status.name, s_remembered.name, sizeof(s_status.name));
+            n = sizeof(s_status.keymap);
+            if (nvs_get_blob(nvs,"keymap",s_status.keymap,&n) != ESP_OK || n != sizeof(s_status.keymap))
+                memset(s_status.keymap,0,sizeof(s_status.keymap));
+            for (unsigned i = 0; i < 3; ++i)
+                if (!pager_hid_key_supported(s_status.keymap[i])) s_status.keymap[i] = 0;
         }
         uint8_t reversed = 0; nvs_get_u8(nvs, "reverse", &reversed); s_status.reversed = reversed != 0;
         nvs_get_u8(nvs, "enabled", &saved_enabled);
@@ -828,10 +914,13 @@ esp_err_t read_pico_ble_pager_reconnect(void)
 esp_err_t read_pico_ble_pager_disconnect(void) { return send_command((command_t){.kind = CMD_DISCONNECT}); }
 esp_err_t read_pico_ble_pager_forget(void) { return send_command((command_t){.kind = CMD_FORGET}); }
 esp_err_t read_pico_ble_pager_set_reversed(bool reversed) { return send_command((command_t){.kind = CMD_REVERSE, .value = reversed}); }
+void read_pico_ble_pager_learn_key(uint8_t slot) { atomic_store(&s_learning,slot <= 3 ? slot : 0); }
+esp_err_t read_pico_ble_pager_reset_keys(void) { return send_command((command_t){.kind = CMD_RESET_KEYS}); }
 void read_pico_ble_pager_get_status(read_pico_ble_pager_status_t *out)
 {
     if (!out) return;
     portENTER_CRITICAL(&s_lock); *out = s_status; portEXIT_CRITICAL(&s_lock);
+    out->learning = atomic_load(&s_learning);
 }
 static bool stack_stopped(void)
 {
@@ -855,6 +944,7 @@ void read_pico_ble_pager_input_enable(bool accept)
 esp_err_t read_pico_ble_pager_set_active(bool active)
 {
     if (!active) {
+        atomic_store(&s_learning,0);
         read_pico_ble_pager_input_enable(false);
         s_paused = true;
         if (stack_stopped() || s_stopping || atomic_exchange(&s_pause_pending, true)) return ESP_OK;

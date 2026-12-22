@@ -38,6 +38,10 @@ typedef struct {
     uint8_t device_count; ///< 当前扫描结果数 / Number of scan results.
     uint32_t revision; ///< 状态变化序号 / Status-change revision.
     int32_t error; ///< 0 成功；其余为 ESP 或 NimBLE 错误 / Zero or ESP/NimBLE error.
+    uint32_t keymap[3]; ///< 按 KEY1–KEY3 排列的 HID 键；0 用默认行为。/ HID keys for KEY1–KEY3, or zero for default.
+    uint32_t last_key;
+    uint16_t input_reports;
+    uint8_t learning; ///< 1–3 等待录入指定键，0 为未录入。/ Learning the chosen key slot, or zero.
     char name[READ_PICO_BLE_PAGER_NAME_SIZE]; ///< 当前或记住的设备名 / Connected or remembered peer name.
 } read_pico_ble_pager_status_t;
 
@@ -57,11 +61,13 @@ esp_err_t read_pico_ble_pager_disconnect(void);
 esp_err_t read_pico_ble_pager_forget(void);
 /// 交换按键方向并保存。/ Swap page-turn direction and persist.
 esp_err_t read_pico_ble_pager_set_reversed(bool reversed);
+void read_pico_ble_pager_learn_key(uint8_t slot);
+esp_err_t read_pico_ble_pager_reset_keys(void);
 /// 复制线程安全状态快照。/ Copy a thread-safe state snapshot.
 void read_pico_ble_pager_get_status(read_pico_ble_pager_status_t *status);
 /// 复制扫描结果，返回实际复制数。/ Copy scan results and return the copied count.
 size_t read_pico_ble_pager_get_devices(read_pico_ble_pager_device_t *devices, size_t capacity);
-/// 非阻塞消费一次翻页：-1 上一页，+1 下一页，0 无事件。/ Nonblocking page turn: -1 previous, +1 next, zero none.
+/// 非阻塞取事件：-1 KEY1、2 KEY2、1 KEY3、0 无事件。/ Poll logical keys: -1 KEY1, 2 KEY2, 1 KEY3, 0 none.
 int read_pico_ble_pager_poll_event(void);
 /// 只在阅读正文或主动配对时启用无线电。/ Activate the radio only for reading or explicit pairing.
 esp_err_t read_pico_ble_pager_set_active(bool active);

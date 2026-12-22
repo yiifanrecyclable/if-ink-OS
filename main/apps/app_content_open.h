@@ -13,7 +13,8 @@
 #ifdef IFINK_BLE_PAGER
 #include "app.h"
 bool app_book_bluetooth_page_ready(void);
-app_redraw_t app_book_bluetooth_turn(app_ctx_t *ctx, int direction);
+app_redraw_t app_book_bluetooth_turn(app_ctx_t *ctx, int action);
+void app_book_bluetooth_refresh_status(app_ctx_t *ctx);
 bool app_device_settings_bluetooth_visible(void);
 #endif
 

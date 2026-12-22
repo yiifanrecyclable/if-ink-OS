@@ -28,6 +28,34 @@ static int s_view;enum{SHELF,READING};
 static int header_px,physical_header,prepared_header;
 static bool fullscreen,cleanup,prepare,landscape;
 static bool reader_landscape(void){return landscape;}
+static bool s_reader_cleanup,s_reader_fullscreen,s_reader_immersive;
+static bool area_changed;
+static unsigned status_writes;
+enum EpdRotation { PORTRAIT, LANDSCAPE };
+static enum EpdRotation rotation=PORTRAIT;
+static enum EpdRotation epd_get_rotation(void){return rotation;}
+static void epd_set_rotation(enum EpdRotation value){rotation=value;}
+static void reader_set_landscape_rotation(void){rotation=LANDSCAPE;}
+static bool app_book_reader_body_visible(void){return s_view==READING;}
+static EpdRect ui_rotate_rect_to_fb(EpdRect area){
+    assert(area.x==0&&area.y==0&&area.height==UI_STATUS_HEIGHT);
+    if(rotation==PORTRAIT)return (EpdRect){0,0,area.height,area.width};
+    return area;
+}
+static bool display_area_changed(void *hl,EpdRect area){
+    (void)hl;
+    assert(area.width==(rotation==PORTRAIT?UI_STATUS_HEIGHT:UI_LOCK_HEIGHT));
+    assert(area.height==(rotation==PORTRAIT?UI_LOCK_WIDTH:UI_STATUS_HEIGHT));
+    return area_changed;
+}
+static enum EpdDrawError update_display_reader_status(void *hl,EpdRect strip){
+    (void)hl;
+    assert(strip.x==0&&strip.y==0&&strip.height==UI_STATUS_HEIGHT);
+    assert(strip.width==(rotation==PORTRAIT?UI_LOCK_WIDTH:UI_LOCK_HEIGHT));
+    ++status_writes;
+    area_changed=false;
+    return EPD_DRAW_SUCCESS;
+}
 static char s_book_title[128]="A readable title",s_title[128]="Chapter";
 static char s_path[80], drawn_title[144];
 static bool book_excerpt_path(const char *path){return !strncmp(path,"/sdcard/excerpts/",17);}
@@ -55,6 +83,7 @@ unit+=function(book,'static EpdRect reader_portrait_close_rect(void) {')
 unit+=function(book,'static EpdRect reader_close_rect(void) {')
 unit+=function(book,'static void reader_header_title(char *title, size_t capacity) {')
 unit+=function(book,'static void draw_reader_header(uint8_t *fb) {')
+unit+=function(book,'static enum EpdDrawError present_reader_status(')
 unit+=function(controls,'static void reader_page_status(uint8_t *fb) {')
 prefix=book.split('static bool present(app_ctx_t* ctx, app_redraw_t redraw) {',1)[1].split('    if (s_presented_view',1)[0]
 unit+='static bool book_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;'+prefix+r'''
@@ -98,8 +127,27 @@ int main(void){
  strcpy(s_book_title,"A book");
  draw_reader_header(ctx.fb);assert(!strcmp(drawn_title,"Excerpts · A book"));
  reader_page_status(ctx.fb);assert(!strcmp(drawn_title,"Excerpts · A book"));
+ for(int wide=0;wide<2;++wide){
+   app_redraw_t redraw=wide?APP_REDRAW_PAGE:APP_REDRAW_AREA;
+   unsigned writes=status_writes;
+   area_changed=true;
+   assert(present_reader_status(&ctx,redraw,wide)==EPD_DRAW_SUCCESS);
+   assert(status_writes==writes+1&&rotation==PORTRAIT);
+   assert(present_reader_status(&ctx,redraw,wide)==EPD_DRAW_SUCCESS);
+   assert(status_writes==writes+1);
+   area_changed=true;s_reader_fullscreen=true;s_reader_immersive=true;
+   assert(present_reader_status(&ctx,redraw,wide)==EPD_DRAW_SUCCESS);
+   s_reader_immersive=false;s_reader_cleanup=true;
+   assert(present_reader_status(&ctx,redraw,wide)==EPD_DRAW_SUCCESS);
+   s_reader_cleanup=false;
+   assert(present_reader_status(&ctx,APP_REDRAW_FULL,wide)==EPD_DRAW_SUCCESS);
+   assert(status_writes==writes+1&&rotation==PORTRAIT);
+   assert(present_reader_status(&ctx,redraw,wide)==EPD_DRAW_SUCCESS);
+   assert(status_writes==writes+2&&rotation==PORTRAIT);
+   s_reader_fullscreen=false;
+ }
  s_view=SHELF;app_present(&ctx,&book,APP_REDRAW_NONE);assert(s_system_text_scale);
- puts("PASS fixed reader TTF header, full-width rule, close alignment, and periodic refresh typography");
+ puts("PASS reader typography and changed-only status strips in portrait and landscape");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='reader-type-',dir=R/'build') as tmp:

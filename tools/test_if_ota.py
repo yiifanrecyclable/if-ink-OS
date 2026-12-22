@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """IF本地升级项目隔离与边界检查。 / Project isolation and bounds for local IF upgrades."""
 from pathlib import Path
-import subprocess,tempfile,re
+import subprocess,tempfile,re,sys
 root=Path(__file__).resolve().parents[1]
 source=(root/'main/ota_update.c').read_text()
 def function(name):
@@ -80,7 +80,14 @@ static void candidate(const char *path,const char *project,const char *version){
  FILE *f=fopen(path,"wb");assert(f);assert(fwrite(&h,1,sizeof(h),f)==sizeof(h));assert(fwrite(&s,1,sizeof(s),f)==sizeof(s));assert(fwrite(&d,1,sizeof(d),f)==sizeof(d));assert(!fclose(f));
 }
 int main(int argc,char **argv){
- assert(argc==2);const char *path=argv[1];pico_ota_info_t info;
+ assert(argc==2||argc==3||argc==4);const char *path=argv[1];pico_ota_info_t info;
+ if(argc>=3){
+    snprintf(current.version,sizeof(current.version),"%s",argc==4?argv[3]:"0.2.9-beta.3t");
+    assert(pico_ota_inspect(path,&info)==ESP_OK&&info.ready);
+    assert(!strcmp(info.candidate_version,argv[2]));
+    puts("PASS: built firmware accepted by the local upgrade inspector");
+    return 0;
+ }
  assert(!strcmp(PICO_OTA_UPDATE_PATH,"/sdcard/Pico-IF-update.bin"));
  assert(pico_ota_inspect(path,&info)==ESP_ERR_NOT_FOUND&&!info.ready);
  candidate(path,"Read_Pico_IF","0.3.3-rc83-if.2");assert(pico_ota_inspect(path,&info)==ESP_OK&&info.ready);
@@ -154,3 +161,5 @@ with tempfile.TemporaryDirectory(prefix='if-ota-') as temp:
     work=Path(temp);file=work/'test.c';file.write_text(unit);binary=work/'test'
     subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(root/'tools/html_text_stubs'),'-I'+str(root/'main'),str(root/'main/ui/ui_i18n.c'),str(file),'-o',str(binary)],check=True)
     subprocess.run([str(binary),str(work/'candidate.bin')],check=True)
+    if len(sys.argv) in (3,4):
+        subprocess.run([binary, Path(sys.argv[1]).resolve(), *sys.argv[2:]], check=True)

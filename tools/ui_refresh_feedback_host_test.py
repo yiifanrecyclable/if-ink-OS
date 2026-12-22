@@ -59,6 +59,8 @@ static EpdRect ui_text_input_area(void){return (EpdRect){0,226,684,990};}
 static const int E0470_WAVEFORM=0,E0470_FULL_WAVEFORM=1,E0470_FOLLOW_WAVEFORM=2;
 static const char *TAG="test";
 static int s_view,s_presented_view,s_presented_shelf_leaf,s_reader_panel;
+static bool s_presented_shelf_list,shelf_list;
+static bool app_settings_shelf_list(void){return shelf_list;}
 static bool s_reader_cleanup,s_reader_image_refresh_pending,s_toolbar,s_clear_confirm;
 static bool s_reader_fullscreen,s_water_turn_pending,s_reader_footer_pending;
 static enum EpdDrawMode s_mode;
@@ -124,16 +126,25 @@ static void display_content_cleanup_next(const EpdRect *regions,unsigned count){
     departure_count=count;
     departure_y=regions[0].y;
 }
-static enum EpdDrawError update_display_content_turn(void *hl,EpdRect area,const EpdRect *regions,unsigned count){
-    (void)hl;
+static enum EpdDrawError update_display_content_turn(void *hl,EpdRect area,const EpdRect *regions,unsigned count,EpdRect midtone){
+    (void)hl;(void)midtone;
     assert(count==3 && regions[0].x==20 && regions[0].y==148 && regions[0].width==148);
     assert(regions[2].y==708 && regions[2].height==224);
     return record(CLEAN_TURN,MODE_GL16,area);
 }
-static enum EpdDrawError update_display_shelf_entry(void *hl,EpdRect body,EpdRect nav,const EpdRect *covers,unsigned count){
- (void)hl;(void)body;pushed_cover_count=count;
+static enum EpdDrawError update_display_shelf_entry(void *hl,EpdRect body,EpdRect nav,const EpdRect *covers,unsigned count,EpdRect midtone){
+ (void)hl;(void)body;(void)midtone;pushed_cover_count=count;
  if(count)last_cover=covers[count-1];
  return record(COVER,MODE_GL16,nav);
+}
+static EpdRect shelf_midtone_cover(app_ctx_t *ctx,app_redraw_t redraw,bool turn){(void)ctx;(void)redraw;(void)turn;return (EpdRect){0};}
+static enum EpdDrawError present_reader_status(app_ctx_t *ctx,app_redraw_t redraw,bool wide){(void)ctx;(void)redraw;(void)wide;return EPD_DRAW_SUCCESS;}
+static bool app_book_reader_body_visible(void){return s_view==READING&&!s_toolbar;}
+static enum EpdDrawError update_display_cover_frame(void *hl,EpdRect art,EpdRect nav,EpdRect midtone,bool root){
+    (void)midtone;(void)root;return update_display_navigation_page(hl,art,nav);
+}
+static enum EpdDrawError update_display_reader_area(void *hl,const int *wave,enum EpdDrawMode mode,EpdRect area,bool full){
+    return full ? update_display_area_with(hl,wave,mode,area) : update_display_area_diff_with(hl,wave,mode,area);
 }
 '''
 shelf += function("main/apps/app_book.c", "paint_control") + "\n"
@@ -176,6 +187,10 @@ int main(void){
  assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&departure_count==4&&departure_y==60);
  s_view=SHELF;
  assert(present(&ctx,APP_REDRAW_FULL)&&route==FULL&&pushed_mode==MODE_GC16);
+ shelf_list=true;departure_count=0;
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&s_presented_shelf_list&&departure_count==3);
+ shelf_list=false;departure_count=0;
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&!s_presented_shelf_list&&departure_count==0);
  s_view=READING;
  landscape=true;
  s_reader_image_refresh_pending=true;

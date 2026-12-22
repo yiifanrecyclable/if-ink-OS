@@ -12,6 +12,8 @@ import subprocess
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("build", type=Path)
 parser.add_argument("--expect", choices=("public", "local"), default="public")
+parser.add_argument("--ble-pager", choices=("on", "off"),
+                    help="Assert the expected BLE pager state for this release")
 parser.add_argument("--out", type=Path)
 args = parser.parse_args()
 
@@ -39,14 +41,18 @@ feature = bool(compiled or flags or symbols_present or mapped or markers)
 local_version = bool(re.search(r"(?:-r[1-9]\d*t[1-9]\d*|-beta(?:\.[1-9]\d*t(?:[1-9]\d*)?|[1-9]\d*t))$", version))
 pager_compiled = any(Path(row["file"]).name == "read_pico_ble_pager.c" for row in commands)
 pager_linked = bool(re.search(r"\bread_pico_ble_pager_init\b", symbols))
-pager_profile = version == "0.2.8-beta.12t"
-assert pager_compiled == pager_linked == pager_profile, "BLE pager and its local profile must match"
+assert pager_compiled == pager_linked, "BLE pager compile and link evidence differ"
+if args.ble_pager is not None:
+    assert pager_linked == (args.ble_pager == "on"), "Unexpected BLE pager state for this release"
 if args.expect == "public":
     assert not feature, "inkbuddy reached a public artifact"
     assert not local_version, "A local test version cannot be published"
 else:
     assert local_version, "Expected a local test version"
-    assert compiled == names and flags and symbols_present and mapped and markers
+    if feature:
+        assert compiled == names and flags and symbols_present and mapped and markers
+    else:
+        assert version in {"0.2.9-beta.3t", "0.2.9-beta.4t", "0.2.9-beta.5t"}
 
 receipt = dict(version=version, features={"inkbuddy": feature, "ble_pager": pager_linked}, app_size=len(image),
                app_sha256=hashlib.sha256(image).hexdigest(), elf_sha256=elf_hash,

@@ -10,6 +10,7 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 #include <sys/time.h>
 
 #include "app_loop.h"
@@ -103,8 +104,25 @@ static void restore_time_from_pmu(void) {
     if (settimeofday(&tv, NULL) == 0) ESP_LOGI(TAG, "system clock restored from PMU");
 }
 
+#ifdef IFINK_RLE_BOOT_SPLASH
+extern const uint8_t loading_4bpp_rle_start[] asm("_binary_loading_4bpp_rle_start");
+extern const uint8_t loading_4bpp_rle_end[] asm("_binary_loading_4bpp_rle_end");
+
+static bool decode_boot_splash(const uint8_t *packed,size_t length,uint8_t *output,size_t size) {
+    if (length % 2 != 0) return false;
+    size_t used = 0;
+    for (size_t i = 0; i < length; i += 2) {
+        const size_t count = packed[i];
+        if (count == 0 || count > size - used) return false;
+        memset(output + used,packed[i+1],count);
+        used += count;
+    }
+    return used == size;
+}
+#else
 extern const uint8_t loading_4bpp_bin_start[] asm("_binary_loading_4bpp_bin_start");
 extern const uint8_t loading_4bpp_bin_end[] asm("_binary_loading_4bpp_bin_end");
+#endif
 
 // 已标定则开机读一次喂给 epdiy。未标定先用板级默认出开机图，随后拦住进标定页。
 // Load VCOM once when set. Otherwise keep the board default for the splash,
@@ -127,6 +145,9 @@ static esp_err_t resolve_vcom_at_boot(void) {
 
 // 开机全屏位图须匹配面板 4bpp 帧大小。/ The startup image must match the panel's 4bpp frame size.
 static bool splash_matches_panel(void) {
+#ifdef IFINK_RLE_BOOT_SPLASH
+    return epd_rotated_display_width() == UI_LOCK_WIDTH && epd_rotated_display_height() == UI_LOCK_HEIGHT;
+#else
     size_t loading_size = (size_t)(loading_4bpp_bin_end - loading_4bpp_bin_start);
     size_t expected = (size_t)epd_width() * epd_height() / 2;
     if (loading_size == expected) return true;
@@ -135,6 +156,22 @@ static bool splash_matches_panel(void) {
         (unsigned)loading_size, (unsigned)expected
     );
     return false;
+#endif
+}
+
+static void draw_boot_splash(EpdiyHighlevelState *hl,uint8_t *framebuffer) {
+#ifdef IFINK_RLE_BOOT_SPLASH
+    // 差分缓冲此时尚未使用，解码后仍走同一条旋转绘制路径。
+    // Borrow the idle difference buffer and keep the existing rotated blit.
+    const size_t length = (size_t)(loading_4bpp_rle_end - loading_4bpp_rle_start);
+    const size_t size = (size_t)epd_width() * epd_height() / 2;
+    if (decode_boot_splash(loading_4bpp_rle_start,length,hl->difference_fb,size))
+        ui_draw_full_image(framebuffer,hl->difference_fb);
+    else ESP_LOGW(TAG,"Cannot decode startup image; continuing boot");
+#else
+    (void)hl;
+    ui_draw_full_image(framebuffer,loading_4bpp_bin_start);
+#endif
 }
 
 void app_main(void) {
@@ -202,7 +239,7 @@ void app_main(void) {
         read_pico_i2c_census_take();
         if (epd_clear()) {
             epd_hl_set_all_white(&hl);
-            ui_draw_full_image(framebuffer, loading_4bpp_bin_start);
+            draw_boot_splash(&hl,framebuffer);
             guard_draw_result(&hl, update_display_from_white(&hl));
         } else {
             display_resume_clean_next();

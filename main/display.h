@@ -85,6 +85,12 @@ enum EpdDrawError update_display_with(
 /// Set while a gray image is still on panel: wipe to white before the menu or leave so the next update is not a mid-gray differential.
 void display_hold_white_exit(bool hold);
 bool display_take_white_exit(void);
+/// 比较帧缓冲物理坐标下的区域，调用方保证边界有效。
+/// Compare a valid area in physical framebuffer coordinates.
+bool display_area_changed(const EpdiyHighlevelState* hl, EpdRect physical);
+enum EpdDrawError update_display_reader_area(EpdiyHighlevelState* hl, const EpdWaveform* waveform,
+                                             enum EpdDrawMode mode, EpdRect area, bool full);
+enum EpdDrawError update_display_reader_status(EpdiyHighlevelState* hl,EpdRect strip);
 enum EpdDrawError update_display_area_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode,
     EpdRect area
@@ -120,14 +126,16 @@ enum EpdDrawError update_display_natural_page(EpdiyHighlevelState *hl,EpdRect ar
 /// Present body, covers and navigation together, including requested footer cleanup in the same scan.
 enum EpdDrawError update_display_navigation_page(EpdiyHighlevelState *hl,EpdRect art,EpdRect navigation);
 enum EpdDrawError update_display_root_page(EpdiyHighlevelState *hl, EpdRect art, EpdRect navigation);
+enum EpdDrawError update_display_cover_frame(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
+                                             EpdRect midtone, bool root_page);
 /// 首页进书架的单轮封面清理；底栏为空时只刷新补图所在的行。/ Clean covers on Home-to-shelf entry; without a footer, update only the batch row.
 enum EpdDrawError update_display_shelf_entry(EpdiyHighlevelState* hl, EpdRect art, EpdRect navigation,
-                                            const EpdRect* covers, unsigned cover_count);
+                                            const EpdRect* covers, unsigned cover_count,EpdRect midtone);
 /// 旧封面与胶囊在目标页同轮局部清理。/ Clean departing covers and capsule in the target page's scan.
 #define DISPLAY_CONTENT_REGION_MAX 4
 void display_content_cleanup_next(const EpdRect* old_regions, unsigned count);
 enum EpdDrawError update_display_content_turn(EpdiyHighlevelState* hl, EpdRect area,
-                                             const EpdRect* old_regions, unsigned count);
+                                             const EpdRect* old_regions, unsigned count,EpdRect midtone);
 
 /// 列表滑动仅以柔和序列输出实际变化区域。/ Scrolling uses soft sequences for real differences only.
 enum EpdDrawError update_display_natural_area(EpdiyHighlevelState *hl,EpdRect area);

@@ -26,10 +26,10 @@ static int release_calls,release_failures,poweroffs;
 static int rail_off_failures;
 static bool rails_remaining;
 bool read_pico_rails_on(void) { return rails_remaining; }
-#ifdef IFINK_NAV_SKIP_UNCHANGED
-static enum EpdDrawError from_white_result;
 int epd_width(void) { return 16; }
 int epd_height(void) { return FB_BYTES / 8; }
+#ifdef IFINK_NAV_SKIP_UNCHANGED
+static enum EpdDrawError from_white_result;
 #endif
 
 enum EpdDrawError e0470_page_turn(EpdiyHighlevelState* hl, EpdRect area, e0470_turn_dir_t dir) {
@@ -113,6 +113,18 @@ enum EpdDrawError e0470_update_content_departure(EpdiyHighlevelState* hl,EpdRect
     return region_result;
 }
 
+static int midtone_calls;
+enum EpdDrawError e0470_update_midtone_cover(EpdiyHighlevelState* hl,EpdRect area,EpdRect art,
+    EpdRect nav,const EpdWaveform* soft,const EpdWaveform* strong,const EpdWaveform* nav_wave,
+    bool clean_navigation,const EpdRect* covers,unsigned count,bool departure,EpdRect midtone) {
+    (void)art;(void)soft;(void)strong;(void)nav_wave;(void)clean_navigation;
+    assert(area.width==684&&nav.y==1136&&!covers&&!count&&!departure);
+    assert(midtone.x==41&&midtone.y==792&&midtone.width==161&&midtone.height==236);
+    ++midtone_calls;
+    memcpy(hl->back_fb,hl->front_fb,FB_BYTES);
+    return EPD_DRAW_SUCCESS;
+}
+
 void read_pico_epd_set_pclk(int mhz) { ++clocks; safe_clock = mhz; }
 void read_pico_epd_use_scan(read_pico_epd_scan_t scan) { last_scan = scan; }
 void epd_lcd_set_prefill_lines(int lines) { prefill = lines; }
@@ -126,7 +138,6 @@ bool read_pico_epd_release_drive(void){++release_calls;if(release_failures){--re
 static bool fail_clear;
 bool epd_clear(void) { assert(powerons > 0); ++clears; return !fail_clear; }
 int64_t esp_timer_get_time(void) { return 1000000; }
-
 // 与 highlevel.c:307 相同：该 API 清前缓冲，而不是参考后缓冲。
 // Match highlevel.c:307: this API clears the front buffer, not the reference back buffer.
 void epd_hl_set_all_white(EpdiyHighlevelState* hl) { memset(hl->front_fb, 255, FB_BYTES); }
@@ -157,6 +168,10 @@ enum EpdDrawError epd_hl_update_area(EpdiyHighlevelState* hl, enum EpdDrawMode m
 enum EpdDrawError epd_hl_update_area_full(EpdiyHighlevelState* hl, enum EpdDrawMode mode, int temperature, EpdRect area) {
     (void)area;
     return draw(hl, mode, temperature, true);
+}
+enum EpdDrawError epd_hl_update_area_exact(EpdiyHighlevelState *hl,enum EpdDrawMode mode,int temp,EpdRect area,bool full){
+    (void)area;
+    return draw(hl,mode,temp,full);
 }
 // 与 highlevel.c:142 相同：白后缓冲后，强制整屏推目标前缓冲。
 // Match highlevel.c:142: whiten the back buffer, then force a full update from the target front buffer.
@@ -206,7 +221,7 @@ static void test_unchanged_navigation(void) {
     const EpdRect departing[] = {{36,60,304,64},cover};
     display_content_cleanup_next(departing,2);
     assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS && departure_calls==1);
-    assert(update_display_shelf_entry(&hl,art,footer,&cover,1)==EPD_DRAW_SUCCESS && cover_calls==1);
+    assert(update_display_shelf_entry(&hl,art,footer,&cover,1,(EpdRect){0})==EPD_DRAW_SUCCESS && cover_calls==1);
     display_resume_clean_next();
     assert(update_display_root_page(&hl,art,footer)==EPD_DRAW_SUCCESS && clears==1 && draws==1);
     assert(update_display_home_clean(&hl,true)==EPD_DRAW_SUCCESS && navigation_clean_calls==1);
@@ -251,7 +266,47 @@ static void test_unchanged_navigation(void) {
 }
 #endif
 
+static void test_status_strip_diff(void) {
+    uint8_t front[FB_BYTES], back[FB_BYTES];
+    memset(back, 0xff, sizeof(back));
+    back[0] = 0xf0;
+    memcpy(front, back, sizeof(front));
+    const EpdiyHighlevelState hl = {.front_fb=front, .back_fb=back};
+    const EpdRect horizontal = {0,0,16,4};
+    const EpdRect rotated = {0,0,4,16};
+    assert(!display_area_changed(&hl,horizontal) && !display_area_changed(&hl,rotated));
+
+    // 只要有旧笔画需要擦除就应刷新，包括右边界上的最后一个像素。
+    // An erased old stroke must count, including changes on the last pixel of the strip.
+    front[0] = 0xff;
+    assert(display_area_changed(&hl,horizontal) && display_area_changed(&hl,rotated));
+    front[0] = back[0];
+    front[3*8+7] = 0x0f;
+    assert(display_area_changed(&hl,horizontal) && !display_area_changed(&hl,rotated));
+    front[3*8+7] = back[3*8+7];
+    front[15*8+1] = 0x0f;
+    assert(!display_area_changed(&hl,horizontal) && display_area_changed(&hl,rotated));
+    front[15*8+1] = back[15*8+1];
+    front[15*8+7] = 0x0f;
+    assert(!display_area_changed(&hl,horizontal) && !display_area_changed(&hl,rotated));
+}
+
+#ifndef IFINK_NAV_SKIP_UNCHANGED
+static void test_cover_transition(void) {
+    uint8_t front[FB_BYTES], back[FB_BYTES];
+    memset(front,0x88,sizeof(front));
+    memset(back,0xff,sizeof(back));
+    EpdiyHighlevelState hl={.front_fb=front,.back_fb=back};
+    const int before_clears=clears,before_draws=draws;
+    const EpdRect cover={41,792,161,236};
+    assert(update_display_cover_frame(&hl,(EpdRect){0,32,684,1088},(EpdRect){0,1136,684,80},
+                                      cover,true)==EPD_DRAW_SUCCESS);
+    assert(midtone_calls==1&&clears==before_clears&&draws==before_draws&&!memcmp(front,back,sizeof(back)));
+}
+#endif
+
 int main(void) {
+    test_status_strip_diff();
 #ifdef IFINK_NAV_SKIP_UNCHANGED
     test_unchanged_navigation();
     return 0;
@@ -428,13 +483,13 @@ int main(void) {
     update_display_full(&hl);region_calls=navigation_clean_calls=0;draws=clears=0;
     const EpdRect cover = {27,151,130,217}, art = {0,128,684,928};
     for(int i=0;i<=APP_UI_FAST_GC16_EVERY;++i)
-        assert(update_display_shelf_entry(&hl,art,footer,&cover,1)==EPD_DRAW_SUCCESS);
+        assert(update_display_shelf_entry(&hl,art,footer,&cover,1,(EpdRect){0})==EPD_DRAW_SUCCESS);
     assert(cover_calls==APP_UI_FAST_GC16_EVERY+1&&!navigation_clean_calls&&!draws&&!clears);
-    assert(update_display_shelf_entry(&hl,(EpdRect){20,151,450,230},(EpdRect){0},&cover,1)==EPD_DRAW_SUCCESS);
+    assert(update_display_shelf_entry(&hl,(EpdRect){20,151,450,230},(EpdRect){0},&cover,1,(EpdRect){0})==EPD_DRAW_SUCCESS);
     assert(cover_calls==APP_UI_FAST_GC16_EVERY+2&&!navigation_clean_calls&&!draws&&!clears);
     display_navigation_clean_next();
     region_result=EPD_DRAW_NO_PHASES_AVAILABLE;
-    assert(update_display_shelf_entry(&hl,art,footer,&cover,1)==EPD_DRAW_SUCCESS);
+    assert(update_display_shelf_entry(&hl,art,footer,&cover,1,(EpdRect){0})==EPD_DRAW_SUCCESS);
     assert(last_navigation_cleanup && draws==1 && last_mode==MODE_GL16 && !clears);
     region_result=EPD_DRAW_SUCCESS;
     update_display_full(&hl);region_calls=navigation_clean_calls=0;draws=clears=0;
@@ -454,7 +509,7 @@ int main(void) {
     assert(departure_calls==2 && draws==1 && last_mode==MODE_GL16 && !clears);
     region_result=EPD_DRAW_SUCCESS;
     const EpdRect shelf_area={0,148,684,988};
-    assert(update_display_content_turn(&hl,shelf_area,&cover,1)==EPD_DRAW_SUCCESS);
+    assert(update_display_content_turn(&hl,shelf_area,&cover,1,(EpdRect){0})==EPD_DRAW_SUCCESS);
     assert(departure_calls==3 && draws==1 && !clears);
 
 #ifdef IFINK_NAV_REGIONAL_CLEAN
@@ -495,5 +550,8 @@ int main(void) {
         assert(update_display_mode_diff(&hl,MODE_GL16)==EPD_DRAW_SUCCESS);
         assert(clears==1&&draws==2&&waveform_at_draw==&E0470_WAVEFORM);
     }
+#ifndef IFINK_NAV_SKIP_UNCHANGED
+    test_cover_transition();
+#endif
     puts("display underrun: front retained, white back baseline, full GC16 recovery and bulk prefill passed");
 }

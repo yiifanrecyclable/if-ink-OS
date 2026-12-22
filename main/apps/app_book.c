@@ -36,7 +36,7 @@
  * 用户修订：首页、书架、文件、设置四栏导航；切换界面采用 GL16，章节首页单独排标题。
  * 用户修订：EPUB 章节首页以书内目录标题为准，正文题头仅在相同时折叠，避免引言误判。
  * 用户修订：阅读进度条无外伸刻度并使用圆角；继续阅读区显示最近书籍封面。
- * 用户修订：书架只在封面下显示书名；首次打开时先显示书架，再逐本生成封面缓存。
+ * 用户修订：书架可在封面宫格和列表之间切换。宫格在封面下显示书名，首帧后逐本生成封面缓存。
  * 用户修订：字号和间距重排只保存最终进度，字号使用现有闲置灰阶整理。
  * 用户修订：阅读控制使用系统文字；滑杆松手重排；统计常驻主面板，不显示最近30天入口。
  * 用户修订：水波纹保持原实现；统一阅读控制面板，滑动与双指快捷操作默认不绑定。
@@ -59,7 +59,7 @@
  * User revision: home, shelf, files and settings have four-tab navigation; view changes use GL16 and chapter starts have a title lead.
  * User revision: EPUB chapter leads use navigation titles; body headings are folded only when matching, preventing front matter from being mislabeled.
  * User revision: the reader bar is rounded without protruding ticks; continue reading displays the latest cover.
- * User revision: the shelf shows titles without author rows; first visits paint the shelf before filling cached covers.
+ * User revision: the shelf switches between a book list and a cover grid, which fills cached covers after the first frame.
  * User revision: size and spacing reflow saves final progress only; size uses the existing idle grayscale settle.
  * User revision: controls use system type, sliders reflow on release and statistics stay on the main panel without a recent-30-days entry.
  * User revision: default turns keep their refresh policy; Refresh Settings may enable staggered GL16 water turns, while the font sheet stays compact.
@@ -141,7 +141,7 @@
 // Chevron box inside a secondary panel's back control; the old arrow was 20 px tall.
 #define READER_SHEET_BACK_PX 34
 
-#define BOOK_ROWS 13
+#define BOOK_ROWS ((int)BOOK_SHELF_PAGE_MAX)
 
 static int document_rows(void);
 #define BOOK_PX_STEP 4
@@ -405,7 +405,10 @@ static void ensure_documents(void) {
 // One two-segment capsule shares subtitle hit targets; switch directly without ink-display animation.
 #define CONTENT_HEADER_RULE_Y (UI_STATUS_HEIGHT+80)
 #define CONTENT_LIST_TOP (UI_STATUS_HEIGHT+92)
-static EpdRect content_tab(int i){return (EpdRect){36+i*152,UI_STATUS_HEIGHT+4,152,64};}
+static EpdRect content_tab(int i){return (EpdRect){36+i*144,UI_STATUS_HEIGHT+4,144,64};}
+static EpdRect content_header_button(int index) {
+    return (EpdRect){436+index*70,UI_STATUS_HEIGHT+10,56,52};
+}
 static void draw_content_tabs(uint8_t *fb,bool documents){
     EpdRect capsule=ui_rect_union(content_tab(0),content_tab(1));
     ui_fill_round_rect(fb,capsule,32,0xd0);
@@ -417,19 +420,25 @@ static void draw_content_tabs(uint8_t *fb,bool documents){
         ui_text_fixed_vc_gray(fb,r.x+r.width/2,r.y+20,(ui_i18n_english()?ui_text_fit_px(UI_TEXT_BODY,i?UI_MSG("文档"):UI_MSG("图书"),r.width-16,31):31),i?UI_MSG("文档"):UI_MSG("图书"),EPD_DRAW_ALIGN_CENTER,fg,bg);
         ui_text_fixed_vc_gray(fb,r.x+r.width/2,r.y+48,23,i?"Markdown":"EPUB/TXT",EPD_DRAW_ALIGN_CENTER,fg,bg);
     }
+    const EpdRect r = content_header_button(0);
+    const ui_icon_t icon = documents || app_settings_shelf_list() ? UI_ICON_LIST : UI_ICON_LAYOUT_GRID;
+    ui_draw_icon(fb,r.x+r.width/2,r.y+r.height/2,40,icon,documents ? 0x90 : UI_GRAY_BLACK);
 }
 static int document_row_step(void) { return ui_list_row_height(false)+22; }
 static int document_list_top(void) {
     return CONTENT_LIST_TOP + (s_excerpt_catalog && s_document_query[0] ? 48 : 0);
 }
 static int document_rows(void) { return ui_list_visible_rows(document_list_top(),1042,document_row_step()); }
-static EpdRect document_row(int row){return (EpdRect){36,document_list_top()+row*document_row_step(),612,document_row_step()-10};}
+static EpdRect content_list_row(int row,int top,int step) {
+    return (EpdRect){36,top+row*step,612,step-10};
+}
+static EpdRect document_row(int row){return content_list_row(row,document_list_top(),document_row_step());}
 static EpdRect content_action(int i){
-    return (EpdRect){504+i*75,UI_STATUS_HEIGHT+(s_excerpt_catalog?8:10),69,52};
+    return s_excerpt_catalog ? (EpdRect){504+i*75,UI_STATUS_HEIGHT+8,69,52} : content_header_button(i+1);
 }
 static EpdRect content_search_chip(void) {
     if (s_excerpt_catalog) return (EpdRect){504, UI_SUBPAGE_RULE_Y+10, 144, 46};
-    return (EpdRect){350, UI_STATUS_HEIGHT+10, 144, 52};
+    return (EpdRect){333, UI_STATUS_HEIGHT+10, 99, 52};
 }
 static void draw_content_actions(uint8_t *fb, const char *query) {
     for (int i = 0; i < 2; ++i) {
@@ -465,6 +474,49 @@ static void scan_excerpt_catalog(app_ctx_t *ctx) {
     s_document_cache_valid = true;
 }
 
+static void draw_content_list_item(uint8_t *fb,EpdRect row,const char *name,const char *author,
+                                   const char *date,bool pinned,int progress) {
+    epd_fill_rect(row,UI_GRAY_WHITE,fb);
+    const int center = row.y + row.height / 2;
+    const int left = row.x + 16;
+    const int date_x = progress < 0 ? 632 : 592;
+    const int date_px = ui_text_effective_px(UI_TEXT_CAPTION);
+    const int date_width = date ? ui_text_fixed_width_px(date_px,date) : 0;
+    const int title_px = ui_text_effective_px(UI_TEXT_BODY);
+    char title[256];
+    ui_snprintf(title,sizeof(title),"%s",name);
+    const int text_width = date_x - date_width - left - 36;
+    fit_fixed_text(title,title_px,text_width);
+    const bool show_author = author && author[0];
+    const int title_y = show_author ? center - (date_px+4)/2 : center;
+    ui_text_fixed_vc(fb,left,title_y,title_px,title,EPD_DRAW_ALIGN_LEFT,false);
+    if (show_author) {
+        char subtitle[128];
+        ui_snprintf(subtitle,sizeof(subtitle),"%s",author);
+        fit_fixed_text(subtitle,date_px,text_width);
+        ui_text_fixed_vc_gray(fb,left,center+(title_px+4)/2,date_px,subtitle,
+                              EPD_DRAW_ALIGN_LEFT,5,15);
+    }
+    if (pinned) {
+        const int x = date_x - date_width;
+        epd_fill_rect((EpdRect){x-23,center-9,10,4},0x58,fb);
+        epd_fill_rect((EpdRect){x-19,center-5,2,12},0x58,fb);
+        epd_fill_triangle(x-22,center-1,x-14,center-1,x-18,center-6,0x58,fb);
+    }
+    if (date) ui_text_fixed_vc(fb,date_x,center,date_px,date,EPD_DRAW_ALIGN_RIGHT,false);
+    if (progress < 0) return;
+
+    const double turn = 6.283185307179586;
+    const double fill = turn * (progress > 100 ? 100 : progress) / 100;
+    for (int y=-12;y<=12;++y) for (int x=-12;x<=12;++x) {
+        const int radius = x*x+y*y;
+        if (radius<64 || radius>144) continue;
+        double angle = atan2((double)x,(double)-y);
+        if (angle < 0) angle += turn;
+        epd_draw_pixel(622+x,center+y,angle<fill ? UI_GRAY_BLACK : 0xc0,fb);
+    }
+}
+
 static void draw_documents(app_ctx_t *ctx,uint8_t *fb){
     ui_clear_page(fb);
     epd_fill_rect((EpdRect){0,0,UI_LOCK_WIDTH,UI_NAV_TOP},UI_GRAY_WHITE,fb);
@@ -491,28 +543,9 @@ static void draw_documents(app_ctx_t *ctx,uint8_t *fb){
     for(int row=0;row<document_rows();row++){
         document_entry_t *d = document_visible_at((size_t)ctx->leaf*document_rows()+row);
         if (!d) break;
-        EpdRect r=document_row(row);epd_fill_rect(r,UI_GRAY_WHITE,fb);
-        char title[256];ui_snprintf(title,sizeof(title),"%s",d->name);
-        // 按 UTF-8 边界截断，日期与进度区域固定保留。
-        // Trim at UTF-8 boundaries and reserve fixed date/progress columns.
-        int title_px=ui_text_effective_px(UI_TEXT_BODY);
-        int date_px=ui_text_effective_px(UI_TEXT_CAPTION);
         const char *date_label=d->cleanup_pending?UI_MSG("清理待重试"):
                                d->date[0]?d->date:s_excerpt_catalog?"—":UI_MSG("未导入");
-        int date_x=s_excerpt_catalog?632:592;
-        int date_width=ui_text_fixed_width_px(date_px,date_label);
-        int title_width=date_x-date_width-52-36;
-        size_t n=strlen(title);while(n&&ui_text_fixed_width_px(title_px,title)>title_width){do{n--;}while(n&&((unsigned char)title[n]&0xc0)==0x80);title[n]=0;}
-        ui_text_fixed_vc(fb,52,r.y+r.height/2,title_px,title,EPD_DRAW_ALIGN_LEFT,false);
-        if(d->pinned){epd_fill_rect((EpdRect){date_x-date_width-23,r.y+r.height/2-9,10,4},0x58,fb);epd_fill_rect((EpdRect){date_x-date_width-19,r.y+r.height/2-5,2,12},0x58,fb);epd_fill_triangle(date_x-date_width-22,r.y+r.height/2-1,date_x-date_width-14,r.y+r.height/2-1,date_x-date_width-18,r.y+r.height/2-6,0x58,fb);}
-        ui_text_fixed_vc(fb,date_x,r.y+r.height/2,date_px,date_label,EPD_DRAW_ALIGN_RIGHT,false);
-        if (s_excerpt_catalog) continue;
-        unsigned pct=d->pct;if(pct>100)pct=100;
-        // 十二像素小圆环；灰底表示未读，深色弧表示阅读比例。
-        // Small pale ring with a dark arc proportional to reading progress.
-        for(int y=-12;y<=12;y++)for(int x=-12;x<=12;x++){int radius=x*x+y*y;if(radius<64||radius>144)continue;
-            double angle=atan2((double)x,(double)-y);if(angle<0)angle+=6.283185307179586;
-            epd_draw_pixel(622+x,r.y+r.height/2+y,angle<6.283185307179586*pct/100?0x00:0xc0,fb);}
+        draw_content_list_item(fb,document_row(row),d->name,NULL,date_label,d->pinned,s_excerpt_catalog ? -1 : d->pct);
     }
     int pages=count?(int)((count+document_rows()-1)/document_rows()):1;
     ui_nav_draw_pager(fb,(int)count,UI_MSG("篇文档"),ctx->leaf,pages);ui_nav_draw(fb,s_excerpt_catalog ? 2 : 1);
@@ -585,12 +618,14 @@ static void draw_content_sort(uint8_t *fb){
 static const char* TAG = "book";
 static int s_presented_view = -1;
 static int s_presented_shelf_leaf;
+static bool s_presented_shelf_list;
 static bool s_reader_image_refresh_pending;
 static char s_requested_open[BOOK_STORE_PATH_MAX];
 static bool s_requested_open_home;
 static bool s_reader_return_home;
 static shelf_entry_t* s_shelf;
 static shelf_entry_t *s_shelf_page;
+static int s_shelf_author_leaf = -1, s_shelf_author_row;
 static book_shelf_index_t s_shelf_disk;
 static bool s_shelf_paged, s_shelf_disk_valid, s_shelf_index_dirty;
 static uint32_t s_shelf_page_first, s_shelf_page_count, s_shelf_disk_media;
@@ -862,7 +897,7 @@ static void shelf_require_complete(app_ctx_t *ctx);
 static void shelf_index_checkpoint(app_ctx_t *ctx, bool allow_large);
 static void shelf_index_publish(void);
 
-static const shelf_entry_t *shelf_entry_at(int index) {
+static shelf_entry_t *shelf_entry_at(int index) {
     if (index < 0 || index >= s_visible_count) return NULL;
     if (!s_shelf_paged) return &s_shelf[index];
     uint32_t offset = (uint32_t)index - s_shelf_page_first;
@@ -968,13 +1003,30 @@ static EpdRect progress_rect(void) {
 static int shelf_grid_side(void){return app_settings_system_font_size()>=140?2:3;}
 _Static_assert((UI_LOCK_WIDTH - 24 - 2 * UI_GAP) / 3 - 12 == BOOK_COVER_SMALL_W, "Small cover bounds must match the shelf");
 _Static_assert((UI_LOCK_WIDTH - 2 * UI_MARGIN - UI_GAP) / 2 - 12 == BOOK_COVER_LARGE_W, "Large cover bounds must match the shelf");
-static int shelf_rows(void){int n=shelf_grid_side();return n*n;}
+static int shelf_list_step(void) {
+    // 用系统字号计算两行所需的行高，避免阅读字体切换改变书架分页。
+    // Size two lines from the system preset so the active reading font cannot change pagination.
+    const int scale = app_settings_system_font_size();
+    return ((UI_TEXT_BODY + UI_TEXT_CAPTION) * scale + 50) / 100 + 20;
+}
+static int shelf_rows(void) {
+    if (app_settings_shelf_list()) {
+        const int rows = (UI_NAV_PAGER_TOP - CONTENT_LIST_TOP) / shelf_list_step();
+        return rows < BOOK_ROWS ? rows : BOOK_ROWS;
+    }
+    int side = shelf_grid_side();
+    return side * side;
+}
 static int shelf_cell_height(void){return (UI_NAV_PAGER_TOP-CONTENT_LIST_TOP)/shelf_grid_side();}
 static EpdRect row_rect(int row) {
     int n=shelf_grid_side(),col=row%n,line=row/n;
     int margin=n==3?12:UI_MARGIN;
     int cell=(UI_LOCK_WIDTH-2*margin-(n-1)*UI_GAP)/n,h=shelf_cell_height();
     return (EpdRect){margin+col*(cell+UI_GAP),CONTENT_LIST_TOP+line*h,cell,h};
+}
+static EpdRect shelf_item_rect(int row) {
+    if (!app_settings_shelf_list()) return row_rect(row);
+    return content_list_row(row,CONTENT_LIST_TOP,shelf_list_step());
 }
 static void release_spare_covers(void) {
     for (int i = 0; i < SHELF_SPARE_COVERS; ++i) free(s_spare_covers[i].gray);
@@ -1157,6 +1209,9 @@ static void draw_shelf_cover(uint8_t* fb, EpdRect card, int row, const char* nam
     if(s_covers[row].gray){
         const uint8_t *gray=s_covers[row].gray;
         unsigned source_w=s_covers[row].width,source_h=s_covers[row].height;
+#ifdef IFINK_COVER_MIDTONE_DITHER
+        const bool wide_dither = book_cover_has_flat_midtones(gray,source_w,source_h);
+#endif
         const bool native_size = source_w == (unsigned)image.width && source_h == (unsigned)image.height;
         for(int y=0;y<image.height;++y){
             unsigned sy=native_size?(unsigned)y:(unsigned)((uint64_t)(unsigned)y*source_h/(unsigned)image.height);
@@ -1165,6 +1220,12 @@ static void draw_shelf_cover(uint8_t* fb, EpdRect card, int row, const char* nam
                 unsigned sx=native_size?(unsigned)x:(unsigned)((uint64_t)(unsigned)x*source_w/(unsigned)image.width);
                 // 抖动直接用原始灰度，避免纯白和浅灰被提前截暗。/ Dither the original luminance so whites and highlights retain their levels.
                 uint8_t tone=gray[sy*source_w+sx];
+#ifdef IFINK_COVER_MIDTONE_DITHER
+                if (wide_dither) {
+                    epd_draw_pixel(image.x+x,image.y+y,ui_image_dither_cover_gray(tone,image.x+x,image.y+y),fb);
+                    continue;
+                }
+#endif
                 epd_draw_pixel(image.x+x,image.y+y,ui_image_dither_gray(tone,image.x+x,image.y+y),fb);
             }
         }
@@ -2575,13 +2636,24 @@ static void render_view(app_ctx_t* ctx, uint8_t* fb) {
             ui_nav_draw(fb,1);
             return;
         }
-        if(s_message[0]||s_shelf_warning[0])ui_text(fb,UI_MARGIN,1023,17,s_message[0]?s_message:s_shelf_warning,EPD_DRAW_ALIGN_LEFT,false);
+        const bool list = app_settings_shelf_list();
+        const char *message = s_message[0] ? s_message : s_shelf_warning;
+        if (message[0]) {
+            if (list) {
+                int px = ui_text_fit_px(UI_TEXT_CAPTION,message,UI_LOCK_WIDTH-2*UI_MARGIN,22);
+                ui_text_fixed_vc(fb,UI_MARGIN,UI_NAV_PAGER_TOP+9,px,message,EPD_DRAW_ALIGN_LEFT,false);
+            } else ui_text(fb,UI_MARGIN,1023,17,message,EPD_DRAW_ALIGN_LEFT,false);
+        }
         if(!s_visible_count&&s_count)ui_text(fb,UI_MARGIN,308,UI_PX_CAPTION,UI_MSG("当前筛选没有图书"),EPD_DRAW_ALIGN_LEFT,false);
         if(!s_message[0]||s_visible_count){
             int rows=shelf_rows();
             for (int row = 0; row < rows; ++row) {
                 const shelf_entry_t *item = shelf_entry_at(ctx->leaf * rows + row);
                 if (!item) break;
+                if (list) {
+                    draw_content_list_item(fb,shelf_item_rect(row),item->name,item->author,NULL,item->pinned,item->pct);
+                    continue;
+                }
                 EpdRect r=row_rect(row);
                 char name[128];copy_text(name,sizeof(name),item->name);
                 draw_shelf_cover(fb,r,row,name);
@@ -2599,16 +2671,16 @@ static void render_view(app_ctx_t* ctx, uint8_t* fb) {
 static void render(app_ctx_t* ctx, uint8_t* fb) {
     SHELF_PERF_SCOPE(perf,SP_RENDER,s_view,0);
     ui_text_set_system_scale(s_view != READING);
-    if (s_view == SHELF || s_view == MANAGE) prepare_covers(ctx);
+    if ((s_view == SHELF || s_view == MANAGE) && !app_settings_shelf_list()) prepare_covers(ctx);
     lock_draw();
     render_view(ctx,fb);
     if (s_sort_open) draw_content_sort(fb);
     unlock_draw();
 }
-static bool shelf_entry_present(app_ctx_t* ctx, app_redraw_t redraw, enum EpdDrawError* result) {
+static bool shelf_entry_present(app_ctx_t* ctx, app_redraw_t redraw, EpdRect midtone, enum EpdDrawError* result) {
     unsigned batch = s_shelf_cover_batch;
     s_shelf_cover_batch = 0;
-    if (s_view != SHELF || ctx->leaf || s_sort_open || redraw == APP_REDRAW_FULL)
+    if (s_view != SHELF || ctx->leaf || s_sort_open || redraw == APP_REDRAW_FULL || app_settings_shelf_list())
         s_shelf_entry_clean = false;
     if (!s_shelf_entry_clean || (redraw != APP_REDRAW_PAGE && !batch)) return false;
     bool page = redraw == APP_REDRAW_PAGE;
@@ -2626,11 +2698,47 @@ static bool shelf_entry_present(app_ctx_t* ctx, app_redraw_t redraw, enum EpdDra
         }
     }
     *result = update_display_shelf_entry(ctx->hl, page ? (EpdRect){0,128,684,928} : s_area,
-                                         page ? ui_nav_rect() : (EpdRect){0}, covers, count);
+                                         page ? ui_nav_rect() : (EpdRect){0}, covers, count,midtone);
     if (*result == EPD_DRAW_SUCCESS) s_shelf_entry_drawn |= drawn;
     if (!more) s_shelf_entry_clean = false;
     return true;
 }
+static EpdRect shelf_midtone_cover(app_ctx_t *ctx, app_redraw_t redraw, bool shelf_turn) {
+#ifdef IFINK_COVER_MIDTONE_DITHER
+    (void)ctx; (void)redraw; (void)shelf_turn;
+    return (EpdRect){0};
+#else
+    if (s_view != SHELF || s_sort_open || s_scan_pending || redraw == APP_REDRAW_FULL || app_settings_shelf_list())
+        return (EpdRect){0};
+    const unsigned mask = redraw == APP_REDRAW_PAGE || shelf_turn
+        ? (1u << shelf_rows()) - 1 : s_shelf_cover_batch;
+    for (int i = 0; i < shelf_rows(); ++i) {
+        const int index = ctx->leaf * shelf_rows() + i;
+        if (!(mask & (1u << i)) || index >= s_visible_count || s_covers[i].index != index ||
+            !book_cover_has_flat_midtones(s_covers[i].gray, s_covers[i].width, s_covers[i].height)) continue;
+        EpdRect rect = shelf_image_rect(row_rect(i),i);
+        if (display_area_changed(ctx->hl,ui_rotate_rect_to_fb(rect))) return rect;
+    }
+    return (EpdRect){0};
+#endif
+}
+
+static enum EpdDrawError present_reader_status(app_ctx_t* ctx, app_redraw_t redraw, bool landscape) {
+    if (redraw == APP_REDRAW_FULL || s_reader_cleanup || !app_book_reader_body_visible() ||
+        (s_reader_fullscreen && s_reader_immersive)) return EPD_DRAW_SUCCESS;
+
+    // 用等灰保持的波形，只驱动发生变化的笔画；精确边界保护正文。
+    // Hold equal grays and drive only changed strokes; exact clipping protects the body.
+    enum EpdRotation previous = epd_get_rotation();
+    if (landscape) reader_set_landscape_rotation();
+    EpdRect strip = {0, 0, landscape ? UI_LOCK_HEIGHT : UI_LOCK_WIDTH, UI_STATUS_HEIGHT};
+    enum EpdDrawError result = EPD_DRAW_SUCCESS;
+    if (display_area_changed(ctx->hl, ui_rotate_rect_to_fb(strip)))
+        result = update_display_reader_status(ctx->hl,strip);
+    if (landscape) epd_set_rotation(previous);
+    return result;
+}
+
 static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     // 通用入口会开启系统缩放；局刷/空闲也须在预渲染前恢复阅读字号。
     // Restore reader scale even for area/idle presents, before any prefetched header is drawn.
@@ -2651,12 +2759,16 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     int64_t start = esp_timer_get_time();
     operation_log_event(OPLOG_PRESENT,0,redraw,s_view,s_water_turn_pending,0);
     bool shelf_turn = s_presented_view == SHELF && s_view == SHELF && s_presented_shelf_leaf != ctx->leaf;
+    bool left_grid = s_presented_view == SHELF && !s_presented_shelf_list;
+    bool layout_changed = s_presented_view == SHELF && s_view == SHELF &&
+        s_presented_shelf_list != app_settings_shelf_list();
     EpdRect old_regions[DISPLAY_CONTENT_REGION_MAX];
-    unsigned old_count = shelf_turn ? content_cleanup_regions(old_regions, true, false) : 0;
-    if (shelf_turn) s_shelf_entry_clean = false;
+    unsigned old_count = left_grid && (shelf_turn || layout_changed)
+        ? content_cleanup_regions(old_regions, true, false) : 0;
+    if (shelf_turn || layout_changed) s_shelf_entry_clean = false;
     if (redraw == APP_REDRAW_PAGE) {
         if (s_presented_view == SHELF && s_view == DOCUMENTS)
-            old_count = content_cleanup_regions(old_regions, true, true);
+            old_count = content_cleanup_regions(old_regions, left_grid, true);
         if (old_count) display_content_cleanup_next(old_regions, old_count);
     }
     if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) render(ctx, ctx->fb);
@@ -2666,28 +2778,34 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     SHELF_PERF_SCOPE(nav_output_perf,SP_NAV_OUTPUT,1,redraw);
     enum EpdDrawError err;
     const bool landscape = reader_landscape();
+    const EpdRect midtone = shelf_midtone_cover(ctx, redraw, shelf_turn);
+    const enum EpdDrawError status_err = present_reader_status(ctx, redraw, landscape);
     bool image_gray_refresh = s_reader_image_refresh_pending && s_view == READING &&
         s_reader_panel == READER_PANEL_NONE && !s_toolbar && !s_clear_confirm;
     if (shelf_turn && redraw == APP_REDRAW_AREA) {
-        err = update_display_content_turn(ctx->hl, s_area, old_regions, old_count);
-    } else if (shelf_entry_present(ctx,redraw,&err)) {
+        err = update_display_content_turn(ctx->hl, s_area, old_regions, old_count,midtone);
+    } else if (shelf_entry_present(ctx,redraw,midtone,&err)) {
         // 首页进入时在同一轮加强实际封面。/ Strengthen real covers during the same Home-to-shelf update.
+    } else if (midtone.width) {
+        const bool page = redraw == APP_REDRAW_PAGE;
+        err = update_display_cover_frame(ctx->hl,page ? (EpdRect){0,128,684,928} : s_area,
+                                        page ? ui_nav_rect() : (EpdRect){0},midtone,false);
     }
     else if (image_gray_refresh && !landscape && !s_reader_cleanup && s_presented_view == (int)READING) {
         // 灰阶只驱动正文，避免每张插图都把整屏先清白再闪回。
         // Drive the grayscale body from the current frame instead of clearing the whole screen to white.
-        err = update_display_area_with(ctx->hl, &E0470_FULL_WAVEFORM, MODE_GC16, reader_area());
+        err = update_display_reader_area(ctx->hl, &E0470_FULL_WAVEFORM, MODE_GC16, reader_area(), false);
         if (err == EPD_DRAW_SUCCESS && s_reader_footer_pending)
-            err = update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16, progress_rect());
+            err = update_display_reader_area(ctx->hl, &E0470_WAVEFORM, MODE_GL16, progress_rect(), false);
         if (err == EPD_DRAW_SUCCESS && s_reader_fullscreen)
-            err = update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16,
-                                                reader_fullscreen_progress_area());
+            err = update_display_reader_area(ctx->hl, &E0470_WAVEFORM, MODE_GL16,
+                                             reader_fullscreen_progress_area(), false);
     }
     else if (image_gray_refresh && !landscape) err = update_display_with(ctx->hl, &E0470_FULL_WAVEFORM, MODE_GC16);
     else if (redraw == APP_REDRAW_FULL || s_reader_cleanup) err = update_display_full(ctx->hl);
     else if (image_gray_refresh) err = update_display_with(ctx->hl, &E0470_FULL_WAVEFORM, MODE_GC16);
     else if(landscape && s_water_turn_pending) {
-        // Stagger the body in visual coordinates and update status and progress independently.
+        // 错相只刷正文，状态栏已单独定稿。/ Stagger only the body; the status strip was already settled.
 #ifdef PICO_HOST_SIMULATOR
         ++s_sim_water_turns;
 #endif
@@ -2695,12 +2813,9 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         reader_set_landscape_rotation();
         EpdRect body = landscape_reader_area();
         err = update_display_water_turn(ctx->hl, body, s_water_turn_dir, true);
-        if (err == EPD_DRAW_SUCCESS && body.y)
-            err = update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16,
-                                                (EpdRect){0,0,body.width,body.y});
         if (err == EPD_DRAW_SUCCESS && body.y + body.height < UI_LOCK_WIDTH)
-            err = update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16,
-                (EpdRect){0,body.y+body.height,body.width,UI_LOCK_WIDTH-body.y-body.height});
+            err = update_display_reader_area(ctx->hl, &E0470_WAVEFORM, MODE_GL16,
+                (EpdRect){0,body.y+body.height,body.width,UI_LOCK_WIDTH-body.y-body.height}, false);
         epd_set_rotation(previous);
     }
     else if(wide_panel_open() && redraw==APP_REDRAW_AREA)err=update_display_area_diff_with(ctx->hl,&E0470_WAVEFORM,MODE_GL16,s_area);
@@ -2710,20 +2825,23 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         // The turn effect is independent of the footer: full-screen turns still use the selected water effect.
         err = s_water_turn_pending
             ? update_display_water_turn(ctx->hl, s_area, s_water_turn_dir, false)
+            : app_book_reader_body_visible()
+                ? update_display_reader_area(ctx->hl, &E0470_WAVEFORM, s_mode, s_area,
+                                             !s_reader_fullscreen && s_mode == MODE_GL16)
             : s_reader_fullscreen && s_mode == MODE_GL16
                 ? update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM, s_mode, s_area)
                 : update_display_area_with(ctx->hl, &E0470_WAVEFORM, s_mode, s_area);
         if (s_reader_fullscreen && err == EPD_DRAW_SUCCESS) {
             // 百分比不变时差分直接跳过；变化时只驱动最底部的少量像素。
             // Skip unchanged percentages; otherwise update only the small bottom strip.
-            err = update_display_area_diff_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16,
-                                                reader_fullscreen_progress_area());
+            err = update_display_reader_area(ctx->hl, &E0470_WAVEFORM, MODE_GL16,
+                                             reader_fullscreen_progress_area(), false);
         }
         if (s_reader_footer_pending) {
             // 普通翻页页脚只驱动变化像素；全刷由上方整屏分支一次完成。
             // Ordinary turns drive only changed footer pixels; the full-screen branch handles cleanup at once.
-            err = (enum EpdDrawError)(err | update_display_area_with(ctx->hl, &E0470_FOLLOW_WAVEFORM,
-                                                                     MODE_DU, progress_rect()));
+            err = (enum EpdDrawError)(err | update_display_reader_area(ctx->hl, &E0470_FOLLOW_WAVEFORM,
+                                                                       MODE_DU, progress_rect(), false));
             ESP_LOGI(TAG, "reader regions body_h=%d footer=diff pct=%u", s_area.height, percent(s_page));
         }
     }
@@ -2731,6 +2849,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         ? update_display_mode_diff(ctx->hl, APP_PAGE_REFRESH_MODE)
         : s_view==SHELF?update_display_navigation_page(ctx->hl,(EpdRect){0,128,684,928},ui_nav_rect()):
           s_view==DOCUMENTS?update_display_navigation_page(ctx->hl,(EpdRect){0},ui_nav_rect()):update_display_fast_page(ctx->hl);
+    err = (enum EpdDrawError)(err | status_err);
     shelf_perf_end(&epd_perf);
     int64_t displayed = esp_timer_get_time();
     reader_prefetch_end(prep);
@@ -2757,7 +2876,10 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     s_reader_cleanup = false;
     s_reader_image_refresh_pending = false;
     s_presented_view = (int)s_view;
-    if (s_view == SHELF) s_presented_shelf_leaf = ctx->leaf;
+    if (s_view == SHELF) {
+        s_presented_shelf_leaf = ctx->leaf;
+        s_presented_shelf_list = app_settings_shelf_list();
+    }
     s_reader_footer_pending = false;
     s_water_turn_pending = false;
     s_mode = MODE_GL16;
@@ -3824,6 +3946,7 @@ static int compare_books(const void* a, const void* b) {
     int name=content_name_compare(x->name,y->name);return name?name:strcmp(x->path,y->path);
 }
 static void sort_shelf(app_ctx_t* ctx) {
+    s_shelf_author_leaf = -1;
     if (s_count > 1) qsort(s_shelf, s_count, sizeof(*s_shelf), compare_books);
     s_visible_count = 0;
     while (s_visible_count < s_count && shelf_matches(&s_shelf[s_visible_count])) ++s_visible_count;
@@ -4185,6 +4308,7 @@ static uint32_t shelf_index_order(void) {
 }
 
 static bool shelf_load_page(int leaf) {
+    s_shelf_author_leaf = -1;
     if (!s_shelf_paged) return true;
     int rows = shelf_rows();
     uint32_t first = (uint32_t)leaf * rows;
@@ -4497,14 +4621,36 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
 
 
 #ifdef IFINK_BLE_PAGER
+static app_redraw_t on_key(app_ctx_t *ctx,int key);
+
 bool app_book_bluetooth_page_ready(void) {
     return app_book_reader_body_visible() && !s_dictionary.open && !s_note_card &&
            !s_progress_drag && s_reader_slider < 0 && !s_reader_multi.active;
 }
 
-app_redraw_t app_book_bluetooth_turn(app_ctx_t *ctx, int direction) {
-    if ((direction != -1 && direction != 1) || !app_book_bluetooth_page_ready()) return APP_REDRAW_NONE;
-    return turn_page(ctx,direction);
+app_redraw_t app_book_bluetooth_turn(app_ctx_t *ctx, int action) {
+    if (!app_book_bluetooth_page_ready()) return APP_REDRAW_NONE;
+    switch (action) {
+    case -1: return on_key(ctx,UI_KEY_1);
+    case 2: return on_key(ctx,UI_KEY_2);
+    case 1: return on_key(ctx,UI_KEY_3);
+    default: return APP_REDRAW_NONE;
+    }
+}
+
+void app_book_bluetooth_refresh_status(app_ctx_t *ctx) {
+    if (!app_book_reader_body_visible() || (s_reader_fullscreen && s_reader_immersive)) return;
+    const bool landscape = reader_landscape();
+    lock_draw();
+    const enum EpdRotation previous = epd_get_rotation();
+    if (landscape) {
+        reader_set_landscape_rotation();
+        reader_status(ctx->fb,s_book_title[0] ? s_book_title : s_title,true);
+        epd_set_rotation(previous);
+    } else if (s_reader_fullscreen) reader_page_status(ctx->fb);
+    else reader_status(ctx->fb,NULL,false);
+    unlock_draw();
+    guard_draw_result(ctx->hl,present_reader_status(ctx,APP_REDRAW_AREA,landscape));
 }
 #endif
 
@@ -5791,7 +5937,7 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
     if (s_message[0] && !s_visible_count) return APP_REDRAW_NONE;
     int rows = shelf_rows();
     for (int row = 0; row < rows; ++row) {
-        if (!ui_rect_hit(row_rect(row), x, y)) continue;
+        if (!ui_rect_hit(shelf_item_rect(row), x, y)) continue;
         int index = ctx->leaf * rows + row;
         if (index >= s_visible_count) return APP_REDRAW_PAGE;
         const shelf_entry_t *entry = shelf_entry_at(index);
@@ -5896,7 +6042,8 @@ static void on_enter(app_ctx_t* ctx) {
 static void book_on_exit(app_ctx_t* ctx) {
     if (s_presented_view == SHELF || s_presented_view == DOCUMENTS) {
         EpdRect old_regions[DISPLAY_CONTENT_REGION_MAX];
-        unsigned count = content_cleanup_regions(old_regions, s_presented_view == SHELF, true);
+        unsigned count = content_cleanup_regions(old_regions,
+            s_presented_view == SHELF && !s_presented_shelf_list,true);
         display_content_cleanup_next(old_regions, count);
     }
     s_shelf_entry_clean = false;
@@ -5994,7 +6141,7 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
     int rows = shelf_rows();
     int count = s_visible_count;
     for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
-        *rect = row_rect(row);
+        *rect = shelf_item_rect(row);
         if (ui_rect_hit(*rect, x, y)) return row;
     }
     return -1;
@@ -6020,7 +6167,23 @@ static app_redraw_t content_tab_action(app_ctx_t *ctx, bool documents) {
             s_scan_pending = true;
             s_shelf_disk_valid = false;
         }
-        prepare_covers(ctx);
+    }
+    return APP_REDRAW_PAGE;
+}
+static app_redraw_t content_layout_action(app_ctx_t *ctx) {
+    const int first = ctx->leaf * shelf_rows();
+    if (app_settings_set_shelf_list(!app_settings_shelf_list()) != ESP_OK) {
+        ui_nav_notice_show(UI_MSG("保存失败，请重试"),ctx->now_ms);
+        return APP_REDRAW_PAGE;
+    }
+    ctx->leaf = first / shelf_rows();
+    int pages = leaves();
+    if (ctx->leaf >= pages) ctx->leaf = pages - 1;
+    s_cover_pending_mask = s_shelf_cover_batch = 0;
+    s_pressed_control = -1;
+    if (!s_scan_pending && !shelf_load_page(ctx->leaf)) {
+        s_shelf_disk_valid = false;
+        s_scan_pending = true;
     }
     return APP_REDRAW_PAGE;
 }
@@ -6042,6 +6205,7 @@ static app_redraw_t gesture_event_local(app_ctx_t* ctx, const ui_gesture_event_t
         if (!s_excerpt_catalog)
             for (int i = 0; i < 2; ++i)
                 if (content_tapped(content_tab(i), ev)) return content_tab_action(ctx, i == 1);
+        if (!documents && content_tapped(content_header_button(0),ev)) return content_layout_action(ctx);
         if (documents_loading && !s_excerpt_catalog) {
             int tab=ui_nav_hit(ev->x0,ev->y0);
             if(tab>=0)ui_nav_request(ctx,tab);
@@ -6354,11 +6518,44 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx, int direction) {
     }
     ctx->leaf = next;
     s_pressed_control = -1;
-    prepare_covers(ctx);
     render(ctx, ctx->fb);
     s_area = (EpdRect){0,CONTENT_LIST_TOP,UI_LOCK_WIDTH,UI_NAV_TOP-CONTENT_LIST_TOP};
     s_mode = MODE_GL16;
     return APP_REDRAW_AREA;
+}
+
+static app_redraw_t shelf_author_tick(app_ctx_t *ctx) {
+    if (s_shelf_author_leaf != ctx->leaf) {
+        s_shelf_author_leaf = ctx->leaf;
+        s_shelf_author_row = 0;
+    }
+    const int rows = shelf_rows();
+    while (s_shelf_author_row < rows) {
+        const int row = s_shelf_author_row++;
+        shelf_entry_t *item = shelf_entry_at(ctx->leaf*rows+row);
+        if (!item) {
+            s_shelf_author_row = rows;
+            break;
+        }
+        const char *ext = strrchr(item->path,'.');
+        if (item->removed || item->author[0] || !ext || strcasecmp(ext,".epub")) continue;
+
+        // 每次空闲只读一份 EPUB 元数据，先让书名和翻页区显示出来。
+        // Read one EPUB's metadata per idle tick after painting titles and pagination.
+        char title[sizeof(item->name)], author[sizeof(item->author)];
+        const esp_err_t err = book_epub_metadata(item->path,title,sizeof(title),author,sizeof(author));
+        s_cover_next_ms = esp_timer_get_time()/1000 + 150;
+        if (err != ESP_OK || !author[0]) return APP_REDRAW_NONE;
+        copy_text(item->author,sizeof(item->author),author);
+        ui_text_set_system_scale(true);
+        s_area = shelf_item_rect(row);
+        s_mode = MODE_GL16;
+        lock_draw();
+        draw_content_list_item(ctx->fb,s_area,item->name,item->author,NULL,item->pinned,item->pct);
+        unlock_draw();
+        return APP_REDRAW_AREA;
+    }
+    return APP_REDRAW_NONE;
 }
 
 // One source read/decode per tick, then leave an input window. Push at most one
@@ -6508,8 +6705,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     if (s_view == SHELF && !s_scan_pending && ctx->now_ms >= s_cover_next_ms &&
         !(touch && touch->touched) && !ctx->released) {
-        app_redraw_t covers = shelf_cover_tick(ctx);
-        if (covers != APP_REDRAW_NONE) return covers;
+        app_redraw_t detail = app_settings_shelf_list() ? shelf_author_tick(ctx) : shelf_cover_tick(ctx);
+        if (detail != APP_REDRAW_NONE) return detail;
         if (!s_cover_pending_mask) shelf_index_publish();
     }
     if (s_view == SHELF && !s_scan_pending && s_shelf_audit_pending && s_shelf_disk_valid &&

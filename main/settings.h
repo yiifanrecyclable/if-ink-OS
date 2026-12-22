@@ -159,6 +159,8 @@ esp_err_t app_settings_set_reader_vertical_turn(bool on);
 /// 书架排序偏好重启后保持。/ Persist the shelf's recent-reading sort across restarts.
 bool app_settings_shelf_recent_sort(void);
 esp_err_t app_settings_set_shelf_recent_sort(bool on);
+bool app_settings_shelf_list(void);
+esp_err_t app_settings_set_shelf_list(bool list);
 /// 字间距档位 0..4，默认 2 居中；对应 -4/-2/0/+2/+4 像素。/ Tracking index 0..4, centered default 2; maps to -4/-2/0/+2/+4 pixels.
 uint8_t app_settings_book_tracking(void);
 esp_err_t app_settings_set_book_tracking(uint8_t index);

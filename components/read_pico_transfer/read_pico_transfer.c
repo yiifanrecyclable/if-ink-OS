@@ -902,7 +902,7 @@ static void ip_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (accepted) ESP_LOGI("transfer", "sta ready url=%s", url);
 }
 
-// 每次仅配置已扫描的候选；手动选网只有一个候选。/ Configure only scanned candidates; explicit selection has exactly one candidate.
+// 每次只配置一个候选；手动选网只有一个候选。/ Configure one candidate per attempt; explicit selection has exactly one.
 static esp_err_t connect_saved_candidate(unsigned attempt){
     int index=profiles_candidate_for_attempt(&s_sta_candidates,attempt);
     if(index<0||index>=s_sta_profiles.count)return ESP_ERR_NOT_FOUND;
@@ -2088,8 +2088,14 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
         set_error(ESP_OK);
         ESP_LOGI("transfer", "ap ready url=%s", READ_PICO_TRANSFER_URL);
     } else {
-        if(cfg->use_selected_wifi){s_sta_candidates=(transfer_wifi_candidates_t){.count=1,.order={0}};}
-        else{err=scan_saved_candidates(&s_sta_profiles,&s_sta_candidates);if(err!=ESP_OK)goto fail;}
+        if (cfg->use_selected_wifi) s_sta_candidates=(transfer_wifi_candidates_t){.count=1,.order={0}};
+        else if (cfg->try_saved_without_scan) {
+            s_sta_candidates.count = s_sta_profiles.count;
+            for (int i = 0; i < s_sta_profiles.count; ++i) s_sta_candidates.order[i] = i;
+        } else {
+            err=scan_saved_candidates(&s_sta_profiles,&s_sta_candidates);
+            if(err!=ESP_OK)goto fail;
+        }
         int64_t now = esp_timer_get_time() / 1000;
         portENTER_CRITICAL(&s_lock); connection_begin(&s_connection, now); portEXIT_CRITICAL(&s_lock);
         read_pico_transfer_service_poll();

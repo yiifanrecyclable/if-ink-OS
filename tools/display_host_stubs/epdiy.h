@@ -15,7 +15,5 @@ void epd_poweron(void);
 void epd_poweroff(void);
 bool epd_clear(void);
 void epd_lcd_set_prefill_lines(int lines);
-#ifdef IFINK_NAV_SKIP_UNCHANGED
 int epd_width(void);
 int epd_height(void);
-#endif

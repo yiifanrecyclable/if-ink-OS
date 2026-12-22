@@ -170,7 +170,8 @@ static const char *const cloud_guide[]={
             UI_MSG("obsidian端一键推送插件可联系作者获取"),
             UI_MSG("设置页「保存与恢复」功能会将本页设置一并备份")
         };
-static bool s_sync_pending;
+static bool s_sync_pending, s_sync_active;
+static uint32_t s_time_drawn_sync;
 static bool s_config_confirm, s_reset_confirm;
 typedef enum { CONFIG_SAVE, CONFIG_RESTORE, CONFIG_RESET, CONFIG_ACTION_COUNT } config_action_t;
 static config_action_t s_config_feedback;
@@ -1572,10 +1573,19 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
         }
         section(fb,UI_PAGE_Y(253),UI_MSG("当前时间 · 北京时间"));row(fb,UI_PAGE_Y(296),shown,"");
-        row(fb,UI_PAGE_Y(407),UI_MSG("通过 WiFi 对时"),UI_MSG("立即同步  ›"));row(fb,UI_PAGE_Y(518),UI_MSG("手动设置"),UI_MSG("编辑  ›"));
+        row(fb,UI_PAGE_Y(407),UI_MSG("联网对时"),"");
+        ui_draw_icon(fb,627,UI_PAGE_Y(407)+SETTINGS_ROW_H/2,22,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
+        row(fb,UI_PAGE_Y(518),UI_MSG("手动设置"),UI_MSG("编辑  ›"));
         settings_divider(fb,UI_PAGE_Y(624),36,612);section(fb,UI_PAGE_Y(640),UI_MSG("状态栏显示"));
         row(fb,status_display_row_y(0),UI_MSG("显示日期"),app_settings_status_show_date()?UI_MSG("开启  ›"):UI_MSG("关闭  ›"));
         row(fb,status_display_row_y(1),UI_MSG("日期格式"),status_date_labels[app_settings_status_date_format()]);
+        char synced[64] = UI_MSG("尚未联网校时");
+        const time_t last = s_time_drawn_sync = app_time_service_last_sync();
+        if (last) app_settings_format_status_clock_with_date(last,synced,sizeof(synced));
+        char detail[128];
+        ui_snprintf(detail,sizeof(detail),last?UI_MSG("上次联网校时 %s"):"%s",synced);
+        ui_text_fixed_vc(fb,54,UI_PAGE_Y(990),ui_text_fit_px(UI_TEXT_CAPTION,detail,576,40),
+                         detail,EPD_DRAW_ALIGN_LEFT,false);
         if(s_notice[0]){
             int px=ui_text_fit_px(UI_TEXT_CAPTION,s_notice,576,40);
             ui_text_fixed_vc(fb,54,UI_PAGE_Y(1048),px,s_notice,EPD_DRAW_ALIGN_LEFT,false);
@@ -1648,7 +1658,7 @@ static void on_enter(app_ctx_t *ctx) {
     s_main_page = s_font_page = s_cloud_scroll = 0;
     s_scroll_drag_consumed = s_content_present_pending = false;
     app_files_wallpaper_close();banner_picker_clear();s_status_notice_only=false;
-    s_sync_pending = s_boot_pending = false;
+    s_sync_pending = s_sync_active = s_boot_pending = false;
     s_config_confirm = false;
     s_config_feedback = CONFIG_ACTION_COUNT;
     s_reset_confirm = false;
@@ -1670,6 +1680,11 @@ static void on_enter(app_ctx_t *ctx) {
 }
 
 static app_redraw_t on_tick(app_ctx_t *ctx) {
+    if (s_page != SETTINGS_TIME && (s_sync_pending || s_sync_active)) {
+        app_time_service_stop();
+        s_sync_pending = s_sync_active = false;
+        s_notice[0] = 0;
+    }
 #ifdef IFINK_BLE_PAGER
     if (s_page == SETTINGS_BLE_PAGER) return ble_pager_tick(ctx);
 #endif
@@ -1780,28 +1795,25 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         }
         return APP_REDRAW_NONE;
     }
-    if (!s_sync_pending) return APP_REDRAW_NONE;
-    s_sync_pending = false;
+    if (!s_sync_pending && !s_sync_active)
+        return s_page == SETTINGS_TIME && s_time_drawn_sync != app_time_service_last_sync()
+            ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
     uint32_t utc = 0;
-    read_pico_transfer_status_t network = {0};
-    read_pico_transfer_get_status(&network);
-    app_time_service_stop();
-    esp_err_t err = read_pico_transfer_sync_time(&utc);
-    bool network_time_received = err == ESP_OK;
-    if (network_time_received) {
-        uint8_t payload[4] = {(uint8_t)utc, (uint8_t)(utc >> 8), (uint8_t)(utc >> 16), (uint8_t)(utc >> 24)};
-        err = read_pico_pmu_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
-        if (err == ESP_OK) err = read_pico_pmu_cmd(PMU_CMD_TIME_GET, NULL, 0);
+    esp_err_t err;
+    if (s_sync_pending) {
+        s_sync_pending = false;
+        err = pager_radio_idle() ? app_time_service_manual_begin(ctx->now_ms) : ESP_ERR_INVALID_STATE;
         if (err == ESP_OK) {
-            const pmu_snapshot_t *pmu = read_pico_pmu_get();
-            if (!pmu || !pmu->time_synced || pmu->unix_sec < utc || pmu->unix_sec - utc > 10)
-                err = ESP_ERR_INVALID_RESPONSE;
+            s_sync_active = true;
+            return APP_REDRAW_NONE;
         }
+    } else {
+        err = app_time_service_manual_poll(ctx->now_ms,&utc);
+        if (err == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
+        s_sync_active = false;
     }
-    ESP_LOGI(TAG, "time sync network=%d ready=%d utc=%lu result=%s",
-             network.mode, network.network_ready, (unsigned long)utc, esp_err_to_name(err));
     const char *notice = err == ESP_OK ? UI_MSG("WiFi 对时完成，内部时钟已接管") :
-        network_time_received ? UI_MSG("已获取网络时间，内部时钟写入失败") :
+        utc ? UI_MSG("已获取网络时间，内部时钟写入失败") :
         err == ESP_ERR_NOT_FOUND ? UI_MSG("请先在 WiFi 设置中配置网络") :
         err == ESP_ERR_INVALID_STATE ? UI_MSG("WiFi 尚未连接，请稍后再试") :
         err == ESP_ERR_TIMEOUT ? UI_MSG("网络对时超时，请检查网络后重试") :
@@ -2312,7 +2324,12 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     if(s_page==SETTINGS_TIME){
-        if(y>=UI_PAGE_Y(407)&&y<UI_PAGE_Y(407)+SETTINGS_ROW_H){s_notice[0]=0;s_sync_pending=true;ui_snprintf(s_notice,sizeof(s_notice),UI_MSG("正在获取网络时间…"));return APP_REDRAW_PAGE;}
+        if(y>=UI_PAGE_Y(407)&&y<UI_PAGE_Y(407)+SETTINGS_ROW_H){
+            if(s_sync_pending||s_sync_active)return APP_REDRAW_NONE;
+            s_sync_pending=true;
+            ui_snprintf(s_notice,sizeof(s_notice),UI_MSG("正在获取网络时间…"));
+            return APP_REDRAW_PAGE;
+        }
         if(y>=UI_PAGE_Y(518)&&y<UI_PAGE_Y(518)+SETTINGS_ROW_H){time_open();return APP_REDRAW_PAGE;}
         if(y>=status_display_row_y(0)&&y<status_display_row_y(0)+SETTINGS_ROW_H){
             app_settings_set_status_show_date(!app_settings_status_show_date());return APP_REDRAW_PAGE;
@@ -2406,6 +2423,7 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
 #ifdef IFINK_BLE_PAGER
     if (s_page == SETTINGS_BLE_PAGER) {
         if (key != UI_KEY_2) return ble_pager_turn(key == UI_KEY_1 ? -1 : 1);
+        read_pico_ble_pager_learn_key(0);
         s_page = SETTINGS_MAIN;
         return APP_REDRAW_PAGE;
     }
@@ -2472,6 +2490,8 @@ static app_redraw_t on_key_long(app_ctx_t *ctx, int key) {
     return APP_REDRAW_NONE;
 }
 static void settings_exit(app_ctx_t *ctx) {
+    if (s_sync_pending || s_sync_active) app_time_service_stop();
+    s_sync_pending = s_sync_active = false;
     if (cloud_settings_page()) cloud_leave();
     s_reset_confirm = false;
     ui_standard_font_leave(STANDARD_FONT_SETTINGS);
@@ -2481,6 +2501,11 @@ static void settings_exit(app_ctx_t *ctx) {
     (void)ctx;app_files_wallpaper_close();banner_picker_clear();online_close();quote_preview_clear();s_quote_dragging=false;s_banner_height_drag=0;ui_text_input_clear(&s_text_input);memset(s_editor,0,sizeof(s_editor));
 }
 static void on_before_lock(app_ctx_t *ctx) {
+    if (s_sync_pending || s_sync_active) {
+        app_time_service_stop();
+        s_sync_pending = s_sync_active = false;
+        s_notice[0] = 0;
+    }
     if (cloud_settings_page()) cloud_close();
     s_reset_confirm = false;
     ui_standard_font_interrupt(STANDARD_FONT_SETTINGS);

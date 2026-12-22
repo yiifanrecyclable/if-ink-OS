@@ -7,6 +7,8 @@
 #define BOOK_SHELF_SCAN_DEPTH 12
 #include "book_store.h"
 
+#define BOOK_SHELF_PAGE_MAX 13u
+
 typedef struct {
     char name[256];
     char author[128];

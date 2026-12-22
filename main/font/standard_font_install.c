@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "standard_font_install.h"
+#include "time_service.h"
 #include "offline_dictionary.h"
 #include "dictionary_catalog_assets.h"
 #include "input_dictionary_asset.h"
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "cJSON.h"
@@ -265,6 +267,112 @@ static bool replace_input_dictionary(const resource_t *resource,uint32_t epoch) 
     return false;
 }
 
+#ifdef PICO_HOST_SIMULATOR
+typedef FILE *resource_stream_t;
+#else
+typedef esp_http_client_handle_t resource_stream_t;
+typedef struct {
+    char range[64];
+    bool invalid, range_seen, encoded;
+} resource_headers_t;
+
+static esp_err_t download_header(esp_http_client_event_t *event) {
+    resource_headers_t *headers = event->user_data;
+    if (!headers || event->event_id != HTTP_EVENT_ON_HEADER || !event->header_key ||
+        !event->header_value) return ESP_OK;
+    if (!strcasecmp(event->header_key,"Content-Range")) {
+        size_t length = strlen(event->header_value);
+        if (headers->range_seen || length >= sizeof(headers->range)) headers->invalid = true;
+        else memcpy(headers->range,event->header_value,length+1);
+        headers->range_seen = true;
+    }
+    if (!strcasecmp(event->header_key,"Content-Encoding") && strcasecmp(event->header_value,"identity"))
+        headers->encoded = true;
+    return ESP_OK;
+}
+#endif
+
+static void stream_close(resource_stream_t stream) {
+    if (!stream) return;
+#ifdef PICO_HOST_SIMULATOR
+    fclose(stream);
+#else
+    esp_http_client_cleanup(stream);
+#endif
+}
+
+static standard_font_state_t stream_open(const resource_t *resource, unsigned offset,
+                                         resource_stream_t *stream) {
+#ifdef PICO_HOST_SIMULATOR
+    const char *fixture = getenv(resource->fixture);
+    resource_stream_t input = fixture ? fopen(fixture,"rb") : NULL;
+    if (!input || (offset && fseek(input,(long)offset,SEEK_SET))) {
+        stream_close(input);
+        return STANDARD_FONT_NETWORK_ERROR;
+    }
+#else
+    resource_headers_t headers = {0};
+    bool standard_font = resource == &font_resource;
+    const esp_http_client_config_t config = {
+        .url = resource->url, .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 2500, .disable_auto_redirect = true,
+        .event_handler = standard_font ? download_header : NULL,
+        .user_data = standard_font ? &headers : NULL,
+    };
+    standard_font_state_t result = STANDARD_FONT_NETWORK_ERROR;
+    resource_stream_t input = esp_http_client_init(&config);
+    if (!input) return STANDARD_FONT_NETWORK_ERROR;
+    bool ready = esp_http_client_set_header(input,"Accept-Encoding","identity") == ESP_OK;
+    if (ready && offset) {
+        char range[32];
+        snprintf(range,sizeof(range),"bytes=%u-",offset);
+        ready = esp_http_client_set_header(input,"Range",range) == ESP_OK;
+    }
+    if (!ready || esp_http_client_open(input,0) != ESP_OK) goto done;
+    int64_t length = esp_http_client_fetch_headers(input);
+    int status = esp_http_client_get_status_code(input);
+    if (length < 0 || (status != 200 && status != 206)) goto done;
+    if (headers.invalid || headers.encoded || esp_http_client_is_chunked_response(input) ||
+        length != resource->bytes - offset || status != (offset ? 206 : 200)) {
+        result = STANDARD_FONT_INVALID;
+        goto done;
+    }
+    if (offset) {
+        char expected[sizeof(headers.range)];
+        snprintf(expected,sizeof(expected),"bytes %u-%u/%u",offset,resource->bytes-1,resource->bytes);
+        if (!headers.range_seen || strcmp(headers.range,expected)) {
+            result = STANDARD_FONT_INVALID;
+            goto done;
+        }
+    } else if (headers.range_seen) {
+        result = STANDARD_FONT_INVALID;
+        goto done;
+    }
+    if (standard_font && esp_http_client_set_user_data(input,NULL) != ESP_OK) goto done;
+    result = STANDARD_FONT_DOWNLOADING;
+done:
+    if (result != STANDARD_FONT_DOWNLOADING) {
+        stream_close(input);
+        return result;
+    }
+#endif
+    *stream = input;
+    return STANDARD_FONT_DOWNLOADING;
+}
+
+static standard_font_state_t stream_connect(const resource_t *resource, unsigned offset,
+                                            uint32_t epoch, int64_t deadline, unsigned *retries,
+                                            resource_stream_t *stream) {
+    for (;;) {
+        standard_font_state_t result = transfer_state(epoch);
+        if (result != STANDARD_FONT_DOWNLOADING) return result;
+        if (esp_timer_get_time() >= deadline) return STANDARD_FONT_NETWORK_ERROR;
+        result = stream_open(resource,offset,stream);
+        if (result != STANDARD_FONT_NETWORK_ERROR || !*retries) return result;
+        --*retries;
+    }
+}
+
 static standard_font_state_t download(const resource_t *resource) {
     uint32_t epoch = record_store_media_epoch();
     if (!resource_can_install(resource)) return STANDARD_FONT_MEDIA_ERROR;
@@ -273,31 +381,27 @@ static standard_font_state_t download(const resource_t *resource) {
     standard_font_state_t result = STANDARD_FONT_NETWORK_ERROR;
     FILE *out = NULL;
     bool part_created = false;
+    bool standard_font = resource == &font_resource;
+    unsigned retries = standard_font ? 6 : 0;
+    int64_t deadline = esp_timer_get_time() + INT64_C(600000000);
+    resource_stream_t input = NULL;
 #ifdef PICO_HOST_SIMULATOR
-    const char *fixture = getenv(resource->fixture);
-    FILE *input = fixture ? fopen(fixture,"rb") : NULL;
     CC_SHA256_CTX hash;
-    if (!input) goto done;
-    if (!CC_SHA256_Init(&hash)) goto done;
+    bool interrupt_once = standard_font && getenv("PICO_SIM_INTERRUPT_FONT_DOWNLOAD");
+    bool interrupt_always = standard_font && getenv("PICO_SIM_REPEAT_FONT_INTERRUPTION");
 #else
-    esp_http_client_config_t config = {
-        .url = resource->url, .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 2500, .disable_auto_redirect = true,
-    };
     psa_hash_operation_t hash = PSA_HASH_OPERATION_INIT;
-    esp_http_client_handle_t http = esp_http_client_init(&config);
-    if (!http || esp_http_client_set_header(http,"Accept-Encoding","identity") != ESP_OK ||
-        esp_http_client_open(http,0) != ESP_OK) goto done;
-    int64_t length = esp_http_client_fetch_headers(http);
-    if (esp_http_client_get_status_code(http) != 200) goto done;
-    if (length != resource->bytes || esp_http_client_is_chunked_response(http)) {
-        result = STANDARD_FONT_INVALID;
+#endif
+    result = stream_connect(resource,0,epoch,deadline,&retries,&input);
+    if (result != STANDARD_FONT_DOWNLOADING) goto done;
+    if (!standard_font) deadline = esp_timer_get_time() + INT64_C(600000000);
+#ifdef PICO_HOST_SIMULATOR
+    if (!CC_SHA256_Init(&hash)) { result = STANDARD_FONT_WRITE_ERROR; goto done; }
+#else
+    if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&hash,PSA_ALG_SHA_256) != PSA_SUCCESS) {
+        result = STANDARD_FONT_WRITE_ERROR;
         goto done;
     }
-    if (psa_crypto_init() != PSA_SUCCESS ||
-        psa_hash_setup(&hash,PSA_ALG_SHA_256) != PSA_SUCCESS) goto done;
-    const int64_t deadline = esp_timer_get_time() +
-        ((resource->dictionary || resource->input_dictionary) ? INT64_C(600000000) : INT64_C(180000000));
 #endif
     result = check_card(epoch,NULL);
     if (result != STANDARD_FONT_DOWNLOADING) goto done;
@@ -324,14 +428,33 @@ static standard_font_state_t download(const resource_t *resource) {
         if (result != STANDARD_FONT_DOWNLOADING) goto done;
         size_t want = resource->bytes - total;
         if (want > READ_BYTES) want = READ_BYTES;
+        if (esp_timer_get_time() >= deadline) { result = STANDARD_FONT_NETWORK_ERROR; goto done; }
 #ifdef PICO_HOST_SIMULATOR
         int count = (int)fread(buffer,1,want,input);
-        if (ferror(input) || count <= 0) { result = STANDARD_FONT_NETWORK_ERROR; goto done; }
+        if (ferror(input)) count = -1;
+        if (total >= resource->bytes / 2 && (interrupt_once || interrupt_always)) {
+            count = -1;
+            interrupt_once = false;
+        }
+#else
+        int count = esp_http_client_read(input,(char *)buffer,(int)want);
+#endif
+        if (count <= 0) {
+            stream_close(input);
+            input = NULL;
+            result = STANDARD_FONT_NETWORK_ERROR;
+            if (!retries) goto done;
+            --retries;
+            result = check_card(epoch,NULL);
+            if (result != STANDARD_FONT_DOWNLOADING) goto done;
+            // 续传接在已写入的前缀之后，沿用同一份摘要。/ Resume after the written prefix and keep the running digest.
+            result = stream_connect(resource,total,epoch,deadline,&retries,&input);
+            if (result != STANDARD_FONT_DOWNLOADING) goto done;
+            continue;
+        }
+#ifdef PICO_HOST_SIMULATOR
         bool hashed = CC_SHA256_Update(&hash,buffer,(CC_LONG)count);
 #else
-        if (esp_timer_get_time() >= deadline) { result = STANDARD_FONT_NETWORK_ERROR; goto done; }
-        int count = esp_http_client_read(http,(char *)buffer,(int)want);
-        if (count <= 0) { result = STANDARD_FONT_NETWORK_ERROR; goto done; }
         bool hashed = psa_hash_update(&hash,buffer,(size_t)count) == PSA_SUCCESS;
 #endif
         result = check_card(epoch,&next_card_poll);
@@ -350,7 +473,7 @@ static standard_font_state_t download(const resource_t *resource) {
     bool valid = fgetc(input) == EOF && !ferror(input) && CC_SHA256_Final(digest,&hash);
 #else
     size_t digest_bytes = 0;
-    bool valid = esp_http_client_is_complete_data_received(http) &&
+    bool valid = esp_http_client_is_complete_data_received(input) &&
         psa_hash_finish(&hash,digest,sizeof(digest),&digest_bytes) == PSA_SUCCESS &&
         digest_bytes == sizeof(digest);
 #endif
@@ -387,10 +510,8 @@ static standard_font_state_t download(const resource_t *resource) {
     result = STANDARD_FONT_INSTALLED;
 
 done:
-#ifdef PICO_HOST_SIMULATOR
-    if (input) fclose(input);
-#else
-    if (http) esp_http_client_cleanup(http);
+    stream_close(input);
+#ifndef PICO_HOST_SIMULATOR
     psa_hash_abort(&hash);
 #endif
     if (out) fclose(out);
@@ -427,6 +548,7 @@ static void worker(void *unused) {
 
 static void resource_start(const resource_t *resource, bool check_input) {
     if (atomic_load(&s_running)) return;
+    if (standard_font_wifi_ready()) app_time_service_network_connected();
     atomic_store(&s_resource,resource);
     atomic_store(&s_bytes,0);
     s_check_input = check_input;

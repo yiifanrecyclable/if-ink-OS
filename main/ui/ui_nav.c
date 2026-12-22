@@ -21,6 +21,9 @@
 #include "ui_kit.h"
 #include "ui_gesture.h"
 #include "settings.h"
+#ifdef IFINK_BLE_PAGER
+#include "read_pico_ble_pager.h"
+#endif
 #define UI_NAV_NETWORK_ICON_PX 28
 
 EpdRect ui_nav_rect(void) { return (EpdRect){0,UI_NAV_TOP,UI_LOCK_WIDTH,UI_NAV_HEIGHT}; }
@@ -263,6 +266,18 @@ static void status_text(uint8_t *fb, const char *source, int x, int width, size_
     if (len) ui_text_fixed_vc(fb, x, UI_STATUS_CENTER_Y, UI_STATUS_SIGNATURE_PX, label, align, false);
 }
 
+#ifdef IFINK_BLE_PAGER
+static void draw_bluetooth_mark(uint8_t *fb,int x,int y) {
+    for (int i = 0; i < 2; ++i) {
+        epd_draw_line(x+i,y-12,x+i,y+12,UI_GRAY_BLACK,fb);
+        epd_draw_line(x+i,y-12,x+6+i,y-6,UI_GRAY_BLACK,fb);
+        epd_draw_line(x-6+i,y+6,x+6+i,y-6,UI_GRAY_BLACK,fb);
+        epd_draw_line(x-6+i,y-6,x+6+i,y+6,UI_GRAY_BLACK,fb);
+        epd_draw_line(x+i,y+12,x+6+i,y+6,UI_GRAY_BLACK,fb);
+    }
+}
+#endif
+
 static void draw_status(uint8_t *fb, const char *title, bool landscape, bool reading) {
     int width = landscape ? UI_LOCK_HEIGHT : UI_LOCK_WIDTH;
     int right_offset = width - UI_LOCK_WIDTH;
@@ -311,6 +326,15 @@ static void draw_status(uint8_t *fb, const char *title, bool landscape, bool rea
     const int wifi_center = network_right - UI_NAV_NETWORK_ICON_PX / 2;
     int clock_right = 36 + ui_text_fixed_width_px(UI_STATUS_SIGNATURE_PX, clock);
     int group_left = wifi_visible ? wifi_center - UI_NAV_NETWORK_ICON_PX / 2 : percent_left;
+#ifdef IFINK_BLE_PAGER
+    read_pico_ble_pager_status_t pager;
+    read_pico_ble_pager_get_status(&pager);
+    if (pager.connected) {
+        const int x = group_left - 18;
+        draw_bluetooth_mark(fb,x,status_center_y);
+        group_left = x - 8;
+    }
+#endif
     int center = width / 2;
     const char *signature = app_settings_status_signature();
     if (landscape && signature[0]) {

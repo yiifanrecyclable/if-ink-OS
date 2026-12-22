@@ -100,6 +100,9 @@ static void ui_nav_request(app_ctx_t *ctx, int item) {ctx->nav_request = item + 
 static void refresh_finished_document(void) {}
 static void free_book(void) {}
 static void ensure_documents(void) {}
+static bool s_excerpt_catalog;
+static int s_excerpt_catalog_page;
+static void scan_excerpt_catalog(app_ctx_t *ctx) {(void)ctx;assert(s_excerpt_catalog);}
 static void return_to_cached_shelf(app_ctx_t *ctx) {ctx->leaf = 0;}
 static int leaves(void) {return page_count;}
 '''

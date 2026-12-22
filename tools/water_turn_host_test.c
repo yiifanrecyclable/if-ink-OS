@@ -32,25 +32,28 @@ static const int *staged_x0, *staged_x1;
 static const int8_t* staged_bands;
 static int staged_count;
 static const EpdRect* staged_covers;
+static const int8_t* staged_cover_phases;
 static int staged_cover_count, staged_cover_phase;
 static int scans, fail_at, differences, powerons;
 static bool region_test, nav_test, nav_changed;
 static bool body_clean, body_only_clean, nav_clean, cover_clean, departure_clean, departure_partial;
+static bool midtone_clean;
 static EpdRect expected_art;
 static const EpdWaveform soft_wave={.id=3},art_wave={.id=4};
 static const EpdWaveformPhases soft_phases={.phases=37,.luts=(const uint8_t*)"s"},art_phases={.phases=37,.luts=(const uint8_t*)"a"};
 static int64_t now_us;
 int water_test_alloc_fail;
 
+int e0470_phase_action(const EpdWaveformPhases *phases, int frame, int to, int from) {
+    if (phases == &full_phases) { assert(to >= 6 && to <= 10 && from < 15 && to != from); return frame % 3; }
+    assert(phases == &gl && to == 15 && from == 15);
+    return frame == 23 ? 2 : 0;
+}
+
 #ifdef IFINK_NAV_HEATMAP_WHITE
 static EpdRect staged_white_area;
 static const uint8_t *staged_white;
 static unsigned white_overlays;
-
-int e0470_phase_action(const EpdWaveformPhases *phases, int frame, int to, int from) {
-    assert(phases == &gl && to == 15 && from == 15);
-    return frame == 23 ? 2 : 0;
-}
 
 void epd_set_white_phase_overlay(EpdRect area, const uint8_t *mask) {
     staged_white_area = area;
@@ -91,6 +94,7 @@ void epd_clear_phase_luts(void) {
     staged_bands = NULL;
     staged_count = 0;
     staged_covers = NULL;
+    staged_cover_phases = NULL;
     staged_cover_count = 0;
 #ifdef IFINK_NAV_HEATMAP_WHITE
     staged_white = NULL;
@@ -110,10 +114,11 @@ void epd_set_col_phase_luts(const uint8_t* const* luts, const int* x0, const int
     staged_bands = phases;
     staged_count = count;
 }
-void epd_set_col_phase_rects(const EpdRect* rects, int count, int phase) {
+void epd_set_col_phase_rects(const EpdRect* rects, const int8_t* phases, int count) {
     staged_covers = rects;
+    staged_cover_phases = phases;
     staged_cover_count = count;
-    staged_cover_phase = phase;
+    staged_cover_phase = count ? phases[0] : -1;
 }
 static void physical_to_logical(int px, int py, int* lx, int* ly) {
     switch (rotation) {
@@ -147,7 +152,14 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
     }
 #endif
     if(nav_test){
-        if (cover_clean) {
+        if (midtone_clean) {
+            assert(staged_cover_count==2 && staged_cover_phases[0]!=staged_cover_phases[1]);
+            const EpdRect r=staged_covers[1];
+            assert(r.x==800&&r.y==482&&r.width==224&&r.height==161);
+            const uint32_t *lut=(const uint32_t *)staged_luts[staged_cover_phases[1]];
+            assert(lut[8*16]==(unsigned)(tick%3) && lut[8*16+8]==0);
+            assert(lut[8*16+15]==((const uint32_t *)staged_luts[1])[8*16+15]);
+        } else if (cover_clean) {
             assert(staged_cover_count==2 && staged_cover_phase==3);
             EpdRect first=staged_covers[0], second=staged_covers[1];
             assert(first.x==160 && first.y==527 && first.width==208 && first.height==130);
@@ -421,6 +433,12 @@ int main(void) {
                                       &art_wave,false,&outside,1)==EPD_DRAW_INVALID_CROP);
     assert(!scans&&!differences);
     cover_clean=false;
+    midtone_clean=true;nav_changed=false;expected_art=arts[1];
+    scans=differences=fail_at=0;
+    assert(e0470_update_midtone_cover(&hl,full_page,expected_art,footer,&soft_wave,&art_wave,&art_wave,
+                                    false,covers,1,false,(EpdRect){41,792,161,236})==EPD_DRAW_SUCCESS);
+    assert(scans==48&&differences==1&&!staged_cover_count&&!memcmp(front,back,sizeof(back)));
+    midtone_clean=false;expected_art=arts[0];
     departure_clean=true;nav_changed=true;
     EpdRect old_content[]={{36,60,304,64},covers[0]};
     memset(back,0x26,sizeof(back));memset(front,0xff,sizeof(front));

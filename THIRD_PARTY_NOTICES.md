@@ -21,7 +21,7 @@ remain in the source. This project is not an official MindReset release.
 | Material / 组件 | License / 许可 | Notice / 声明 |
 | --- | --- | --- |
 | MindReset Read Pico firmware and board components | Apache-2.0 | [LICENSE](LICENSE); source file headers |
-| XH Lab Bluetooth LE HID host and parser, adapted for the local Bluetooth pager test | Apache-2.0 | [Pinned XH View OS source](https://github.com/XHFO/XH-View-OS-For-Pico/tree/3a3532cca0ad204ba19485c8e53975bffd8212d8/components/read_pico_ble_pager), original source notices and [LICENSE](LICENSE) |
+| XH Lab Bluetooth LE HID host and parser, adapted for Bluetooth page turners | Apache-2.0 | [Pinned XH View OS source](https://github.com/XHFO/XH-View-OS-For-Pico/tree/3a3532cca0ad204ba19485c8e53975bffd8212d8/components/read_pico_ble_pager), original source notices and [LICENSE](LICENSE) |
 | [Lucide](https://lucide.dev/icons/) — the whole UI icon set, vendored as SVG sources in `tools/icons/lucide/` and compiled into `main/assets/ui_icons.h` by `tools/gen_ui_icons.py` | ISC | [Lucide notice](flash/licenses/LUCIDE-ISC.txt) |
 | Nutstore emblem (grayscale Apps icon and monochrome redraw) and WeChat chat-bubble redraw | The original brand graphics and trademarks remain with their respective owners | [Sources and conversion details](tools/icons/if/README.md) |
 | Freeicons.io Storage Management and File Transfer artwork | Source artwork retains its respective terms | [Original assets and grayscale conversion](tools/icons/if/README.md) |

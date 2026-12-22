@@ -300,7 +300,7 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
                 const EpdRect r = ctx->col_phase_rects[i];
                 if (l < r.y || l >= r.y + r.height) continue;
                 ctx->lut_lookup_func((const uint32_t*)(ptr + r.x), buf + r.x / 4,
-                                     ctx->phase_luts[ctx->col_phase_rect_lut], (uint32_t)r.width);
+                                     ctx->phase_luts[ctx->col_phase_rect_luts[i]], (uint32_t)r.width);
             }
         } else {
             const uint8_t* lut = ctx->conversion_lut;

@@ -161,7 +161,7 @@ static bool read_range(FILE *file, uint32_t first, uint32_t count, book_shelf_en
 
 bool book_shelf_index_page(const book_shelf_index_t *index, uint32_t first, uint32_t count,
                            book_shelf_entry_t *entries) {
-    if (first > index->count || count > index->count - first || count > SHELF_INDEX_BLOCK) return false;
+    if (first > index->count || count > index->count - first || count > BOOK_SHELF_PAGE_MAX) return false;
     FILE *file = open_index(index);
     if (!file) return false;
     bool ok = read_range(file, first, count, entries);
@@ -225,7 +225,7 @@ bool book_shelf_index_advance(book_shelf_index_t *index, uint32_t sequence) {
 bool book_shelf_index_update_page(book_shelf_index_t *index, uint32_t first, uint32_t count,
                                   const book_shelf_entry_t *entries, uint32_t sequence) {
     if (first > index->count || count > index->count - first || !count ||
-        count > SHELF_INDEX_BLOCK || sequence <= index->sequence || !record_store_ready()) return false;
+        count > BOOK_SHELF_PAGE_MAX || sequence <= index->sequence || !record_store_ready()) return false;
     FILE *file = fopen(BOOK_SHELF_INDEX_FILE, "r+b");
     if (!file) return false;
     header_t header;

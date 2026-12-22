@@ -1,116 +1,213 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""后台校时网络边界与调度回归；不联网。/ Offline fault tests for production time-service scheduling."""
+"""Exercise production clock ownership and polling with fake Wi-Fi, SNTP and PMU."""
 from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-with tempfile.TemporaryDirectory(prefix='time-service-') as directory:
-    work = Path(directory)
-    (work/'cloud').mkdir()
-    (work/'time_service.c').write_bytes((ROOT/'main/time_service.c').read_bytes())
-    (work/'time_service.h').write_bytes((ROOT/'main/time_service.h').read_bytes())
-    (work/'common.h').write_text('''#pragma once
+root = Path(__file__).resolve().parents[1]
+source = (root / "main/time_service.c").read_text()
+source = source[source.index("typedef enum { CLOCK_IDLE"):]
+harness = r'''
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
-typedef int esp_err_t;
-#define ESP_OK 0
-typedef struct { int unused; } esp_sntp_config_t;
-#define ESP_NETIF_SNTP_DEFAULT_CONFIG(server) ((esp_sntp_config_t){0})
-esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *cfg);
-esp_err_t esp_netif_sntp_sync_wait(unsigned ticks);
-void esp_netif_sntp_deinit(void);
-typedef struct { int mode,state; bool network_ready; } read_pico_transfer_status_t;
-enum { READ_PICO_TRANSFER_MODE_STA=1, READ_PICO_TRANSFER_MODE_AP=2, READ_PICO_TRANSFER_UPLOADING=7 };
-void read_pico_transfer_get_status(read_pico_transfer_status_t *out);
-typedef struct { bool busy; } cloud_status_t;
-void cloud_get_status(cloud_status_t *out);
-typedef struct { bool busy; } if_update_status_t;
-void if_update_get_status(if_update_status_t *out);
-esp_err_t app_sync_time_to_pmu(void);
-typedef int nvs_handle_t;
-#define NVS_READONLY 0
-#define NVS_READWRITE 1
-#define OPLOG_CLOCK 9
-void operation_log_event(int t,int a,int b,int c,int d,int e);
-esp_err_t nvs_open(const char *ns,int mode,nvs_handle_t *h);
-esp_err_t nvs_get_u32(nvs_handle_t h,const char *key,uint32_t *out);
-esp_err_t nvs_set_u32(nvs_handle_t h,const char *key,uint32_t v);
-esp_err_t nvs_commit(nvs_handle_t h);
-void nvs_close(nvs_handle_t h);
-#define ESP_LOGI(tag,fmt,...) ((void)(tag),(void)(fmt),(void)(__VA_ARGS__))
-''')
-    for name in ('esp_log.h','esp_netif_sntp.h','read_pico_transfer.h','cloud/cloud_sync.h','ota_online.h','sleep.h','nvs.h','operation_log.h'):
-        (work/name).write_text('#include "'+('../' if '/' in name else '')+'common.h"\n')
-    (work/'test.c').write_text('''#include <assert.h>
-#include <stdio.h>
+#include <stdatomic.h>
+#include <string.h>
+#include <sys/time.h>
 #include <time.h>
-#include "common.h"
-static int inits,deinits,waits,pmu,cloud_reads;
-static int init_result,wait_result=1;
-static time_t wall=1760000000;
-static uint32_t persisted;
-static int pmu_result;
-void operation_log_event(int t,int a,int b,int c,int d,int e){(void)t;(void)a;(void)b;(void)c;(void)d;(void)e;}
-esp_err_t nvs_open(const char *ns,int mode,nvs_handle_t *h){(void)ns;(void)mode;*h=1;return 0;}
-esp_err_t nvs_get_u32(nvs_handle_t h,const char *k,uint32_t *v){(void)h;(void)k;*v=persisted;return 0;}
-esp_err_t nvs_set_u32(nvs_handle_t h,const char *k,uint32_t v){(void)h;(void)k;persisted=v;return 0;}
-esp_err_t nvs_commit(nvs_handle_t h){(void)h;return 0;}
-void nvs_close(nvs_handle_t h){(void)h;}
-static read_pico_transfer_status_t network;
-static cloud_status_t cloud;
-static if_update_status_t update;
-esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *cfg){assert(cfg);++inits;return init_result;}
-void esp_netif_sntp_deinit(void){++deinits;}
-esp_err_t esp_netif_sntp_sync_wait(unsigned ticks){assert(ticks==0);++waits;return wait_result;}
-void read_pico_transfer_get_status(read_pico_transfer_status_t *out){*out=network;}
-void cloud_get_status(cloud_status_t *out){++cloud_reads;*out=cloud;}
-void if_update_get_status(if_update_status_t *out){*out=update;}
-esp_err_t app_sync_time_to_pmu(void){++pmu;return pmu_result;}
-time_t fake_time(time_t *out){if(out)*out=wall;return wall;}
-#define time fake_time
-#include "time_service.c"
-static void reset(void){
-    s_loaded=s_pmu_pending=false;s_last_sync=persisted=0;wall=1760000000;pmu_result=0;
-    s_owned=false;s_next_attempt=s_deadline=0;s_last_poll=-1000;s_idle_since=-1;
-    inits=deinits=waits=pmu=cloud_reads=init_result=0;wait_result=1;
-    network=(read_pico_transfer_status_t){.mode=READ_PICO_TRANSFER_MODE_STA,.network_ready=true};
-    cloud=(cloud_status_t){0};update=(if_update_status_t){0};
+typedef int esp_err_t;
+enum { ESP_OK, ESP_FAIL, ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_RESPONSE,
+       ESP_ERR_TIMEOUT, ESP_ERR_NOT_FINISHED, ESP_ERR_NOT_FOUND };
+enum { READ_PICO_TRANSFER_STOPPED, STARTING, READY, READ_PICO_TRANSFER_ERROR,
+       READ_PICO_TRANSFER_UPLOADING, READ_PICO_TRANSFER_MODE_STA, PMU_CMD_TIME_GET };
+enum { NVS_READONLY, NVS_READWRITE, OPLOG_CLOCK };
+typedef struct { int mode, state, last_error; bool network_ready; } read_pico_transfer_status_t;
+typedef struct { int mode; bool network_only, try_saved_without_scan; } read_pico_transfer_cfg_t;
+typedef struct { bool busy; } cloud_status_t, if_update_status_t;
+typedef struct { bool time_synced; uint32_t unix_sec; } pmu_snapshot_t;
+typedef int nvs_handle_t, esp_sntp_config_t;
+static read_pico_transfer_status_t wifi;
+static bool cloud, ota, has_saved = true, pmu_fails, ntp_reply, ntp_active;
+static uint32_t stored, stored_attempt;
+static unsigned connects, stops, ntp_opens, ntp_closes, pmu_writes;
+static time_t wall = 1787000000;
+static pmu_snapshot_t pmu;
+static time_t wall_time(time_t *out) { if (out) *out=wall; return wall; }
+static int wall_get(struct timeval *tv, void *unused) { (void)unused; *tv=(struct timeval){wall,0}; return 0; }
+static int wall_set(const struct timeval *tv, const void *unused) { (void)unused; wall=tv->tv_sec; return 0; }
+#define time wall_time
+#define gettimeofday wall_get
+#define settimeofday wall_set
+static int nvs_open(const char *name,int mode,nvs_handle_t *h){(void)name;(void)mode;*h=1;return ESP_OK;}
+static int nvs_get_u32(int h,const char *key,uint32_t *value){(void)h;*value=!strcmp(key,"last_try")?stored_attempt:stored;return ESP_OK;}
+static int nvs_set_u32(int h,const char *key,uint32_t value){(void)h;if(!strcmp(key,"last_try"))stored_attempt=value;else stored=value;return ESP_OK;}
+static int nvs_commit(int h){(void)h;return ESP_OK;}
+static void nvs_close(int h){(void)h;}
+static void operation_log_event(int a,int b,int c,int d,int e,int f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;}
+static void cloud_get_status(cloud_status_t *out){out->busy=cloud;}
+static void if_update_get_status(if_update_status_t *out){out->busy=ota;}
+static void read_pico_transfer_get_status(read_pico_transfer_status_t *out){*out=wifi;}
+static int read_pico_transfer_get_saved_wifi(char ssid[33],bool *saved){ssid[0]=0;*saved=has_saved;return ESP_OK;}
+static int read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg){
+    assert(cfg->network_only&&cfg->try_saved_without_scan&&cfg->mode==READ_PICO_TRANSFER_MODE_STA&&wifi.state==0);
+    ++connects;
+    if(!has_saved)return ESP_ERR_NOT_FOUND;
+    wifi=(read_pico_transfer_status_t){.mode=cfg->mode,.state=STARTING};
+    return ESP_OK;
 }
-int main(void){
-    reset();network.network_ready=false;app_time_service_poll(0,true);app_time_service_poll(10000,true);
-    assert(!inits&&!cloud_reads);network.network_ready=true;network.mode=READ_PICO_TRANSFER_MODE_AP;
-    app_time_service_poll(11000,true);assert(!inits&&!cloud_reads);
-    network.mode=READ_PICO_TRANSFER_MODE_STA;network.state=READ_PICO_TRANSFER_UPLOADING;
-    app_time_service_poll(12000,true);assert(!inits&&!cloud_reads);
-    reset();app_time_service_poll(0,true);app_time_service_poll(9999,true);assert(!inits);
-    app_time_service_poll(10000,true);assert(inits==1&&s_owned);
-    app_time_service_poll(10500,true);assert(!waits);
-    wait_result=0;app_time_service_poll(11000,true);assert(deinits==1&&!s_owned&&pmu==1&&waits==1);
-    wall+=3599;app_time_service_poll(3610000,true);assert(inits==1);
-    wall++;app_time_service_poll(3611000,true);assert(inits==2);
-    app_time_service_poll(3611001,false);assert(deinits==2&&!s_owned);
-    reset();app_time_service_poll(0,true);app_time_service_poll(10000,true);
-    app_time_service_poll(24999,true);assert(s_owned);
-    app_time_service_poll(25999,true);assert(!s_owned&&deinits==1);
-    app_time_service_poll(309999,true);assert(inits==1);
-    app_time_service_poll(310999,true);assert(inits==2);
-    cloud.busy=true;app_time_service_poll(311999,true);assert(!s_owned&&deinits==2);
-    reset();cloud.busy=true;app_time_service_poll(0,true);app_time_service_poll(10000,true);assert(!inits);
-    cloud.busy=false;update.busy=true;app_time_service_poll(11000,true);assert(!inits);
-    update.busy=false;app_time_service_poll(12000,true);assert(s_owned);
-    app_time_service_stop();app_time_service_stop();assert(deinits==1);
-    reset();init_result=1;app_time_service_poll(0,true);app_time_service_poll(10000,true);
-    assert(inits==1&&!s_owned);app_time_service_stop();assert(!deinits);
-    app_time_service_poll(20000,true);assert(inits==1);
-    reset();persisted=(uint32_t)wall-60;app_time_service_poll(0,true);app_time_service_poll(10000,true);assert(!inits);
-    wall-=3600;app_time_service_poll(11000,true);assert(inits==1);
-    reset();app_time_service_poll(0,true);app_time_service_poll(10000,true);wait_result=0;pmu_result=1;
-    app_time_service_poll(11000,true);assert(s_pmu_pending&&persisted==(uint32_t)wall);pmu_result=0;
-    app_time_service_poll(12000,true);assert(!s_pmu_pending&&pmu==2);
-    puts("time service: existing STA only, idle gate, zero-wait polling, hourly success, bounded retry and foreground cancellation passed");
+static bool read_pico_transfer_try_stop_if_idle(void){++stops;wifi=(read_pico_transfer_status_t){0};return true;}
+#define ESP_NETIF_SNTP_DEFAULT_CONFIG(name) 0
+static int esp_netif_sntp_init(const esp_sntp_config_t *cfg){(void)cfg;assert(!ntp_active);ntp_active=true;++ntp_opens;return ESP_OK;}
+static void esp_netif_sntp_deinit(void){assert(ntp_active);ntp_active=false;++ntp_closes;}
+static int esp_netif_sntp_sync_wait(int delay){assert(!delay&&ntp_active);return ntp_reply?ESP_OK:ESP_ERR_TIMEOUT;}
+static int read_pico_transfer_sync_time_online(uint32_t *utc){
+    assert(!ntp_active&&wifi.network_ready);
+    *utc=0;
+    if(!ntp_reply)return ESP_ERR_TIMEOUT;
+    wall=1900000000;*utc=(uint32_t)wall;
+    return ESP_OK;
 }
-''')
-    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(work),str(work/'test.c'),'-o',str(work/'test')],check=True)
-    subprocess.run([str(work/'test')],check=True)
+static int app_sync_time_to_pmu(void){++pmu_writes;if(pmu_fails)return ESP_FAIL;pmu=(pmu_snapshot_t){true,wall};return ESP_OK;}
+static int read_pico_pmu_cmd(int cmd,const void *data,int size){assert(cmd==PMU_CMD_TIME_GET&&!data&&!size);return ESP_OK;}
+static const pmu_snapshot_t *read_pico_pmu_get(void){return &pmu;}
+'''
+checks = r'''
+int main(void) {
+    uint32_t received;
+    has_saved=false;
+    app_time_service_poll(0,true);
+    app_time_service_poll(20000,true);
+    assert(!connects&&!ntp_opens);
+    has_saved=true;
+    assert(app_time_service_manual_begin(21000)==ESP_OK&&connects==1);
+    assert(app_time_service_manual_poll(22000,&received)==ESP_ERR_NOT_FINISHED&&!ntp_opens);
+    app_time_service_poll(22000,false);
+    wifi.network_ready=true;wifi.state=READY;
+    assert(app_time_service_manual_poll(22500,&received)==ESP_ERR_NOT_FINISHED&&ntp_opens==1);
+    ntp_reply=true;wall+=75;
+    assert(app_time_service_manual_poll(23000,&received)==ESP_OK);
+    assert(received==wall&&stored==wall&&app_time_service_last_sync()==wall&&pmu.unix_sec==wall);
+    assert(stops==1&&ntp_closes==1);
+    app_time_service_stop();
+    assert(stops==1&&ntp_closes==1);
+
+    // Existing online connections belong to their foreground owner.
+    wifi=(read_pico_transfer_status_t){.mode=READ_PICO_TRANSFER_MODE_STA,.state=READY,.network_ready=true};
+    assert(app_time_service_manual_begin(30000)==ESP_OK);
+    assert(app_time_service_manual_poll(30000,&received)==ESP_ERR_NOT_FINISHED);
+    const time_t good_wall=wall;
+    wall=42;
+    assert(app_time_service_manual_poll(32500,&received)==ESP_ERR_INVALID_RESPONSE);
+    assert(wall==good_wall+2&&!received&&stored==good_wall&&stops==1&&wifi.network_ready);
+    assert(app_time_service_manual_begin(33000)==ESP_OK);
+    assert(app_time_service_manual_poll(33000,&received)==ESP_ERR_NOT_FINISHED);
+    pmu_fails=true;wall+=1;
+    assert(app_time_service_manual_poll(33500,&received)==ESP_FAIL&&received==wall&&s_pmu_pending);
+    pmu_fails=false;
+    app_time_service_poll(40000,true);app_time_service_poll(50500,true);
+    assert(!s_pmu_pending&&stops==1);
+
+    wifi.state=READ_PICO_TRANSFER_UPLOADING;
+    assert(app_time_service_manual_begin(52000)==ESP_ERR_INVALID_STATE&&stops==1);
+    wifi=(read_pico_transfer_status_t){0};ota=true;
+    assert(app_time_service_manual_begin(53000)==ESP_ERR_INVALID_STATE);
+    ota=false;
+    assert(app_time_service_manual_begin(54000)==ESP_OK);
+    assert(app_time_service_manual_poll(84001,&received)==ESP_ERR_TIMEOUT&&stops==2);
+    assert(app_time_service_manual_begin(85000)==ESP_OK);
+    app_time_service_stop();
+    assert(stops==3&&!ntp_active&&app_time_service_manual_poll(85001,&received)==ESP_ERR_INVALID_STATE);
+    const unsigned before_auto=connects;
+    wall=stored+21600;
+    cloud=true;
+    app_time_service_poll(s_next_attempt+9000,true);
+    assert(connects==before_auto && !stored_attempt);
+    cloud=false;
+    app_time_service_poll(s_next_attempt+10000,true);
+    assert(connects==before_auto+1&&s_job==CLOCK_AUTOMATIC&&stored_attempt==wall);
+    app_time_service_poll(s_deadline+1000,true);
+    assert(stops==4&&s_job==CLOCK_IDLE&&stored!=stored_attempt);
+    app_time_service_poll(s_next_attempt-1,true);
+    assert(connects==before_auto+1);
+
+    // 模拟重启和外部时钟恢复。/ Simulate reboot and wall-clock restoration.
+    s_loaded=false;s_next_attempt=0;s_next_saved_check=0;s_last_poll=-1000;s_idle_since=-1;
+    wall=stored_attempt+21599;
+    app_time_service_poll(0,true);app_time_service_poll(10000,true);
+    assert(connects==before_auto+1);
+    ++wall;
+    app_time_service_poll(11000,true);
+    assert(connects==before_auto+2&&s_job==CLOCK_AUTOMATIC);
+    wifi.network_ready=true;wifi.state=READY;
+    app_time_service_poll(12000,true);app_time_service_poll(13000,true);
+    assert(stored==wall&&s_job==CLOCK_IDLE&&stops==5&&!ntp_active);
+
+    // Both cloud providers share the HTTPS hook. OTA can use the same hook while busy.
+    const unsigned opened=ntp_opens, connected=connects;
+    const int64_t due=s_next_attempt;
+    wifi=(read_pico_transfer_status_t){.mode=READ_PICO_TRANSFER_MODE_STA,.state=READY,.network_ready=true};
+    cloud=true;
+    wall=stored+21599;
+    assert(app_time_service_prepare_https()==ESP_OK);
+    app_time_service_poll(due-1000,false);
+    assert(ntp_opens==opened&&s_job==CLOCK_IDLE);
+    ++wall;
+    ntp_reply=false;
+    assert(app_time_service_prepare_https()==ESP_OK);
+    app_time_service_poll(due,false);
+    assert(ntp_opens==opened+1&&s_job==CLOCK_FOREGROUND&&stored_attempt==wall);
+    app_time_service_stop_auto();
+    assert(app_time_service_prepare_https()==ESP_OK);
+    app_time_service_poll(due+100,false);
+    assert(ntp_opens==opened+1&&s_job==CLOCK_FOREGROUND);
+    ntp_reply=true;wall+=1;
+    app_time_service_poll(due+500,false);
+    assert(s_job==CLOCK_IDLE&&stored==wall&&pmu.unix_sec==wall&&stops==5&&connects==connected);
+
+    cloud=false;ota=true;
+    int64_t now=s_next_attempt;
+    wall=stored+21600;
+    ntp_reply=false;
+    assert(app_time_service_prepare_https()==ESP_OK);
+    app_time_service_poll(now,false);
+    app_time_service_poll(now+15000,false);
+    assert(s_job==CLOCK_IDLE&&!ntp_active&&stored!=stored_attempt&&wifi.network_ready);
+    app_time_service_network_connected();
+    app_time_service_poll(now+16000,false);
+    assert(ntp_opens==opened+2&&stops==5&&connects==connected);
+
+    // Discovering no saved profile must not delay calibration once an app connects.
+    now=s_next_attempt;wall=stored_attempt+21600;
+    s_next_saved_check=now+CLOCK_INTERVAL_MS;
+    ota=false;
+    app_time_service_network_connected();
+    app_time_service_poll(now,false);
+    assert(s_job==CLOCK_FOREGROUND&&ntp_opens==opened+3);
+    wifi=(read_pico_transfer_status_t){0};
+    app_time_service_poll(now+100,false);
+    assert(s_job==CLOCK_IDLE&&!ntp_active&&stops==5);
+
+    // A lost clock still bootstraps before HTTPS and records the success once.
+    wifi=(read_pico_transfer_status_t){.mode=READ_PICO_TRANSFER_MODE_STA,.state=READY,.network_ready=true};
+    wall=0;
+    assert(app_time_service_prepare_https()==ESP_ERR_TIMEOUT&&!atomic_load(&s_sntp_busy));
+    ntp_reply=true;
+    assert(app_time_service_prepare_https()==ESP_OK&&!atomic_load(&s_sntp_busy));
+    assert(stored!=wall);
+    app_time_service_poll(now+110,false);
+    assert(stored==wall&&s_pmu_pending&&s_job==CLOCK_IDLE&&ntp_opens==opened+3);
+    assert(app_time_service_prepare_https()==ESP_OK);
+    app_time_service_poll(now+120,false);
+    assert(s_job==CLOCK_IDLE&&connects==connected);
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory(prefix="clock-service-", dir=root / "build") as tmp:
+    test = Path(tmp) / "clock.c"
+    test.write_text(harness + source + checks)
+    app = test.with_suffix("")
+    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                    str(test), "-o", str(app)], check=True)
+    subprocess.run([str(app)], check=True)
+print("Clock service passed: six-hour retry across reboot, foreground Wi-Fi reuse, cold HTTPS bootstrap, manual calibration and PMU recovery.")

@@ -17,7 +17,8 @@ void display_flash_end(void){assert(display_flash_depth==1);--display_flash_dept
 static unsigned disconnects,eagains,asset_opens,failed_opens;
 static size_t flash_at;
 static uint8_t flashed[32768];
-void app_time_service_stop(void){}
+void app_time_service_stop_auto(void){}
+esp_err_t app_time_service_prepare_https(void){return ESP_OK;}
 static bool online=true,boot_switched;
 static uint8_t image[32768];static char manifest[1024];static CC_SHA256_CTX digest;
 static esp_app_desc_t current={.magic_word=ESP_APP_DESC_MAGIC_WORD,.version="0.1.0-test.2",.project_name=IF_OTA_PROJECT};

@@ -93,6 +93,18 @@ def upgraded(render, work, target, nvs):
     assert target.read_bytes() == TTF.read_bytes()
 
 
+def interrupted_download(render, work, target, nvs):
+    state = render("settings-5", OPEN + ";" + PROCEED, connected=True,
+                   PICO_SIM_REPEAT_FONT_INTERRUPTION="1")
+    assert state["standard_font_setup"][2] == 5
+    assert not target.exists() and not (target.parent / ".ifink-standard-font.part").exists()
+    state = render("settings-5", OPEN + ";" + PROCEED, connected=True,
+                   PICO_SIM_INTERRUPT_FONT_DOWNLOAD="1")
+    assert state["standard_font_setup"][2] == COMPLETE
+    assert target.read_bytes() == TTF.read_bytes()
+    assert not (target.parent / ".ifink-standard-font.part").exists()
+
+
 def after_wifi(render, work, target, nvs):
     state = render(events=PROCEED + ";n,1000,0,0,0",
                    PICO_SIM_STANDARD_FONT_WIFI_ROUNDTRIP="1")
@@ -104,4 +116,5 @@ def after_wifi(render, work, target, nvs):
 scenario("font-setup-fresh-", fresh)
 scenario("font-setup-upgrade-", upgraded)
 scenario("font-setup-wifi-", after_wifi)
-print("PASS fresh/absent-card prompts, Wi-Fi return and automatic download, skip persistence, checked install, cancellation, retry, bad data and sync failure, existing-file protection, and unchanged preferences")
+scenario("font-setup-resume-", interrupted_download)
+print("PASS fresh/absent-card prompts, Wi-Fi return and automatic download, skip persistence, checked install, cancellation, mid-download resume, repeated interruptions, bad data and sync failure, existing-file protection, and unchanged preferences")

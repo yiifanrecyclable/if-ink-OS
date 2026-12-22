@@ -81,6 +81,7 @@ static uint8_t s_ime_disabled;
 #define NVS_KEY_HOLD_REFRESH "rd_hold_full"
 #define NVS_KEY_VERTICAL_TURN "rd_vertical"
 #define NVS_KEY_SHELF_RECENT "shelf_recent"
+#define NVS_KEY_SHELF_LIST "shelf_list"
 #define NVS_KEY_BOOK_LINE "bk_line"
 #define NVS_KEY_BOOK_PARA "bk_para"
 #define NVS_KEY_BOOK_MARGIN "bk_margin"
@@ -129,6 +130,7 @@ static bool s_reader_hide_images;
 static bool s_reader_hold_refresh;
 static bool s_reader_vertical_turn;
 static bool s_shelf_recent_sort = true;
+static bool s_shelf_list;
 static uint8_t s_book_tracking = 2, s_book_reading_line, s_book_rule_offset = 4;
 static uint8_t s_book_indent = 2;
 static char s_books_dir[MEDIA_DIR_MAX] = "/sdcard/books";
@@ -162,7 +164,8 @@ static bool settings_u8_valid(const char *key,uint8_t v){
     if (!strcmp(key, NVS_KEY_BOOK_SCREEN)) return v <= APP_BOOK_LANDSCAPE_TWO_COLUMNS;
     const char *flags[]={NVS_KEY_SHUTDOWN_MODE,NVS_KEY_HOME_FULL,NVS_KEY_PICKUP,
         NVS_KEY_FULLSCREEN,NVS_KEY_READER_TURN,NVS_KEY_POWER_TURN,NVS_KEY_IMMERSIVE,NVS_KEY_HOLD_REFRESH,
-        NVS_KEY_VERTICAL_TURN,NVS_KEY_BOOK_VERTICAL,NVS_KEY_BOOK_WIDE_DUAL,NVS_KEY_HIDE_IMAGES,NVS_KEY_SHELF_RECENT};
+        NVS_KEY_VERTICAL_TURN,NVS_KEY_BOOK_VERTICAL,NVS_KEY_BOOK_WIDE_DUAL,NVS_KEY_HIDE_IMAGES,
+        NVS_KEY_SHELF_RECENT,NVS_KEY_SHELF_LIST};
     for(unsigned i=0;i<sizeof(flags)/sizeof(flags[0]);++i)if(!strcmp(key,flags[i]))return v<=1;
     return true;
 }
@@ -359,6 +362,8 @@ void app_settings_init(void) {
     if (settings_read_u8(h, NVS_KEY_BOOK_VERTICAL, &vertical_book) == ESP_OK) s_book_vertical = vertical_book == 1;
     if (settings_read_u8(h, NVS_KEY_HIDE_IMAGES, &hide_images) == ESP_OK) s_reader_hide_images = hide_images == 1;
     if (settings_read_u8(h, NVS_KEY_SHELF_RECENT, &recent_sort) == ESP_OK) s_shelf_recent_sort = recent_sort == 1;
+    uint8_t shelf_list = 0;
+    s_shelf_list = settings_read_u8(h, NVS_KEY_SHELF_LIST, &shelf_list) == ESP_OK && shelf_list == 1;
     uint8_t tracking = 2, reading_line = 0, rule_offset = 4, indent = 2;
     if (settings_read_u8(h, NVS_KEY_BOOK_TRACK, &tracking) == ESP_OK && tracking <= 4)
         s_book_tracking = tracking;
@@ -779,6 +784,12 @@ bool app_settings_shelf_recent_sort(void) { return s_shelf_recent_sort; }
 esp_err_t app_settings_set_shelf_recent_sort(bool on) {
     esp_err_t err=nvs_put_u8(NVS_KEY_SHELF_RECENT,on?1:0);
     if(err==ESP_OK)s_shelf_recent_sort=on;
+    return err;
+}
+bool app_settings_shelf_list(void) { return s_shelf_list; }
+esp_err_t app_settings_set_shelf_list(bool list) {
+    esp_err_t err = nvs_put_u8(NVS_KEY_SHELF_LIST, list);
+    if (err == ESP_OK) s_shelf_list = list;
     return err;
 }
 uint8_t app_settings_book_tracking(void) { return s_book_tracking; }

@@ -313,12 +313,12 @@ esp_err_t app_enter_host_sleep_ex(app_sleep_mode_t mode,bool discard_unsaved) {
     if(mode!=APP_SLEEP_OFF&&mode!=APP_SLEEP_DEEP)return ESP_ERR_INVALID_ARG;
     if(!pager_radio_idle())return ESP_ERR_INVALID_STATE;
     app_settings_trace_storage(mode==APP_SLEEP_DEEP?"soft_entry":"off_entry");
+    app_time_service_stop();
     if(!read_pico_transfer_pause_for_sleep()){app_settings_trace_storage_result("power_transfer_busy",ESP_ERR_INVALID_STATE);return ESP_ERR_INVALID_STATE;}
     app_settings_trace_storage("power_sd_flush_begin");
     esp_err_t err=read_pico_sd_flush();
     if(err!=ESP_OK){app_settings_trace_storage_result("power_sd_flush",err);if(!discard_unsaved){read_pico_transfer_resume_after_sleep();return err;}}
     app_settings_trace_storage_result("power_sd_flush_end",err);
-    app_time_service_stop();
     app_settings_trace_storage("power_time_sync_begin");
     esp_err_t sync=app_sync_time_to_pmu();
     app_settings_trace_storage_result("power_time_sync_end",sync);
@@ -360,10 +360,11 @@ esp_err_t app_sync_time_to_pmu(void) {
 
 esp_err_t app_restart_host_ex(bool discard_unsaved) {
     if(!pager_radio_idle())return ESP_ERR_INVALID_STATE;
+    app_time_service_stop();
     if(!read_pico_transfer_pause_for_sleep()){app_settings_trace_storage_result("power_transfer_busy",ESP_ERR_INVALID_STATE);return ESP_ERR_INVALID_STATE;}
     esp_err_t err=read_pico_sd_flush();
     if(err!=ESP_OK){app_settings_trace_storage_result("power_sd_flush",err);if(!discard_unsaved){read_pico_transfer_resume_after_sleep();return err;}}
-    app_time_service_stop();(void)app_sync_time_to_pmu();display_poweroff();
+    (void)app_sync_time_to_pmu();display_poweroff();
     app_settings_trace_storage("pre_restart");
     err=read_pico_pmu_action(PMU_ACTION_HOST_NORMAL_RESTART,250,0x5052);
     if(err==ESP_OK){vTaskDelay(pdMS_TO_TICKS(5000));err=ESP_ERR_TIMEOUT;}
@@ -389,12 +390,12 @@ void enter_lock_and_sleep(
     }
     // Refuse to interrupt an active upload. The caller repaints its page when
     // this function returns, and the user can lock again after the transfer.
+    app_time_service_stop();
     bool radio_paused = read_pico_transfer_pause_for_sleep();
     if (!radio_paused) {
         ESP_LOGW(TAG, "lock postponed while transfer is busy");
         return;
     }
-    app_time_service_stop();
     app_settings_trace_storage("lock_diag_v1");
     uint8_t* framebuffer = epd_hl_get_framebuffer(hl);
     epd_hl_set_all_white(hl);

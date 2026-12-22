@@ -36,6 +36,7 @@ flags=(-DPICO_HOST_SIMULATOR=1 -DCJSON_NESTING_LIMIT=16)
 timing_sources=()
 if [[ "${SANITIZE:-0}" == 1 ]]; then flags=(-DPICO_HOST_SIMULATOR=1 -DCJSON_NESTING_LIMIT=16 -fsanitize=address,undefined -fno-omit-frame-pointer -g); fi
 if [[ "${BANNER_LAYER_TEST:-0}" == 1 ]]; then flags+=(-DIFINK_BANNER_LAYER_TEST=1); fi
+if [[ "${COVER_MIDTONE_DITHER_TEST:-0}" == 1 ]]; then flags+=(-DIFINK_COVER_MIDTONE_DITHER=1); fi
 if [[ "${DOCUMENT_TIMING_TEST:-0}" == 1 ]]; then
     flags+=(-DSHELF_PERF_HOST_TEST=1)
     timing_sources=(main/shelf_perf.c)

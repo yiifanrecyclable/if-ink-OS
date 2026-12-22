@@ -870,9 +870,8 @@ static void worker(void *argument) {
     if (e == ESP_OK)
         notice(download ? ui_message(UI_MSG("准备下载所选内容")) : ui_message(s_service == CLOUD_ONEDRIVE ? UI_MSG("正在连接 OneDrive…") : UI_MSG("准备读取坚果云目录")),
                download ? ui_message(UI_MSG("正在同步…")) : ui_message(UI_MSG("正在读取目录…")));
-    if (e == ESP_OK && time(NULL) < 1704067200) {
-        uint32_t utc;
-        e = read_pico_transfer_sync_time_online(&utc);
+    if (e == ESP_OK && !cancelled()) {
+        e = app_time_service_prepare_https();
         if (e != ESP_OK)
             fail_notice(ui_message(UI_MSG("无法校准系统时间，请检查网络")), ui_message(UI_MSG("网络校时失败")));
     }
@@ -980,7 +979,7 @@ static esp_err_t begin(cloud_action_t action, const char *folder) {
     const bool download = action == CLOUD_DOWNLOAD;
     const bool uses_card = action == CLOUD_LIST || download ||
                            (s_service == CLOUD_NUTSTORE && action == CLOUD_FOLDERS);
-    app_time_service_stop();
+    app_time_service_stop_auto();
     if (!init())
         return ESP_ERR_NO_MEM;
     if (s_task) {

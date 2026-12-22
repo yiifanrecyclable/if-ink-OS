@@ -37,6 +37,7 @@ typedef struct {
     read_pico_transfer_mode_t mode; ///< 网络模式，默认热点 / Network mode, default AP
     bool network_only; ///< 仅连接已有 WiFi，不启动上传服务或访问存储 / Connect saved WiFi without upload server or storage
     bool use_selected_wifi; ///< 本次手动选网只连接当前选项；默认扫描附近已保存网络 / Honor an explicit choice for this startup; otherwise scan nearby saved networks
+    bool try_saved_without_scan; ///< 按保存顺序异步连接，跳过预扫描 / Try saved profiles in order without a blocking prescan
     const char *root_dir; ///< 已挂载根目录，start 内复制 / Mounted root, copied by start
     bool is_flash; ///< 内置存储标志 / Internal storage flag
     size_t file_limit; ///< 单文件上限，零表示不限 / Per-file limit, zero means unlimited

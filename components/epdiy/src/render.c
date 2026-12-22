@@ -50,7 +50,7 @@ static const int8_t* s_col_band_phase;
 static int s_col_band_n;
 static const EpdRect* s_col_phase_rects;
 static int s_col_phase_rect_count;
-static int s_col_phase_rect_lut;
+static const int8_t* s_col_phase_rect_luts;
 #ifdef IFINK_NAV_HEATMAP_WHITE
 static EpdRect s_white_phase_area;
 static const uint8_t *s_white_phase_mask;
@@ -64,6 +64,7 @@ void epd_clear_phase_luts(void) {
     s_col_band_phase = NULL;
     s_col_band_n = 0;
     s_col_phase_rects = NULL;
+    s_col_phase_rect_luts = NULL;
     s_col_phase_rect_count = 0;
 #ifdef IFINK_NAV_HEATMAP_WHITE
     s_white_phase_mask = NULL;
@@ -86,10 +87,10 @@ void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, con
     s_col_band_n = nbands;
 }
 
-void epd_set_col_phase_rects(const EpdRect* rects, int count, int phase) {
+void epd_set_col_phase_rects(const EpdRect* rects, const int8_t* phases, int count) {
     s_col_phase_rects = rects;
     s_col_phase_rect_count = count;
-    s_col_phase_rect_lut = phase;
+    s_col_phase_rect_luts = phases;
 }
 
 #ifdef IFINK_NAV_HEATMAP_WHITE
@@ -319,7 +320,7 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.col_band_n = s_col_band_n;
     render_context.col_phase_rects = s_col_phase_rects;
     render_context.col_phase_rect_count = s_col_phase_rect_count;
-    render_context.col_phase_rect_lut = s_col_phase_rect_lut;
+    render_context.col_phase_rect_luts = s_col_phase_rect_luts;
 #ifdef IFINK_NAV_HEATMAP_WHITE
     render_context.white_phase_area = s_white_phase_area;
     render_context.white_phase_mask = s_white_phase_mask;
@@ -365,6 +366,7 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.col_band_phase = NULL;
     render_context.col_band_n = 0;
     render_context.col_phase_rects = NULL;
+    render_context.col_phase_rect_luts = NULL;
     render_context.col_phase_rect_count = 0;
 #ifdef IFINK_NAV_HEATMAP_WHITE
     render_context.white_phase_mask = NULL;

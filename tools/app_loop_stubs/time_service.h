@@ -5,3 +5,5 @@
 #include <stdbool.h>
 #include <stdint.h>
 static inline void app_time_service_poll(int64_t ms,bool idle){(void)ms;(void)idle;}
+static inline void app_time_service_stop(void) {}
+static inline void app_time_service_stop_auto(void) {}

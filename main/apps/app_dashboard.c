@@ -124,6 +124,7 @@ typedef struct {
 } home_cover_cache_t;
 static home_cover_cache_t s_cover_cache[7];
 static int s_cover_next;
+static EpdRect s_cover_refresh;
 static bool s_scan_pending;
 typedef enum { HOME_READY, HOME_RECENTS, HOME_BANNER, HOME_BOOKS } home_load_t;
 static home_load_t s_home_load;
@@ -558,6 +559,9 @@ static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect slot) {
     EpdRect box=home_cover_rect(item,slot);
     ui_fill_round_rect(fb,box,BOOK_COVER_RADIUS,UI_GRAY_LIGHT);
     if (item->cover) {
+#ifdef IFINK_COVER_MIDTONE_DITHER
+        const bool wide_dither = book_cover_has_flat_midtones(item->cover,item->cover_width,item->cover_height);
+#endif
         // 与书架共用完整封面缓存；保持比例，不裁剪原图。/ Share the shelf's full-cover cache and preserve aspect ratio without cropping.
         for (int y = 0; y < box.height; ++y)
             for (int x = 0; x < box.width; ++x) {
@@ -565,6 +569,12 @@ static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect slot) {
                 unsigned sx=(unsigned)((uint64_t)(unsigned)x*item->cover_width/(unsigned)box.width);
                 unsigned sy=(unsigned)((uint64_t)(unsigned)y*item->cover_height/(unsigned)box.height);
                 const uint8_t gray = item->cover[sy * item->cover_width + sx];
+#ifdef IFINK_COVER_MIDTONE_DITHER
+                if (wide_dither) {
+                    epd_draw_pixel(box.x+x,box.y+y,ui_image_dither_cover_gray(gray,box.x+x,box.y+y),fb);
+                    continue;
+                }
+#endif
                 epd_draw_pixel(box.x + x, box.y + y,
                                ui_image_dither_gray(gray, box.x + x, box.y + y), fb);
             }
@@ -729,6 +739,7 @@ static void home_exit(app_ctx_t *ctx) {
 }
 
 static void draw_featured_book(uint8_t *fb, home_geometry_t g) {
+    s_cover_refresh = (EpdRect){0};
     SHELF_PERF_SCOPE(featured_paint,SP_HOME_FEATURED_PAINT,0,0);
     home_book_t *featured=s_current.path[0]?&s_current:&s_recent[0];
     if(featured->path[0]) {
@@ -740,6 +751,10 @@ static void draw_featured_book(uint8_t *fb, home_geometry_t g) {
         int caption_h=caption.count*caption.line_height;
         EpdRect slot=home_cover_slot(g,title_h,caption_h);
         draw_cover(fb,featured,slot);
+#ifndef IFINK_COVER_MIDTONE_DITHER
+        if (book_cover_has_flat_midtones(featured->cover, featured->cover_width, featured->cover_height))
+            s_cover_refresh = home_cover_rect(featured, slot);
+#endif
         draw_recent_progress(fb,36,slot.y+slot.height+8,172,pct);
         int title_y=slot.y+slot.height+20;
         draw_recent_title_layout(fb,&title,122,title_y+title.line_height/2,true);
@@ -748,6 +763,7 @@ static void draw_featured_book(uint8_t *fb, home_geometry_t g) {
 }
 
 static void render(app_ctx_t *ctx, uint8_t *fb) {
+    s_cover_refresh = (EpdRect){0};
     SHELF_PERF_SCOPE(nav_render_perf,SP_NAV_RENDER,0,s_history_open);
     if(s_history_open){history_render(fb);return;}
     (void)ctx;
@@ -830,16 +846,24 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
 static bool present(app_ctx_t *ctx, app_redraw_t redraw) {
     if (redraw == APP_REDRAW_NONE) return true;
     if (redraw != APP_REDRAW_AREA) render(ctx, ctx->fb);
+    EpdRect midtone = s_cover_refresh;
+    if (midtone.width && (ui_standard_font_visible(STANDARD_FONT_HOME) ||
+        ui_standard_font_visible(STANDARD_DICTIONARY_HOME) ||
+        !display_area_changed(ctx->hl,ui_rotate_rect_to_fb(midtone)))) midtone = (EpdRect){0};
+    s_cover_refresh = (EpdRect){0};
     SHELF_PERF_SCOPE(nav_output_perf,SP_NAV_OUTPUT,0,redraw|((redraw==APP_REDRAW_FULL||s_home_force_full_once)?256:0));
-    if (redraw == APP_REDRAW_AREA) guard_draw_result(ctx->hl, update_display_area_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16, s_area));
+    if (redraw == APP_REDRAW_AREA) guard_draw_result(ctx->hl, midtone.width
+        ? update_display_cover_frame(ctx->hl,s_area,(EpdRect){0},midtone,false)
+        : update_display_area_with(ctx->hl, &E0470_WAVEFORM, MODE_GL16, s_area));
     else if (redraw == APP_REDRAW_FULL || s_home_force_full_once) {
         s_home_force_full_once = false;
         guard_draw_result(ctx->hl, update_display_home_clean(ctx->hl, redraw != APP_REDRAW_FULL));
     }
     else {
         EpdRect art = {0,UI_STATUS_HEIGHT & ~31,UI_LOCK_WIDTH,(UI_NAV_TOP & ~31)-(UI_STATUS_HEIGHT & ~31)};
-        guard_draw_result(ctx->hl, s_history_open ? update_display_navigation_page(ctx->hl,art,ui_nav_rect()) :
-                                                  update_display_root_page(ctx->hl,art,ui_nav_rect()));
+        guard_draw_result(ctx->hl, midtone.width ? update_display_cover_frame(ctx->hl,art,ui_nav_rect(),midtone,true) :
+            s_history_open ? update_display_navigation_page(ctx->hl,art,ui_nav_rect()) :
+                             update_display_root_page(ctx->hl,art,ui_nav_rect()));
     }
     if (s_home_load != HOME_READY) s_home_next_ms = esp_timer_get_time()/1000 + 180;
     return true;
