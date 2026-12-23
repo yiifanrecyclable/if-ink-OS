@@ -1,8 +1,8 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：书籍前导页与重读确认，由 app_book.c 持有；沿用读者进度和两种封面缓存。
- * English: Reader-owned book intro and restart confirmation, using existing progress and cover caches.
+ * 中文：书籍前导页与重读确认，由 app_book.c 持有；沿用读者进度和共享封面缓存。
+ * English: Reader-owned book intro and restart confirmation, using existing progress and shared cover caches.
  */
 static struct {
     char path[BOOK_STORE_PATH_MAX], title[128], author[128];
@@ -12,7 +12,7 @@ static struct {
     unsigned width, height, bookmarks, excerpts;
     uint8_t *cover;
     book_progress_t progress;
-    bool has_position, from_home, confirm, details_pending, counts_known, time_known;
+    bool has_position, from_home, confirm, cover_pending, details_pending, counts_known, time_known;
 } s_intro;
 
 static int64_t s_book_time_retry_ms;
@@ -114,6 +114,48 @@ static void book_intro_clear(void) {
     memset(&s_intro, 0, sizeof(s_intro));
 }
 
+enum {
+    BOOK_INTRO_COVER_TOP = 134,
+    BOOK_INTRO_COVER_WIDTH = BOOK_COVER_INTRO_W,
+    BOOK_INTRO_COVER_HEIGHT = BOOK_COVER_INTRO_H,
+    BOOK_INTRO_TITLE_Y = BOOK_INTRO_COVER_TOP + BOOK_INTRO_COVER_HEIGHT + 54,
+    BOOK_INTRO_COUNTS_Y = BOOK_INTRO_TITLE_Y + 267,
+};
+
+static void book_intro_draw_cover(uint8_t *fb);
+static void draw_book_intro_details(uint8_t *fb);
+
+static bool book_intro_source_matches(void) {
+    struct stat st;
+    return s_intro.card == progress_card_id(s_intro.path) && !stat(s_intro.path, &st) &&
+           S_ISREG(st.st_mode) && st.st_size == s_intro.size && st.st_mtime == s_intro.modified;
+}
+
+static bool book_intro_cover(book_cover_size_t size, bool allow_decode) {
+    uint8_t *pixels = heap_caps_malloc(book_cover_capacity(size), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pixels) return false;
+    unsigned width, height;
+    if (!book_cover_load_fitted_gray(s_intro.path, s_intro.title, s_intro.author, size,
+                                     pixels, allow_decode, NULL, &width, &height) ||
+        !book_intro_source_matches()) {
+        free(pixels);
+        return false;
+    }
+    free(s_intro.cover);
+    s_intro.cover = pixels;
+    s_intro.width = width;
+    s_intro.height = height;
+    return true;
+}
+
+static void book_intro_cached_cover(bool shelf_grid) {
+    s_intro.cover_pending = !book_intro_cover(BOOK_COVER_INTRO, false);
+    if (!s_intro.cover_pending) return;
+    const book_cover_size_t first = shelf_grid && shelf_grid_side() == 3 ? BOOK_COVER_SMALL : BOOK_COVER_LARGE;
+    if (!book_intro_cover(first, false))
+        (void)book_intro_cover(first == BOOK_COVER_SMALL ? BOOK_COVER_LARGE : BOOK_COVER_SMALL, false);
+}
+
 static bool book_intro_begin(const char *path, const shelf_entry_t *entry, bool from_home) {
     book_intro_clear();
     struct stat st;
@@ -139,33 +181,40 @@ static bool book_intro_begin(const char *path, const shelf_entry_t *entry, bool 
         book_progress_load(path, s_intro.size, &s_intro.progress)) {
         s_intro.has_position = true;
     }
+    const char *ext = strrchr(path, '.');
+    const bool epub = ext && !strcasecmp(ext, ".epub");
+    if (epub && !s_intro.author[0]) {
+        char title[sizeof(s_intro.title)];
+        (void)book_epub_metadata_cached(path, title, sizeof(title), s_intro.author, sizeof(s_intro.author));
+    }
+    // 首帧只查已有缩略图；解包和解码留到界面显示后。
+    // Probe only existing thumbnails for the first frame; extract and decode after the page appears.
+    book_intro_cached_cover(entry && !app_settings_shelf_list());
     s_intro.details_pending = true;
     s_message[0] = 0;
     s_view = BOOK_INTRO;
     return true;
 }
 
-static bool book_intro_source_matches(void) {
-    struct stat st;
-    return s_intro.card == progress_card_id(s_intro.path) && !stat(s_intro.path, &st) &&
-           S_ISREG(st.st_mode) && st.st_size == s_intro.size && st.st_mtime == s_intro.modified;
-}
-
-enum {
-    BOOK_INTRO_COVER_TOP = 134,
-    BOOK_INTRO_COVER_WIDTH = 420,
-    BOOK_INTRO_COVER_HEIGHT = 490,
-    BOOK_INTRO_TITLE_Y = BOOK_INTRO_COVER_TOP + BOOK_INTRO_COVER_HEIGHT + 54,
-    BOOK_INTRO_COUNTS_Y = BOOK_INTRO_TITLE_Y + 267,
-};
-
-static void draw_book_intro_details(uint8_t *fb);
-
 static app_redraw_t book_intro_tick(app_ctx_t *ctx) {
-    if (s_intro.confirm || !s_intro.details_pending || ctx->consumed || ctx->pressed ||
-        ctx->released || (ctx->touch && ctx->touch->touched)) return APP_REDRAW_NONE;
+    if (s_intro.confirm || (!s_intro.cover_pending && !s_intro.details_pending) || ctx->consumed ||
+        ctx->pressed || ctx->released || (ctx->touch && ctx->touch->touched)) return APP_REDRAW_NONE;
+    if (!book_intro_source_matches()) {
+        s_intro.cover_pending = s_intro.details_pending = false;
+        return APP_REDRAW_NONE;
+    }
+    if (s_intro.cover_pending) {
+        s_intro.cover_pending = false;
+        if (book_intro_cover(BOOK_COVER_INTRO, true)) {
+            s_area = (EpdRect){0, BOOK_INTRO_COVER_TOP, UI_LOCK_WIDTH, BOOK_INTRO_COVER_HEIGHT + 16};
+            lock_draw();
+            epd_fill_rect(s_area, UI_GRAY_WHITE, ctx->fb);
+            book_intro_draw_cover(ctx->fb);
+            unlock_draw();
+            return APP_REDRAW_AREA;
+        }
+    }
     s_intro.details_pending = false;
-    if (!book_intro_source_matches()) return APP_REDRAW_NONE;
     const char *ext = strrchr(s_intro.path, '.');
     if (!s_intro.author[0] && ext && !strcasecmp(ext, ".epub")) {
         char title[sizeof(s_intro.title)];
@@ -187,23 +236,11 @@ static app_redraw_t book_intro_tick(app_ctx_t *ctx) {
     if (book_excerpt_list(s_intro.path, 0, NULL, 0, &total) == ESP_OK) s_intro.excerpts = (unsigned)total;
     else s_intro.counts_known = false;
 
-    const book_cover_size_t cache = BOOK_COVER_LARGE;
-    s_intro.cover = heap_caps_malloc(book_cover_capacity(cache), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (s_intro.cover) {
-        bool pending;
-        if (!book_cover_load_fitted_gray(s_intro.path, s_intro.title, s_intro.author, cache,
-                                         s_intro.cover, true, &pending, &s_intro.width, &s_intro.height)) {
-            free(s_intro.cover);
-            s_intro.cover = NULL;
-        }
-    }
     if (!book_intro_source_matches()) {
-        free(s_intro.cover);
-        s_intro.cover = NULL;
-        s_intro.width = s_intro.height = 0;
         s_intro.counts_known = s_intro.time_known = false;
+        return APP_REDRAW_NONE;
     }
-    const int details_top = BOOK_INTRO_COVER_TOP - 22;
+    const int details_top = BOOK_INTRO_TITLE_Y - 32;
     s_area = (EpdRect){0, details_top, UI_LOCK_WIDTH, BOOK_INTRO_COUNTS_Y + 31 - details_top};
     lock_draw();
     ui_text_set_system_scale(true);
@@ -225,47 +262,99 @@ static EpdRect book_intro_confirm_button(bool restart) {
     return (EpdRect){restart ? UI_LOCK_WIDTH / 2 + 9 : 36, UI_LOCK_HEIGHT - 133, 297, 80};
 }
 
-static void book_intro_draw_button(uint8_t *fb, EpdRect rect, const char *label, bool primary, bool enabled) {
+static const char *book_intro_button_label(int index) {
+    if (ui_i18n_english()) {
+        static const char *const labels[] = {"Back", "Continue", "Restart"};
+        return labels[index];
+    }
+    if (index == 0) return UI_MSG("返回");
+    if (index == 1) return s_intro.has_position ? UI_MSG("继续阅读") : UI_MSG("开始阅读");
+    return UI_MSG("从头阅读");
+}
+
+static int book_intro_title_px(void) {
+    int px = 32;
+    for (int i = 0; i < 3; ++i) {
+        const char *label = book_intro_button_label(i);
+        int width = book_intro_button(i).width - 20;
+        while (px > 16 && ui_text_fixed_width_px(px, label) > width) --px;
+    }
+    return px;
+}
+
+static void book_intro_draw_button(uint8_t *fb, EpdRect rect, const char *label, int px,
+                                   bool primary, bool enabled) {
     uint8_t fg = primary ? UI_INK_WHITE : enabled ? UI_INK_BLACK : 9;
     if (primary) ui_fill_round_rect(fb, rect, 18, UI_GRAY_BLACK);
     else if (enabled) ui_draw_round_rect(fb, rect, 18, UI_GRAY_BLACK);
     else ui_fill_round_rect(fb, rect, 18, 0xee);
     ui_text_fixed_vc_gray(fb, rect.x + rect.width / 2, rect.y + rect.height / 2,
-                          ui_text_fit_px(32, label, rect.width - 20, 48), label,
+                          px, label,
                           EPD_DRAW_ALIGN_CENTER, fg, primary ? UI_INK_BLACK : enabled ? UI_INK_WHITE : 14);
+}
+
+static int book_intro_row_inset(int radius, int y, int height) {
+    const int edge_y = y < height / 2 ? y : height - 1 - y;
+    if (edge_y >= radius) return 0;
+    const int dy = radius - edge_y;
+    int inset = 0;
+    while ((radius - inset) * (radius - inset) + dy * dy > radius * radius) ++inset;
+    return inset;
+}
+
+static void book_intro_draw_shadow(uint8_t *fb, EpdRect cover, int radius) {
+    // 沿用操作卡灰阶，只画封面外露出的阴影。/ Use the action-card ramp, drawing only the visible shadow.
+    for (int step = 0; step < UI_NAV_SHADOW_DEPTH; ++step) {
+        const int spread = UI_NAV_SHADOW_DEPTH - 1 - step;
+        const EpdRect shade = {cover.x + 6 - spread, cover.y + 7 - spread,
+                               cover.width + 2 * spread, cover.height + 2 * spread};
+        const uint8_t gray = ui_gray_level((uint8_t)(0xff - (0xff - ui_nav_shadow_gray(step)) * 2 / 3));
+        for (int row = 0; row < shade.height; ++row) {
+            const int y = shade.y + row;
+            const int inset = book_intro_row_inset(radius + spread, row, shade.height);
+            const int left = shade.x + inset, right = shade.x + shade.width - inset;
+            if (y < cover.y || y >= cover.y + cover.height) {
+                epd_fill_rect((EpdRect){left, y, right - left, 1}, gray, fb);
+            } else {
+                const int cover_inset = book_intro_row_inset(radius, y - cover.y, cover.height);
+                const int cover_left = cover.x + cover_inset, cover_right = cover.x + cover.width - cover_inset;
+                const int left_end = cover_left < right ? cover_left : right;
+                const int right_start = cover_right > left ? cover_right : left;
+                if (left_end > left)
+                    epd_fill_rect((EpdRect){left, y, left_end - left, 1}, gray, fb);
+                if (right > right_start)
+                    epd_fill_rect((EpdRect){right_start, y, right - right_start, 1}, gray, fb);
+            }
+        }
+    }
 }
 
 static void book_intro_draw_cover(uint8_t *fb) {
     unsigned width, height;
-    book_cover_fit_size(s_intro.width ? s_intro.width : BOOK_COVER_W,
-                        s_intro.height ? s_intro.height : BOOK_COVER_H,
-                        BOOK_INTRO_COVER_WIDTH, BOOK_INTRO_COVER_HEIGHT, &width, &height);
+    const bool has_cover = s_intro.cover && s_intro.width && s_intro.height;
+    if (has_cover && (s_intro.width == BOOK_INTRO_COVER_WIDTH || s_intro.height == BOOK_INTRO_COVER_HEIGHT)) {
+        width = s_intro.width;
+        height = s_intro.height;
+    } else {
+        book_cover_fit_size(has_cover ? s_intro.width : BOOK_COVER_W,
+                            has_cover ? s_intro.height : BOOK_COVER_H,
+                            BOOK_INTRO_COVER_WIDTH, BOOK_INTRO_COVER_HEIGHT, &width, &height);
+    }
     EpdRect rect = {(UI_LOCK_WIDTH - (int)width) / 2,
                     BOOK_INTRO_COVER_TOP + (BOOK_INTRO_COVER_HEIGHT - (int)height) / 2,
                     (int)width, (int)height};
-    // 复用操作卡 7 像素灰阶过渡，向右下偏移并减淡阴影。
-    // Reuse the action card's 7-pixel ramp with a lighter offset to the lower right.
-    for (int step = 0; step < UI_NAV_SHADOW_DEPTH; ++step) {
-        int spread = UI_NAV_SHADOW_DEPTH - 1 - step;
-        EpdRect shade = {rect.x + 6 - spread, rect.y + 7 - spread,
-                         rect.width + 2 * spread, rect.height + 2 * spread};
-        uint8_t gray = (uint8_t)(0xff - (0xff - ui_nav_shadow_gray(step)) * 2 / 3);
-        ui_fill_round_rect(fb, shade, BOOK_COVER_RADIUS + spread, gray);
-    }
-    const bool has_cover = s_intro.cover && s_intro.width && s_intro.height;
+    const bool native_size = width == s_intro.width && height == s_intro.height;
     const int radius = ui_book_cover_radius(rect);
+    book_intro_draw_shadow(fb, rect, radius);
     for (int y = 0; y < rect.height; ++y) {
-        const int edge_y = y < rect.height / 2 ? y : rect.height - 1 - y;
-        int inset = 0;
-        if (edge_y < radius) {
-            const int dy = radius - edge_y;
-            while ((radius - inset) * (radius - inset) + dy * dy > radius * radius) ++inset;
-        }
+        const int inset = book_intro_row_inset(radius, y, rect.height);
         if (has_cover) {
-            const uint8_t *row = s_intro.cover + ((unsigned)y * s_intro.height / height) * s_intro.width;
+            unsigned source_y = native_size ? (unsigned)y : (unsigned)y * s_intro.height / height;
+            const uint8_t *row = s_intro.cover + source_y * s_intro.width;
             for (int x = inset; x < rect.width - inset; ++x) {
                 const int left = rect.x + x, top = rect.y + y;
-                epd_draw_pixel(left, top, ui_image_dither_gray(row[(unsigned)x * s_intro.width / width], left, top), fb);
+                unsigned source_x = native_size ? (unsigned)x : (unsigned)x * s_intro.width / width;
+                epd_draw_pixel(left, top, ui_image_dither_gray(row[source_x], left, top), fb);
             }
         } else {
             epd_fill_rect((EpdRect){rect.x + inset, rect.y + y, rect.width - 2 * inset, 1}, 0xee, fb);
@@ -283,12 +372,12 @@ static void book_intro_draw_cover(uint8_t *fb) {
 
 static void draw_book_intro_details(uint8_t *fb) {
     const int center = UI_LOCK_WIDTH / 2, right = UI_LOCK_WIDTH - 36;
-    book_intro_draw_cover(fb);
     char title[sizeof(s_intro.title)], label[128];
     copy_text(title, sizeof(title), s_intro.title);
-    fit_text(title, 42, right - 36);
+    const int px = book_intro_title_px();
+    fit_fixed_text(title, px, right - 36);
     const int title_y = BOOK_INTRO_TITLE_Y + (s_intro.author[0] ? 0 : 25);
-    ui_text_fixed_vc(fb, center, title_y, 42, title, EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_fixed_vc(fb, center, title_y, px, title, EPD_DRAW_ALIGN_CENTER, false);
     if (s_intro.author[0]) {
         copy_text(label, sizeof(label), s_intro.author);
         fit_text(label, 29, right - 36);
@@ -309,10 +398,8 @@ static void draw_book_intro_details(uint8_t *fb) {
     ui_text_fixed_vc(fb, 36, BOOK_INTRO_TITLE_Y + 175, 32, label, EPD_DRAW_ALIGN_LEFT, false);
     ui_snprintf(label, sizeof(label), "%u%%", (unsigned)s_intro.progress.pct);
     ui_text_fixed_vc(fb, right, BOOK_INTRO_TITLE_Y + 175, 32, label, EPD_DRAW_ALIGN_RIGHT, false);
-    EpdRect bar = {36, BOOK_INTRO_TITLE_Y + 217, right - 36, 8};
-    ui_fill_round_rect(fb, bar, 4, 0xdd);
-    bar.width = bar.width * s_intro.progress.pct / 100;
-    if (bar.width) ui_fill_round_rect(fb, bar, 4, UI_GRAY_BLACK);
+    ui_draw_progress_ticks(fb, 38, BOOK_INTRO_TITLE_Y + 211, UI_LOCK_WIDTH - 76,
+                           s_intro.progress.pct, 100);
     if (s_intro.counts_known) {
         ui_snprintf(label, sizeof(label), UI_MSG("共有 %u 处书签，%u 条摘录"), s_intro.bookmarks, s_intro.excerpts);
     } else {
@@ -326,16 +413,17 @@ static void draw_book_intro(uint8_t *fb) {
     char label[128];
     ui_clear_page(fb);
     ui_nav_status(fb);
+    book_intro_draw_cover(fb);
     draw_book_intro_details(fb);
     if (s_message[0]) {
         copy_text(label, sizeof(label), s_message);
         fit_text(label, 27, right - 36);
         ui_text_fixed_vc(fb, center, 995, 27, label, EPD_DRAW_ALIGN_CENTER, false);
     }
-    book_intro_draw_button(fb, book_intro_button(0), UI_MSG("返回"), false, true);
-    book_intro_draw_button(fb, book_intro_button(1),
-                           s_intro.has_position ? UI_MSG("继续阅读") : UI_MSG("开始阅读"), true, true);
-    book_intro_draw_button(fb, book_intro_button(2), UI_MSG("从头阅读"), false, s_intro.has_position);
+    const int button_px = book_intro_title_px();
+    for (int i = 0; i < 3; ++i)
+        book_intro_draw_button(fb, book_intro_button(i), book_intro_button_label(i), button_px,
+                               i == 1, i != 2 || s_intro.has_position);
 
     if (!s_intro.confirm) return;
     const int top = UI_LOCK_HEIGHT - 373;
@@ -348,8 +436,11 @@ static void draw_book_intro(uint8_t *fb) {
     const char *keep = UI_MSG("书签、摘录和累计阅读时长会保留。");
     ui_text_fixed_vc(fb, center, top + 181, ui_text_fit_px(28, keep, right - 36, 42),
                      keep, EPD_DRAW_ALIGN_CENTER, false);
-    book_intro_draw_button(fb, book_intro_confirm_button(false), UI_MSG("取消"), true, true);
-    book_intro_draw_button(fb, book_intro_confirm_button(true), UI_MSG("确认从头阅读"), false, true);
+    EpdRect cancel = book_intro_confirm_button(false), restart = book_intro_confirm_button(true);
+    book_intro_draw_button(fb, cancel, UI_MSG("取消"),
+                           ui_text_fit_px(32, UI_MSG("取消"), cancel.width - 20, 48), true, true);
+    book_intro_draw_button(fb, restart, UI_MSG("确认从头阅读"),
+                           ui_text_fit_px(32, UI_MSG("确认从头阅读"), restart.width - 20, 48), false, true);
 }
 
 static app_redraw_t book_intro_back(app_ctx_t *ctx) {
@@ -378,7 +469,7 @@ static app_redraw_t book_intro_open(app_ctx_t *ctx, bool restart) {
     free(s_intro.cover);
     s_intro.cover = NULL;
     s_intro.width = s_intro.height = 0;
-    s_intro.details_pending = true;
+    s_intro.cover_pending = s_intro.details_pending = true;
     if (open_book_mode(ctx, s_intro.path, restart)) {
         s_reader_return_home = s_intro.from_home;
         book_intro_clear();

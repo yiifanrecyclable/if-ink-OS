@@ -50,7 +50,7 @@ app_language_t app_settings_language(void);
 esp_err_t app_settings_set_language(app_language_t language);
 typedef enum {
     FIRST_SETUP_NONE, FIRST_SETUP_WELCOME, FIRST_SETUP_NETWORK, FIRST_SETUP_DONE,
-    FIRST_SETUP_TIME_ZONE,
+    FIRST_SETUP_TIME_ZONE, FIRST_SETUP_FOLDERS,
 } first_setup_state_t;
 first_setup_state_t app_settings_first_setup(void);
 bool app_settings_first_setup_pending(void);

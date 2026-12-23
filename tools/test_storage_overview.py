@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory(prefix='storage-overview-',dir=ROOT/'build') as
         destination = card/name
         destination.parent.mkdir(parents=True,exist_ok=True)
         destination.write_bytes(b'x'*size)
+    (card/'excerpts').mkdir()
     for index in range(100):
         (card/f'books/Sub/more{index:03}.txt').write_bytes(b'm')
 
@@ -87,7 +88,11 @@ with tempfile.TemporaryDirectory(prefix='storage-overview-',dir=ROOT/'build') as
         assert opened['files_folder']==3 and opened['files_dir']==category['path']
         assert render(tile,entry,'k,1,0,0,0')[0]['files_view']==7
     browse = tap(260,1028)
-    assert render(tile,browse)[0]['files_dir']=='/sdcard'
+    listing, _ = render(tile,browse)
+    assert listing['files_dir']=='/sdcard'
+    notes = {item['path']: item['note'].strip('\x1e\x1f') for item in listing['files_items']}
+    assert notes['/sdcard/dictionaries'] == '离线词典目录'
+    assert notes['/sdcard/excerpts'] == '阅读摘录目录'
     assert render(tile,browse,tap(55,88))[0]['files_view']==7
     assert render(tile,'k,1,0,0,0')[0]['files_view']==0
     no_card, empty_frame = render(tile,tap(260,383),absent=True)

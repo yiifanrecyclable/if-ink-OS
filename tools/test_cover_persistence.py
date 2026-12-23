@@ -14,6 +14,7 @@ UNIT=r'''
 #include "book_index_cache.h"
 #include "book_epub.h"
 static unsigned epoch,extracts,decodes,generated;
+uint32_t book_index_cache_epoch(void){return epoch;}
 uint32_t book_index_cache_file_epoch(uint64_t size,int64_t modified){(void)size;(void)modified;return epoch;}
 bool book_title_from_path(const char *p,char *out,size_t cap){const char *name=strrchr(p,'/');name=name?name+1:p;snprintf(out,cap,"%s",name);char *dot=strrchr(out,'.');if(dot)*dot=0;return *out;}
 bool ui_font_has_text(const char *p){return !strstr(p,"external");}
@@ -29,13 +30,24 @@ bool book_image_dimensions(const uint8_t *d,size_t n,bool png,unsigned *w,unsign
 bool book_cover_image_grayscale(const uint8_t *d,size_t n,bool png,unsigned w,unsigned h,uint8_t *out){(void)n;(void)png;++decodes;if(getenv("COVER_DECODE_FAIL"))return false;memset(out,d[0],(size_t)w*h);return true;}
 bool book_auto_cover_render(const char *path,const char *title,const char *author,unsigned w,unsigned h,uint8_t *out){(void)path;(void)title;(void)author;++generated;memset(out,222,(size_t)w*h);return true;}
 int main(int argc,char **argv){
- assert(argc==6);epoch=strtoul(argv[1],NULL,10);book_cover_size_t size=atoi(argv[3]) ? BOOK_COVER_LARGE : BOOK_COVER_SMALL;
+ assert(argc==6);epoch=strtoul(argv[1],NULL,10);book_cover_size_t size=(book_cover_size_t)atoi(argv[3]);
  uint8_t out[book_cover_capacity(size)];memset(out,0xaa,sizeof(out));unsigned w=0,h=0;bool pending=false;
  bool probe=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,false,&pending,&w,&h);
  assert(!extracts&&!decodes&&!generated); /* No source extraction, hashing, or decoding during list/cache-only probes. */
  bool ok=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,true,&pending,&w,&h);
  unsigned first=ok?out[0]:0;unsigned e=extracts,d=decodes,g=generated;
- if(ok&&!getenv("COVER_EXTRACT_OOM")){
+ if(ok&&getenv("COVER_IDLE_WARM")){
+  book_cover_warm_tick(1000,true);
+  book_cover_warm_tick(1500,false);
+  book_cover_warm_tick(2399,true);
+  assert(extracts==e&&decodes==d);
+  book_cover_warm_tick(2400,true);
+  assert(decodes<=d+1);
+  book_cover_warm_tick(3300,true);
+  assert(decodes<=d+2);
+  if(getenv("COVER_ALREADY_READY"))assert(extracts==e&&decodes==d);
+ }
+ if(ok&&!getenv("COVER_EXTRACT_OOM")&&!getenv("COVER_IDLE_WARM")){
   for(size_t i=0;i<(size_t)w*h;++i)assert(out[i]==first);
   bool again=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,false,&pending,&w,&h);
   assert(again&&extracts==e&&decodes==d&&generated==g);
@@ -65,10 +77,10 @@ with tempfile.TemporaryDirectory(prefix='cover-persist-',dir=R/'build') as tmp:
  card=p/'card';(card/'books').mkdir(parents=True);path='/sdcard/books/A.epub';source=card/'books/A.epub';source.write_bytes(b'A-image-source!!')
  env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'PICO_TEST_FATFS_RENAME':'1','ASAN_OPTIONS':'detect_leaks=0'}
  epoch=0;cases=0
- def run(path=path,large=False,author='Author',fault_target='unused',**fault):
+ def run(path=path,large=False,intro=False,author='Author',fault_target='unused',**fault):
   global epoch,cases
   epoch+=1;cases+=1
-  v=subprocess.run([str(binary),str(epoch),path,str(int(large)),author,fault_target],env={**env,**fault},capture_output=True,text=True)
+  v=subprocess.run([str(binary),str(epoch),path,str(2 if intro else int(large)),author,fault_target],env={**env,**fault},capture_output=True,text=True)
   assert v.returncode==0,v.stderr+v.stdout
   return json.loads(v.stdout)
  cache=card/'.readpico/covers'
@@ -134,7 +146,21 @@ with tempfile.TemporaryDirectory(prefix='cover-persist-',dir=R/'build') as tmp:
  v=run('/sdcard/books/NoCover.epub');assert v['ok'] and v['auto']==1 and v['extract']==1
  v=run('/sdcard/books/NoCover.epub');assert v['ok'] and v['auto']==0 and v['extract']==1
  missing.write_bytes(b'A-image-source!!');assert_decode(run('/sdcard/books/NoCover.epub'));assert_reuse(run('/sdcard/books/NoCover.epub'))
+ # Warming starts after an idle window, then makes the other two files without blocking the initial thumb.
+ staged=card/'books/Staged.epub';staged.write_bytes(b'A-image-source!!')
+ staged_path='/sdcard/books/Staged.epub'
+ before={p.name for p in cache.glob('*.bin')}
+ assert_decode(run(staged_path,COVER_IDLE_WARM='1'))
+ created=[p for p in cache.glob('*.bin') if p.name not in before]
+ assert {p.name.split('-',1)[1] for p in created}=={'200x216-fit.bin','284x300-fit.bin','420x490-fit.bin'},created
+ assert_reuse(run(staged_path,COVER_IDLE_WARM='1',COVER_ALREADY_READY='1'))
+ assert_reuse(run(staged_path,intro=True,author='Different UI metadata'))
+ large_intro=next(p for p in created if p.name.endswith('420x490-fit.bin'))
+ assert run(staged_path,intro=True)['height']==490
+ large_intro.write_bytes(b'broken')
+ assert_decode(run(staged_path,intro=True))
+ assert_reuse(run(staged_path,intro=True))
  # Cached raw data binds template/format, and old epoch cache cannot act as a cross-session proof.
  assert all(not x.name.endswith('.tmp') for x in cache.iterdir())
  assert 'No full-book digest and no hashing on scan/allow_decode=false paths' in (R/'main/book/book_cover_store.c').read_text()
- print(f'PASS {cases} fresh-process cover cases: write-free verified hits, same-session corruption and epoch rollover, same-size/mtime replacement, current raw image SHA, two-size isolation, full path/author, corruption and truncation, missing source, decoder/OOM fallback, fsync/open/rename failures, epoch race, generated art and conservative external-font handling; no heavy cache-only probes.')
+ print(f'PASS {cases} fresh-process cover cases: write-free verified hits, same-session corruption and epoch rollover, same-size/mtime replacement, current raw image SHA, three-size isolation and idle warmup, full path/author, corruption and truncation, missing source, decoder/OOM fallback, fsync/open/rename failures, epoch race, generated art and conservative external-font handling; no heavy cache-only probes.')

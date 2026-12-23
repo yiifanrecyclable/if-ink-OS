@@ -9,8 +9,10 @@
 #define BOOK_COVER_SMALL_H 216
 #define BOOK_COVER_LARGE_W 284
 #define BOOK_COVER_LARGE_H 300
+#define BOOK_COVER_INTRO_W 420
+#define BOOK_COVER_INTRO_H 490
 
-typedef enum { BOOK_COVER_SMALL, BOOK_COVER_LARGE } book_cover_size_t;
+typedef enum { BOOK_COVER_SMALL, BOOK_COVER_LARGE, BOOK_COVER_INTRO, BOOK_COVER_SIZE_COUNT } book_cover_size_t;
 // 大面积中灰更容易显出前一帧轮廓；仅少量采样，避免拖慢封面绘制。
 // Broad midtones expose old outlines. Sample sparsely to keep cover painting cheap.
 static inline bool book_cover_has_flat_midtones(const uint8_t *gray, unsigned width, unsigned height) {
@@ -25,8 +27,17 @@ static inline bool book_cover_has_flat_midtones(const uint8_t *gray, unsigned wi
     }
     return midtones >= 96;
 }
+static inline void book_cover_bounds(book_cover_size_t size, unsigned *width, unsigned *height) {
+    switch (size) {
+    case BOOK_COVER_INTRO: *width = BOOK_COVER_INTRO_W; *height = BOOK_COVER_INTRO_H; break;
+    case BOOK_COVER_LARGE: *width = BOOK_COVER_LARGE_W; *height = BOOK_COVER_LARGE_H; break;
+    default: *width = BOOK_COVER_SMALL_W; *height = BOOK_COVER_SMALL_H; break;
+    }
+}
 static inline size_t book_cover_capacity(book_cover_size_t size) {
-    return size == BOOK_COVER_LARGE ? BOOK_COVER_LARGE_W * BOOK_COVER_LARGE_H : BOOK_COVER_SMALL_W * BOOK_COVER_SMALL_H;
+    unsigned width, height;
+    book_cover_bounds(size, &width, &height);
+    return (size_t)width * height;
 }
 // Decode an image to a chosen grayscale size; output is one byte per pixel.
 bool book_image_grayscale(const uint8_t *data, size_t size, bool png,
@@ -63,6 +74,9 @@ book_crop_t book_cover_crop(unsigned src_width, unsigned src_height,
 bool book_cover_load_fitted_gray(const char *path, const char *title, const char *author,
                                 book_cover_size_t size, uint8_t *out, bool allow_decode, bool *pending,
                                 unsigned *width, unsigned *height);
+
+/// 首页和书架空闲时补齐其它尺寸，每轮最多一张。/ Prepare other cover sizes on idle Home and shelf ticks, at most one image per tick.
+void book_cover_warm_tick(int64_t now_ms, bool idle);
 
 /// 完整封面等比缩入边界，不裁切；输出至少1像素。/ Contain the entire source within bounds without cropping, at least one pixel.
 static inline void book_cover_fit_size(unsigned source_w,unsigned source_h,unsigned max_w,unsigned max_h,unsigned *width,unsigned *height){

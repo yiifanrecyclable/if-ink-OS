@@ -1018,6 +1018,9 @@ static bool refresh_home_date(int64_t now_ms) {
 }
 
 static app_redraw_t on_tick(app_ctx_t *ctx) {
+    const bool cover_idle = !ctx->pressed && !ctx->released && !ctx->consumed &&
+        !ctx->request_app && !ctx->request_menu && !(ctx->touch && ctx->touch->touched);
+    if (!cover_idle) book_cover_warm_tick(ctx->now_ms, false);
     if (ui_standard_font_visible(STANDARD_FONT_HOME) || ui_standard_font_visible(STANDARD_DICTIONARY_HOME))
         return ui_standard_font_tick(ctx);
     if(s_history_open)return APP_REDRAW_NONE;
@@ -1075,6 +1078,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         return APP_REDRAW_AREA;
     }
     book_recent_index_flush();
+    if (cover_idle) book_cover_warm_tick(ctx->now_ms, true);
     return APP_REDRAW_NONE;
 }
 

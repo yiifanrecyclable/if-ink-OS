@@ -402,15 +402,21 @@ static void ensure_documents(void) {
     shelf_perf_event(SP_DOC_REUSE,reuse,(int)s_document_count,0,0);
     s_document_scan_pending=!reuse&&record_store_ready();
 }
-// 一体式双段胶囊，副标题与点击区域共用；墨水屏直接切换，不做滑动动画。
-// One two-segment capsule shares subtitle hit targets; switch directly without ink-display animation.
-#define CONTENT_HEADER_RULE_Y (UI_STATUS_HEIGHT+80)
-#define CONTENT_LIST_TOP (UI_STATUS_HEIGHT+92)
-static EpdRect content_tab(int i){return (EpdRect){36+i*144,UI_STATUS_HEIGHT+4,144,64};}
-static EpdRect content_header_button(int index) {
-    return (EpdRect){436+index*70,UI_STATUS_HEIGHT+10,56,52};
+// 内容页共用标准标题栏基线，保留图书与文档的双段切换。
+// Contents shares the standard header baseline and keeps the Books/Documents switch.
+#define CONTENT_LIST_TOP (UI_SUBPAGE_RULE_Y + UI_SECTION_LINE_HEIGHT + 19)
+static int content_header_center_y(void) {
+    const EpdRect header = ui_nav_subpage_close_rect();
+    return header.y + header.height / 2;
 }
-static void draw_content_tabs(uint8_t *fb,bool documents){
+static EpdRect content_tab(int index) {
+    return (EpdRect){36 + index * 144, content_header_center_y() - 32, 144, 64};
+}
+static EpdRect content_header_button(int index) {
+    return (EpdRect){436 + index * 70, content_header_center_y() - 26, 56, 52};
+}
+static void draw_content_header(uint8_t *fb, bool documents) {
+    epd_fill_rect((EpdRect){0, UI_SUBPAGE_RULE_Y, UI_LOCK_WIDTH, UI_SECTION_LINE_HEIGHT}, UI_GRAY_SECTION_LINE, fb);
     EpdRect capsule=ui_rect_union(content_tab(0),content_tab(1));
     ui_fill_round_rect(fb,capsule,32,0xd0);
     ui_draw_round_rect(fb,capsule,32,0x90);
@@ -439,7 +445,7 @@ static EpdRect content_action(int i){
 }
 static EpdRect content_search_chip(void) {
     if (s_excerpt_catalog) return (EpdRect){504, UI_SUBPAGE_RULE_Y+10, 144, 46};
-    return (EpdRect){333, UI_STATUS_HEIGHT+10, 99, 52};
+    return (EpdRect){333, content_header_center_y() - 26, 99, 52};
 }
 static void draw_content_actions(uint8_t *fb, const char *query) {
     for (int i = 0; i < 2; ++i) {
@@ -527,8 +533,7 @@ static void draw_documents(app_ctx_t *ctx,uint8_t *fb){
         int max_width = 2 * (content_action(0).x - UI_LOCK_WIDTH/2 - 12);
         ui_nav_subpage_header(fb,title,ui_text_fit_px(UI_TEXT_TITLE,title,max_width,68));
     } else {
-        draw_content_tabs(fb,true);
-        ui_hairline(fb,CONTENT_HEADER_RULE_Y,36,612,0x68);
+        draw_content_header(fb, true);
     }
     if(s_document_scan_pending||!s_document_cache_valid){
         const char *label=s_document_scan_pending?UI_MSG("加载中"):
@@ -2637,8 +2642,9 @@ static void render_view(app_ctx_t* ctx, uint8_t* fb) {
     else{
         // 详情复用书架背景，不再绘制独立详情页的管理栏。/ Details reuse the shelf background without a separate management page.
         ui_clear_page(fb);epd_fill_rect((EpdRect){0,0,UI_LOCK_WIDTH,UI_NAV_TOP},UI_GRAY_WHITE,fb);
-        ui_nav_status(fb);draw_content_tabs(fb,false);draw_content_actions(fb,s_query);
-        ui_hairline(fb,CONTENT_HEADER_RULE_Y,36,612,0x68);
+        ui_nav_status(fb);
+        draw_content_header(fb, false);
+        draw_content_actions(fb, s_query);
         if (s_view == SHELF && s_scan_pending) {
             ui_text_vc(fb,UI_LOCK_WIDTH/2,UI_LOCK_HEIGHT/2,27,UI_MSG("加载中"),EPD_DRAW_ALIGN_CENTER,false);
             ui_nav_draw(fb,1);
@@ -6665,6 +6671,9 @@ static book_subtoc_update_t reader_toc_idle(const app_ctx_t *ctx) {
 }
 
 static app_redraw_t on_tick(app_ctx_t* ctx) {
+    const bool cover_idle = !ctx->pressed && !ctx->released && !ctx->consumed &&
+        !ctx->request_app && !ctx->request_menu && !(ctx->touch && ctx->touch->touched);
+    if (!cover_idle) book_cover_warm_tick(ctx->now_ms, false);
     if (s_view == BOOK_INTRO) return book_intro_tick(ctx);
     track_reading_stats(ctx);
     if (s_excerpt_saved_until && ctx->now_ms >= s_excerpt_saved_until) {
@@ -6796,6 +6805,9 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         prepare_inline_image();
         return APP_REDRAW_PAGE;
     }
+    if (cover_idle && s_view == SHELF && !s_scan_pending && !s_cover_pending_mask &&
+        !s_shelf_audit_pending && ctx->now_ms >= s_cover_next_ms)
+        book_cover_warm_tick(ctx->now_ms, true);
     return APP_REDRAW_NONE;
 }
 static void before_lock(app_ctx_t* ctx) {

@@ -245,15 +245,7 @@ static void storage_draw_values(uint8_t *fb) {
         storage_text(fb,648,180,270,UI_TEXT_CAPTION,UI_MSG("可用"),EPD_DRAW_ALIGN_RIGHT,4);
         storage_text(fb,36,224,272,UI_TEXT_TITLE,used_label,EPD_DRAW_ALIGN_LEFT,0);
         storage_text(fb,648,224,272,UI_TEXT_TITLE,free_label,EPD_DRAW_ALIGN_RIGHT,0);
-        enum { TICKS = 68 };
-        int filled = (int)((double)used * TICKS / s_storage.total + 0.5);
-        if (used && !filled) filled = 1;
-        if (s_storage.available && filled == TICKS) --filled;
-        for (int i = 0; i < TICKS; ++i) {
-            int x = 38 + i * 608 / (TICKS - 1);
-            int width = i < filled ? 5 : 1;
-            epd_fill_rect((EpdRect){x-width/2,270,width,20},i < filled ? UI_GRAY_BLACK : 0x66,fb);
-        }
+        ui_draw_progress_ticks(fb, 38, 270, UI_LOCK_WIDTH - 76, used, s_storage.total);
     } else {
         const char *message = mounted ? UI_MSG("容量未知") :
             s_scan_pending ? UI_MSG("正在读取 TF 卡") : UI_MSG("未挂载");

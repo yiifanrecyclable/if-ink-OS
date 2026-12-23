@@ -613,6 +613,25 @@ void ui_hairline(uint8_t* framebuffer, int y, int x, int w, uint8_t color) {
     );
 }
 
+void ui_draw_progress_ticks(uint8_t* framebuffer, int x, int y, int span,
+                            uint64_t value, uint64_t total) {
+    if (!total) return;
+
+    enum { TICKS = 68 };
+    if (value > total) value = total;
+    int filled = (int)((double)value * TICKS / total + 0.5);
+    if (value && !filled) filled = 1;
+    if (value < total && filled == TICKS) --filled;
+
+    for (int i = 0; i < TICKS; ++i) {
+        const bool active = i < filled;
+        const int center = x + i * span / (TICKS - 1);
+        const int width = active ? 5 : 1;
+        epd_fill_rect((EpdRect){center - width / 2, y, width, 20},
+                      active ? UI_GRAY_BLACK : 0x66, framebuffer);
+    }
+}
+
 static void header_ink_span(int y_top, int px, const char* text, int* top, int* bot) {
     int above = 0;
     int below = 0;

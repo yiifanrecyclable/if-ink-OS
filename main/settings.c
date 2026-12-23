@@ -265,7 +265,7 @@ void app_settings_init(void) {
     if (nvs_open(FIRST_SETUP_NS,NVS_READONLY,&install) == ESP_OK) {
         uint8_t state = FIRST_SETUP_NONE;
         if (nvs_get_u8(install,FIRST_SETUP_KEY,&state) == ESP_OK &&
-            state >= FIRST_SETUP_WELCOME && state <= FIRST_SETUP_TIME_ZONE)
+            state >= FIRST_SETUP_WELCOME && state <= FIRST_SETUP_FOLDERS)
             s_first_setup = (first_setup_state_t)state;
         nvs_close(install);
     }
@@ -903,14 +903,15 @@ first_setup_state_t app_settings_first_setup(void) { return s_first_setup; }
 
 bool app_settings_first_setup_pending(void) {
     return s_first_setup == FIRST_SETUP_WELCOME || s_first_setup == FIRST_SETUP_TIME_ZONE ||
-           s_first_setup == FIRST_SETUP_NETWORK;
+           s_first_setup == FIRST_SETUP_FOLDERS || s_first_setup == FIRST_SETUP_NETWORK;
 }
 
 esp_err_t app_settings_set_first_setup(first_setup_state_t state) {
     if (state == s_first_setup && app_settings_first_setup_pending()) return ESP_OK;
     // 旧种子和已完成标记保留原值，按流程判断合法转换。/ Keep old marker values and validate transitions by step.
     if (!((s_first_setup == FIRST_SETUP_WELCOME && state == FIRST_SETUP_TIME_ZONE) ||
-          (s_first_setup == FIRST_SETUP_TIME_ZONE && state == FIRST_SETUP_NETWORK) ||
+          (s_first_setup == FIRST_SETUP_TIME_ZONE && state == FIRST_SETUP_FOLDERS) ||
+          (s_first_setup == FIRST_SETUP_FOLDERS && state == FIRST_SETUP_NETWORK) ||
           (s_first_setup == FIRST_SETUP_NETWORK && state == FIRST_SETUP_DONE)))
         return ESP_ERR_INVALID_STATE;
     esp_err_t err = settings_storage_put_u8(FIRST_SETUP_NS,FIRST_SETUP_KEY,(uint8_t)state);

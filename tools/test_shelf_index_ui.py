@@ -35,6 +35,9 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
 
     catalog = card / ".readpico/shelf.ifx"
     seeded = render()
+    standard_rule = bytes([0x55]) * 684
+    assert pixels(0, 127, 684, 129) == standard_rule
+    assert pixels(0, 126, 684, 127) == bytes([0xff]) * 342
     assert seeded["pages"] == 3 and not seeded["shelf_indexed"] and catalog.is_file()
     assert seeded["book_sort_mode"] == 3
     first = render()
@@ -86,6 +89,7 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     assert render()["shelf_geometry"][0] == first_row
     doc_view = render(f"{documents};{toggle}")
     assert doc_view["book_view"] == 8
+    assert pixels(0, 127, 684, 129) == standard_rule
     document_icon = pixels(444,72,484,112)
     assert document_icon != grid_icon and document_icon != list_icon
     assert all((byte & 15) >= 9 and byte >> 4 >= 9 for byte in document_icon)

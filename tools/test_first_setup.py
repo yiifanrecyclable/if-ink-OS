@@ -96,8 +96,14 @@ def exercise(language, install_resources, no_card=False):
                 assert render(city_on_next_page)["first_setup_page"] == 5
                 assert not zone_file.exists()
             expected = b"Asia/Shanghai\0"
-        assert render(zone_next)["first_setup_page"] == 2
-        assert zone_file.read_bytes() == expected and marker.read_bytes() == bytes([2])
+        assert render(zone_next)["first_setup_page"] == 8
+        assert zone_file.read_bytes() == expected and marker.read_bytes() == bytes([5])
+        assert render()["first_setup_page"] == 8
+        assert render(online=True)["first_setup_page"] == 8
+        assert render(finish,PICO_TEST_NVS_SET_FAIL="IFINK_SETUP_V1")["first_setup_page"] == 8
+        assert marker.read_bytes() == bytes([5])
+        assert render(finish)["first_setup_page"] == 2
+        assert marker.read_bytes() == bytes([2])
         assert render(start)["route"] == 5
         if install_resources:
             assert render(online=True)["first_setup_page"] == 3
@@ -121,4 +127,4 @@ if __name__ == "__main__":
     exercise(0,False,no_card=True)
     exercise(0,True)
     exercise(1,True)
-    print("PASS: upgrade bypass, two-second welcome, explicit language confirmation, timezone summary and optional city list, restart, WiFi entry/skip, no-card exit, Chinese downloads and English font only, completion without repeated offers")
+    print("PASS: upgrade bypass, welcome, language, timezone, resumable TF folder guide, WiFi entry/skip, no-card exit, Chinese downloads and English font only, completion without repeated offers")

@@ -234,6 +234,9 @@ EpdRect ui_content_refresh_area(void);
 /// 细分隔线。整行 1px 用 epd_fill_rect 画，比 epd_draw_line 少一层逐点判断。
 /// Hairline. A 1px row via epd_fill_rect, skipping epd_draw_line's per-pixel test.
 void ui_hairline(uint8_t* framebuffer, int y, int x, int w, uint8_t color);
+/// Progress ticks. The first and last tick centers are x and x + span.
+void ui_draw_progress_ticks(uint8_t* framebuffer, int x, int y, int span,
+                            uint64_t value, uint64_t total);
 /// 页眉骨架：左栏标题/副标题，右栏可选方标（Data Matrix 等）。
 /// mark_side 是方标边长（含静区）；0 表示没有右栏。
 /// 方标按标题墨迹顶到副标题墨迹底垂直居中，右边对齐内容右缘。

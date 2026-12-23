@@ -23,6 +23,7 @@
 #include "app_config.h"
 #include "app_content_open.h"
 #include "app_transfer_mode.h"
+#include "book_excerpts.h"
 #include "book_store.h"
 #include "book_index_cache.h"
 #include "book_progress.h"
@@ -229,7 +230,7 @@ static void prepare_thumbnails(void){
 #endif
     }
 }
-static const char *root_note(const char *path){
+static const char *fixed_media_note(const char *path){
     if(!strcasecmp(path,"/sdcard/books"))return UI_MSG("书籍目录");
     if(!strcasecmp(path,"/sdcard/fonts"))return UI_MSG("字体目录");
     if(!strcasecmp(path,"/sdcard/markdown"))return UI_MSG("文档目录");
@@ -237,8 +238,13 @@ static const char *root_note(const char *path){
     if(!strcasecmp(path,PICO_BANNER_PATH))return UI_MSG("横幅目录");
     if(!strcasecmp(path,PICO_WALLPAPER_PATH))return UI_MSG("壁纸目录");
     if(!strcasecmp(path,PICO_READING_COVERS_PATH))return UI_MSG("透明书封目录");
-    if(!strcasecmp(path,PICO_BANNER_LEGACY_PATH))return UI_MSG("旧版横幅");
     return NULL;
+}
+static const char *root_note(const char *path){
+    if(!strcasecmp(path,PICO_BANNER_LEGACY_PATH))return UI_MSG("旧版横幅");
+    if(!strcasecmp(path,DICTIONARY_DIR))return UI_MSG("离线词典目录");
+    if(!strcasecmp(path,BOOK_EXCERPTS_ROOT))return UI_MSG("阅读摘录目录");
+    return fixed_media_note(path);
 }
 /* ---- 应用九宫格 / App grid ---- */
 
@@ -537,7 +543,7 @@ static esp_err_t migrate_book_state(const char *old_path, const char *new_path, 
 // 文档事务由专用服务维护；普通文件操作不能拆散正文、图片和索引。/ Generic file operations must not split document bodies, assets and indexes.
 // 标准根目录不可改名/移动/删除；其内部文件仍按各自规则管理。/ Protect fixed roots, retaining normal management of their contents.
 static bool fixed_media_root(const char *path) {
-    return path && strcasecmp(path,PICO_BANNER_LEGACY_PATH)!=0 && root_note(path)!=NULL;
+    return path && fixed_media_note(path)!=NULL;
 }
 static bool if_managed_path(const char *path) {
     if (strncasecmp(path, "/sdcard/", 8)) return false;

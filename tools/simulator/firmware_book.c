@@ -295,7 +295,7 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  simulator_settle_shelf(&ctx);
  if(s_view==BOOK_INTRO){
      app_ctx_t idle=ctx;idle.touch=NULL;idle.pressed=idle.released=idle.consumed=false;
-     (void)book_intro_tick(&idle);
+     for (int pass = 0; pass < 2; ++pass) (void)book_intro_tick(&idle);
  }
  render(&ctx,fb);s_presented_view=s_view;
  simulator_settle_documents(&ctx);
@@ -309,7 +309,7 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  simulator_settle_shelf(&ctx);
  if(s_view==BOOK_INTRO){
      app_ctx_t idle=ctx;idle.touch=NULL;idle.pressed=idle.released=idle.consumed=false;
-     (void)book_intro_tick(&idle);
+     for (int pass = 0; pass < 2; ++pass) (void)book_intro_tick(&idle);
  }
  render(&ctx,fb);
  if(getenv("PICO_SIM_SHELF_INDEX") && s_view==SHELF && !s_sort_open) shelf_index_publish();

@@ -80,7 +80,7 @@ static unsigned s_shelf_cover_batch,s_shelf_entry_drawn;
 static EpdRect row_rect(int i){return (EpdRect){20+(i%3)*50,148+(i/3)*280,48,250};}
 static int shelf_cover_top(EpdRect r){return r.y;}
 static int shelf_cover_height(void){return 224;}
-static EpdRect content_tab(int i){return (EpdRect){36+i*152,60,152,64};}
+static EpdRect content_tab(int i){return (EpdRect){36+i*144,58,144,64};}
 static EpdRect shelf_image_rect(EpdRect cell,int i){(void)i;return (EpdRect){cell.x+8,cell.y,32,200};}
 static int64_t s_cover_next_ms;
 static unsigned pushes;
@@ -184,7 +184,7 @@ int main(void){
  ctx.leaf=0;s_area=(EpdRect){0,148,684,988};s_mode=MODE_GL16;
  assert(present(&ctx,APP_REDRAW_AREA)&&route==CLEAN_TURN&&pushed_area.y==148);
  s_view=DOCUMENTS;
- assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&departure_count==4&&departure_y==60);
+ assert(present(&ctx,APP_REDRAW_PAGE)&&route==NAV&&departure_count==4&&departure_y==58);
  s_view=SHELF;
  assert(present(&ctx,APP_REDRAW_FULL)&&route==FULL&&pushed_mode==MODE_GC16);
  shelf_list=true;departure_count=0;

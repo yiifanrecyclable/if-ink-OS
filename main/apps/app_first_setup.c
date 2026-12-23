@@ -5,6 +5,7 @@
 #include "app_registry.h"
 #include "app_transfer_mode.h"
 #include "assets/firmware_logo.h"
+#include "content_library.h"
 #include "display.h"
 #include "read_pico_transfer.h"
 #include "settings.h"
@@ -21,6 +22,7 @@ extern const app_desc_t app_transfer;
 
 typedef enum {
     WELCOME, LANGUAGE, WIFI, RESOURCES, SAVE_ERROR, TIME_ZONE, TIME_ZONE_REGION, TIME_ZONE_CITY,
+    FOLDERS,
 } setup_page_t;
 typedef enum { NO_JOB, FONT, CHECK_INPUT, INPUT } setup_job_t;
 static setup_page_t s_page;
@@ -104,6 +106,7 @@ static void on_enter(app_ctx_t *ctx) {
     switch (app_settings_first_setup()) {
     case FIRST_SETUP_WELCOME: s_page = WELCOME; break;
     case FIRST_SETUP_TIME_ZONE: s_page = TIME_ZONE; break;
+    case FIRST_SETUP_FOLDERS: s_page = FOLDERS; break;
     default: show_network_step(); break;
     }
 }
@@ -201,6 +204,35 @@ static void draw_time_zone(uint8_t *fb) {
                            ui_text_effective_px(UI_TEXT_CAPTION));
 }
 
+static void draw_folder_guide(uint8_t *fb) {
+    const struct {
+        const char *path;
+        const char *usage;
+    } rows[] = {
+        {"books", UI_MSG("EPUB、TXT 书籍")},
+        {"markdown", UI_MSG("Markdown 文档（.md）")},
+        {"fonts", UI_MSG("TTF 字体，放在本目录顶层")},
+        {"dictionaries", UI_MSG("离线词典（.ifdict）")},
+        {"excerpts", UI_MSG("阅读摘录，保存时自动生成")},
+        {PICO_PICTURES_REL, UI_MSG("JPG、JPEG、PNG 图片")},
+        {PICO_BANNER_REL, UI_MSG("首页横幅背景图")},
+        {PICO_WALLPAPER_REL, UI_MSG("锁屏壁纸")},
+        {PICO_READING_COVERS_REL, UI_MSG("用于透明书封的 PNG 图片")},
+    };
+    centered(fb,96,UI_TEXT_TITLE,UI_MSG("存储卡文件夹"));
+    ui_hairline(fb,UI_SUBPAGE_RULE_Y,0,UI_LOCK_WIDTH,UI_GRAY_SECTION_LINE);
+    centered(fb,169,UI_TEXT_CAPTION,UI_MSG("请将文件放入 TF 卡的对应文件夹"));
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        const int y = 225 + (int)i * 88;
+        int path_px = ui_text_fit_px(UI_TEXT_BODY,rows[i].path,612,42);
+        int usage_px = ui_text_fit_px(UI_TEXT_CAPTION,rows[i].usage,612,34);
+        ui_text_fixed_vc(fb,36,y,path_px,rows[i].path,EPD_DRAW_ALIGN_LEFT,false);
+        ui_text_fixed_vc_gray(fb,36,y+37,usage_px,rows[i].usage,EPD_DRAW_ALIGN_LEFT,4,UI_INK_WHITE);
+    }
+    if (s_save_failed) centered(fb,1003,UI_TEXT_CAPTION,UI_MSG("设置未保存，请重试"));
+    ui_draw_button(fb,secondary,UI_MSG("下一步"),false);
+}
+
 static void render(app_ctx_t *ctx, uint8_t *fb) {
     (void)ctx;
     ui_clear_page(fb);
@@ -208,6 +240,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     if (s_page <= LANGUAGE) { draw_welcome(fb); return; }
     if (s_page == TIME_ZONE) { draw_time_zone_summary(fb); return; }
     if (s_page == TIME_ZONE_CITY || s_page == TIME_ZONE_REGION) { draw_time_zone(fb); return; }
+    if (s_page == FOLDERS) { draw_folder_guide(fb); return; }
     if (s_page == SAVE_ERROR) {
         centered(fb,430,UI_TEXT_TITLE,UI_MSG("设置未保存，请重试"));
         ui_draw_button(fb,primary,UI_MSG("重试"),false);
@@ -364,9 +397,9 @@ static app_redraw_t setup_zone_gesture(const ui_gesture_event_t *ev) {
             s_page = TIME_ZONE_CITY;
         } else if (tapped(zone_next,ev)) {
             s_save_failed = app_settings_set_time_zone(s_zone_draft) != ESP_OK ||
-                            app_settings_set_first_setup(FIRST_SETUP_NETWORK) != ESP_OK;
+                            app_settings_set_first_setup(FIRST_SETUP_FOLDERS) != ESP_OK;
             if (s_save_failed) (void)app_settings_take_save_error();
-            else show_network_step();
+            else s_page = FOLDERS;
         } else return APP_REDRAW_NONE;
         return APP_REDRAW_PAGE;
     }
@@ -404,6 +437,13 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     if (s_page == TIME_ZONE || s_page == TIME_ZONE_CITY || s_page == TIME_ZONE_REGION)
         return setup_zone_gesture(ev);
+    if (s_page == FOLDERS) {
+        if (!tapped(secondary,ev)) return APP_REDRAW_NONE;
+        s_save_failed = app_settings_set_first_setup(FIRST_SETUP_NETWORK) != ESP_OK;
+        if (s_save_failed) (void)app_settings_take_save_error();
+        else show_network_step();
+        return APP_REDRAW_PAGE;
+    }
     if (s_page == LANGUAGE) {
         for (int i = 0; i < 2; ++i) {
             if (!tapped(language_buttons[i],ev)) continue;
