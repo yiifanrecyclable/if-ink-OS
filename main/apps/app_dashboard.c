@@ -27,6 +27,7 @@
 #include "app_font_context.h"
 #include "app_registry.h"
 #include "book_cover.h"
+#include "ui_book_cover.h"
 #include "book_index_cache.h"
 #include "ui_image_dither.h"
 #include "book_epub.h"
@@ -141,6 +142,7 @@ static EpdRect s_area;
 static uint32_t s_reading_days[30];
 static bool s_reading_days_valid;
 static uint32_t s_reading_end_day;
+static int64_t s_home_date_due_ms;
 static bool s_home_force_full_once;
 
 static home_book_t *book_at(int index);
@@ -557,7 +559,6 @@ static EpdRect home_cover_rect(const home_book_t *item,EpdRect slot) {
 }
 static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect slot) {
     EpdRect box=home_cover_rect(item,slot);
-    ui_fill_round_rect(fb,box,BOOK_COVER_RADIUS,UI_GRAY_LIGHT);
     if (item->cover) {
 #ifdef IFINK_COVER_MIDTONE_DITHER
         const bool wide_dither = book_cover_has_flat_midtones(item->cover,item->cover_width,item->cover_height);
@@ -565,7 +566,6 @@ static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect slot) {
         // 与书架共用完整封面缓存；保持比例，不裁剪原图。/ Share the shelf's full-cover cache and preserve aspect ratio without cropping.
         for (int y = 0; y < box.height; ++y)
             for (int x = 0; x < box.width; ++x) {
-                if(!book_cover_pixel_inside(x,y,box.width,box.height))continue;
                 unsigned sx=(unsigned)((uint64_t)(unsigned)x*item->cover_width/(unsigned)box.width);
                 unsigned sy=(unsigned)((uint64_t)(unsigned)y*item->cover_height/(unsigned)box.height);
                 const uint8_t gray = item->cover[sy * item->cover_width + sx];
@@ -579,19 +579,12 @@ static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect slot) {
                                ui_image_dither_gray(gray, box.x + x, box.y + y), fb);
             }
     } else {
+        epd_fill_rect(box, UI_GRAY_LIGHT, fb);
         char title[128]; ui_snprintf(title, sizeof(title), "%s", item->title);
         fit(title, 24, box.width - 16);
         ui_text_vc(fb, box.x + box.width / 2, box.y + box.height / 2, 24, title, EPD_DRAW_ALIGN_CENTER, false);
     }
-    ui_draw_round_rect(fb, box, BOOK_COVER_RADIUS, UI_GRAY_BLACK);
-    for(int y=0;y<BOOK_COVER_RADIUS&&y<box.height;++y)
-        for(int x=0;x<BOOK_COVER_RADIUS&&x<box.width;++x){
-            if(book_cover_pixel_inside(x,y,box.width,box.height))continue;
-            epd_draw_pixel(box.x+x,box.y+y,UI_GRAY_WHITE,fb);
-            epd_draw_pixel(box.x+box.width-1-x,box.y+y,UI_GRAY_WHITE,fb);
-            epd_draw_pixel(box.x+x,box.y+box.height-1-y,UI_GRAY_WHITE,fb);
-            epd_draw_pixel(box.x+box.width-1-x,box.y+box.height-1-y,UI_GRAY_WHITE,fb);
-        }
+    ui_book_cover_frame(fb, box);
 }
 
 // 周一为第一列，末行是当前周；未来日期不索引历史数组。
@@ -650,8 +643,8 @@ static int home_heatmap_row_month(uint32_t end_day, int row) {
     return -1;
 }
 
-// 日期与热力图共用UTC+8日快照；格言独立于状态栏签名，长按使用共用输入界面。
-// Date and heatmap share the UTC+8 day snapshot; the independent quote opens the common editor on hold.
+// 日期与热力图共用本地日快照；格言独立于状态栏签名，长按使用共用输入界面。
+// Date and heatmap share the local day snapshot; the independent quote opens the common editor on hold.
 static uint8_t *s_quote_bitmap;
 // 仅复用本次介质会话的最终Banner，不缓存阅读记录或进度。
 // Reuse only the final Banner in this media session, never history or progress.
@@ -745,10 +738,10 @@ static void draw_featured_book(uint8_t *fb, home_geometry_t g) {
     if(featured->path[0]) {
         unsigned pct=featured->has_progress?featured->progress.pct:0;if(pct>100)pct=100;
         recent_title_layout_t title=recent_title_layout(featured->title,172);
-        char detail[48];ui_snprintf(detail,sizeof(detail),UI_MSG("阅读进度%u%%"),pct);
-        recent_title_layout_t caption=recent_title_layout_role(detail,172,UI_TEXT_CAPTION,2);
+        char detail[8];
+        ui_snprintf(detail,sizeof(detail),"%u%%",pct);
         int title_h=title.count*title.line_height;
-        int caption_h=caption.count*caption.line_height;
+        int caption_h=ui_text_line_height(UI_TEXT_CAPTION);
         EpdRect slot=home_cover_slot(g,title_h,caption_h);
         draw_cover(fb,featured,slot);
 #ifndef IFINK_COVER_MIDTONE_DITHER
@@ -758,7 +751,7 @@ static void draw_featured_book(uint8_t *fb, home_geometry_t g) {
         draw_recent_progress(fb,36,slot.y+slot.height+8,172,pct);
         int title_y=slot.y+slot.height+20;
         draw_recent_title_layout(fb,&title,122,title_y+title.line_height/2,true);
-        draw_recent_title_layout(fb,&caption,122,title_y+title_h+10+caption.line_height/2,true);
+        ui_text_vc(fb,122,title_y+title_h+4+caption_h/2,UI_TEXT_CAPTION,detail,EPD_DRAW_ALIGN_CENTER,false);
     } else draw_recent_title(fb,UI_MSG("暂无阅读图书"),122,g.content_y+(g.content_end-g.content_y)/2,172,true);
 }
 
@@ -924,9 +917,9 @@ static void on_enter(app_ctx_t *ctx) {
 #ifdef IFINK_NAV_HEATMAP_WHITE
     display_discard_home_heatmap();
 #endif
-    (void)ctx;
     s_history_open=false;
     s_home_wake_banner=false;
+    s_home_date_due_ms = ctx->now_ms + 1000;
     s_home_force_full_once = app_settings_home_full_refresh();
     {
         SHELF_PERF_SCOPE(home_history, SP_HOME_HISTORY_READ, 0, 0);
@@ -1015,12 +1008,22 @@ static void on_media_ready(app_ctx_t *ctx) {
     s_scan_pending = true;
 }
 
+static bool refresh_home_date(int64_t now_ms) {
+    if (now_ms < s_home_date_due_ms) return false;
+    s_home_date_due_ms = now_ms + 1000;
+    if (book_reading_local_day() == s_reading_end_day) return false;
+    s_reading_days_valid = book_reading_recent_days(s_reading_days, &s_reading_end_day);
+    prepare_quote_bitmap();
+    return true;
+}
+
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     if (ui_standard_font_visible(STANDARD_FONT_HOME) || ui_standard_font_visible(STANDARD_DICTIONARY_HOME))
         return ui_standard_font_tick(ctx);
     if(s_history_open)return APP_REDRAW_NONE;
     if (ctx->touch && ctx->touch->touched) return APP_REDRAW_NONE;
     if (s_home_load != HOME_READY) return finish_home_entry(ctx);
+    if (refresh_home_date(ctx->now_ms)) return APP_REDRAW_PAGE;
     if (app_settings_standard_font_prompt_pending() && !ctx->pressed && !ctx->released && !ctx->consumed) {
         static int64_t next_font_check;
         if (ctx->now_ms >= next_font_check) {

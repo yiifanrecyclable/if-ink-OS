@@ -45,7 +45,11 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     third = render("k,2,0,0,0;k,2,0,0,0")
     assert third["shelf_indexed"] and third["reader_page"] == 2
     opened = render("k,2,0,0,0;t,100,300,100,300")
-    assert opened["book_view"] == 1 and opened["book_path"].endswith("B09.txt"), opened
+    assert opened["book_view"] == 10 and opened["book_path"].endswith("B09.txt"), opened
+    returned = render("k,2,0,0,0;t,100,300,100,300;t,110,1105,110,1105")
+    assert returned["book_view"] == 0 and returned["reader_page"] == 1, returned
+    continued = render("k,2,0,0,0;t,100,300,100,300;t,342,1105,342,1105")
+    assert continued["book_view"] == 1 and continued["book_path"].endswith("B09.txt"), continued
     updated = render()
     assert updated["book_items"][0].endswith("B09.txt") and updated["book_progresses"][0] == 0
     root_stamp = (card / "books").stat().st_mtime_ns
@@ -95,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     x, y = row_x + row_w // 2, row_y + row_h // 2
     assert render(f"l,{x},{y},{x},{y}")["book_view"] == 3
     opened_from_list = render(f"t,{x},{y},{x},{y}")
-    assert opened_from_list["book_view"] == 1 and opened_from_list["book_path"].endswith("A00.txt")
+    assert opened_from_list["book_view"] == 10 and opened_from_list["book_path"].endswith("A00.txt")
     assert render("k,2,0,0,0")["reader_page"] == 1
     grid_again = render(toggle)
     assert 0 < grid_again["shelf_geometry"][0][2] < 612 and grid_again["shelf_geometry"][0][6] > 0

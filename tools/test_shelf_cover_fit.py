@@ -25,6 +25,35 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
         assert p.returncode==0,p.stderr
         return json.loads(p.stdout),(out/'frame.bin').read_bytes()
     def tone(data,x,y):return (data[y*342+x//2]>>(4 if x%2 else 0))&15
+    def assert_corner_outline(data,x,y,width,height):
+        radius=7
+        for left,top in ((True,True),(False,True),(True,False),(False,False)):
+            def corner_tone(dx,dy):
+                sx=x+dx if left else x+width-1-dx
+                sy=y+dy if top else y+height-1-dy
+                return tone(data,sx,sy)
+            black=set()
+            for dy in range(radius+1):
+                for dx in range(radius+1):
+                    shade=corner_tone(dx,dy)
+                    if (radius-dx)**2+(radius-dy)**2>radius**2:
+                        assert shade==15,(x,y,left,top,dx,dy,shade)
+                    if shade==0:
+                        black.add((dx,dy))
+            # An unbroken black path must join both straight edges without relying on diagonal contact.
+            pending=[(radius,0)]
+            while pending:
+                point=pending.pop()
+                if point not in black:
+                    continue
+                if point==(0,radius):
+                    break
+                black.remove(point)
+                dx,dy=point
+                pending.extend(((dx+1,dy),(dx-1,dy),(dx,dy+1),(dx,dy-1)))
+            else:
+                raise AssertionError(("disconnected cover outline",x,y,left,top))
+
     state,data=frame();geometries=state['shelf_geometry'];assert geometries[0][1]==148
     assert geometries[0][0]==12 and geometries[2][0]+geometries[2][2]==672,geometries[:3]
     centers={};tracks=[]
@@ -32,9 +61,8 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
         source_w,source_h=sizes[Path(name).name];x,y,w,h=g[4:8]
         assert abs(w*source_h-h*source_w)<=max(source_w,source_h),(name,g)
         assert g[8:10]==[w,h] and w<=200 and h<=216 and w<=g[2]-12,(name,g)
-        assert tone(data,x,y)==15 and tone(data,x+w-1,y)==15 and tone(data,x,y+h-1)==15 and tone(data,x+w-1,y+h-1)==15,(name,g)
-        assert tone(data,x+7,y)==0 and tone(data,x+10,y+10)<15,(name,g)
-        assert tone(data,x+2,y)==15,(name,g)
+        assert_corner_outline(data,x,y,w,h)
+        assert tone(data,x+10,y+10)<15,(name,g)
         if Path(name).name=='B-square.epub':
             assert {tone(data,x+w//2+dx,y+7*h//8+dy) for dx in range(4) for dy in range(4)}=={15}
         centers.setdefault(g[1],set()).add(y+h//2)
@@ -61,8 +89,7 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
         assert sw>0 and sh>0,(name,home['home_cover_geometry'])
         assert abs(w*source_h-h*source_w)<=max(source_w,source_h),(name,w,h)
         assert 28<=x and x+w<=216 and 0<h<=246,(name,x,y,w,h)
-        assert tone(pixels,x,y)==15 and tone(pixels,x+w-1,y+h-1)==15
-        assert tone(pixels,x+2,y)==15 and tone(pixels,x+7,y)==0
+        assert_corner_outline(pixels,x,y,w,h)
         assert tone(pixels,x+w//2,y+h//2)<15
     assert len(list(cache.glob('*-284x300-fit.bin')))==4
     assert all(p.name.endswith(('-200x216-fit.bin','-284x300-fit.bin')) for p in cache.glob('*.bin'))
@@ -87,8 +114,7 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
             x,y,w,h=g[4:8]
             assert g[8:10]==[w,h] and w<=284 and h<=300,g
             assert x>=g[0] and x+w<=g[0]+g[2]
-            assert tone(pixels,x,y)==15 and tone(pixels,x+w-1,y+h-1)==15
-            assert tone(pixels,x+2,y)==15 and tone(pixels,x+7,y)==0
+            assert_corner_outline(pixels,x,y,w,h)
             assert g[12]==300*176//240,g
             # 整行封面/进度/两行标题均向下留白，末尾仍有空间。/ Each large-cover block is inset below the row top and leaves room at the bottom.
             assert y>g[1] and g[11]+4<g[1]+g[3],g
@@ -118,4 +144,4 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
     frame();assert disk.read_bytes()==correct
     disk_state=(disk.stat().st_ino,disk.stat().st_mtime_ns);frame();assert disk_state==(disk.stat().st_ino,disk.stat().st_mtime_ns)
 
-print('shelf covers: portrait/square/landscape aspect ratios, bounded cached pixels, verified cross-session reuse and source replacement/corruption recovery, vertically centered covers, uniform caption/progress columns, 7px corners, shared full-aspect Home covers and 3x3/2x2 geometry passed')
+print('shelf covers: portrait/square/landscape aspect ratios, bounded cached pixels, verified cross-session reuse and source replacement/corruption recovery, vertically centered covers, uniform caption/progress columns, continuous 7px outlines, shared full-aspect Home covers and 3x3/2x2 geometry passed')

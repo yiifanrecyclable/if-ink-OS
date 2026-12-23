@@ -45,6 +45,7 @@
 #include "read_pico_sd.h"
 #include "read_pico_search.h"
 #include "settings.h"
+#include "settings_storage.h"
 #include "ttf_font.h"
 #include "app_font_context.h"
 #include "standard_font_install.h"
@@ -245,11 +246,9 @@ static const char *root_note(const char *path){
 #include "app_inkbuddy.h"
 #endif
 
-typedef enum { APP_TILE_STORAGE, APP_TILE_TRANSFER, APP_TILE_CLOUD, APP_TILE_BEADS,
-#ifdef IFINK_INKBUDDY
-               APP_TILE_TERMINAL,
-#endif
-               APP_TILE_DICTIONARY, APP_TILE_ONEDRIVE, APP_TILE_EXCERPTS,
+// 保存后的编号不随构建选项变动，新应用追加到尾部。/ Keep stored IDs stable across build profiles and append new IDs.
+typedef enum { APP_TILE_EMPTY, APP_TILE_STORAGE, APP_TILE_TRANSFER, APP_TILE_CLOUD, APP_TILE_BEADS,
+               APP_TILE_DICTIONARY, APP_TILE_ONEDRIVE, APP_TILE_EXCERPTS, APP_TILE_TERMINAL, APP_TILE_ID_LIMIT,
 } app_tile_t;
 
 static const struct {
@@ -270,13 +269,72 @@ static const struct {
 
 enum {
     APPS_COLUMNS = 3, APPS_ROWS = 3, APPS_PER_PAGE = APPS_COLUMNS * APPS_ROWS,
-    APPS_COUNT = sizeof(app_tiles) / sizeof(app_tiles[0]),
+    APPS_SLOT_COUNT = (APP_TILE_ID_LIMIT - 1) * APPS_PER_PAGE,
     APPS_GRID_TOP = UI_STATUS_HEIGHT + 24, APPS_PAGER_Y = UI_NAV_TOP - 44,
     APPS_GRID_HEIGHT = APPS_PAGER_Y - 72 - APPS_GRID_TOP,
 };
 
+static uint8_t s_apps_slots[APPS_SLOT_COUNT];
+static int s_apps_edit_slot = -1;
+static const char apps_layout_key[] = "app_tiles";
+
+static const char *apps_label(app_tile_t app) {
+    for (unsigned i = 0; i < sizeof(app_tiles) / sizeof(app_tiles[0]); ++i) {
+        if (app_tiles[i].app != app) continue;
+        if (app == APP_TILE_TERMINAL && ui_i18n_english()) return "Terminal";
+        return app_tiles[i].label;
+    }
+    return NULL;
+}
+
+static int apps_on_page(const uint8_t *slots, int page) {
+    int count = 0;
+    for (int i = page * APPS_PER_PAGE; i < (page + 1) * APPS_PER_PAGE; ++i)
+        count += slots[i] != APP_TILE_EMPTY;
+    return count;
+}
+
+static void apps_compact_pages(uint8_t *slots) {
+    int used = 0;
+    for (int page = 0; page < APPS_SLOT_COUNT / APPS_PER_PAGE; ++page) {
+        if (!apps_on_page(slots, page)) continue;
+        if (page != used)
+            memcpy(slots + used * APPS_PER_PAGE, slots + page * APPS_PER_PAGE, APPS_PER_PAGE);
+        ++used;
+    }
+    memset(slots + used * APPS_PER_PAGE, 0, APPS_SLOT_COUNT - used * APPS_PER_PAGE);
+}
+
+static void apps_load_layout(void) {
+    uint8_t stored[APPS_SLOT_COUNT];
+    size_t size = sizeof(stored);
+    nvs_handle_t handle;
+    memset(s_apps_slots, 0, sizeof(s_apps_slots));
+    if (nvs_open("read_pico", NVS_READONLY, &handle) == ESP_OK) {
+        bool used[APP_TILE_ID_LIMIT] = {0};
+        if (nvs_get_blob(handle, apps_layout_key, stored, &size) == ESP_OK && size <= sizeof(stored)) {
+            for (size_t i = 0; i < size; ++i) {
+                uint8_t id = stored[i];
+                if (id >= APP_TILE_ID_LIMIT || used[id] || !apps_label(id)) continue;
+                s_apps_slots[i] = id;
+                used[id] = true;
+            }
+        }
+        nvs_close(handle);
+    }
+    for (unsigned i = 0; i < sizeof(app_tiles) / sizeof(app_tiles[0]); ++i) {
+        uint8_t id = app_tiles[i].app;
+        if (memchr(s_apps_slots, id, sizeof(s_apps_slots))) continue;
+        uint8_t *empty = memchr(s_apps_slots, APP_TILE_EMPTY, sizeof(s_apps_slots));
+        if (empty) *empty = id;
+    }
+    apps_compact_pages(s_apps_slots);
+}
+
 static int apps_page_count(void) {
-    return (APPS_COUNT + APPS_PER_PAGE - 1) / APPS_PER_PAGE;
+    for (int i = APPS_SLOT_COUNT - 1; i >= APPS_PER_PAGE; --i)
+        if (s_apps_slots[i]) return i / APPS_PER_PAGE + 1;
+    return 1;
 }
 
 static EpdRect apps_cell(int slot) {
@@ -316,12 +374,14 @@ static void apps_draw_icon(uint8_t *fb, app_tile_t app, int x, int y) {
     case APP_TILE_DICTIONARY:
         ui_bitmap_draw(fb, (EpdRect){file_icon.x + 5, file_icon.y, file_icon.width, file_icon.height}, dictionary_app_icon);
         break;
-#ifdef IFINK_INKBUDDY
     case APP_TILE_TERMINAL:
+#ifdef IFINK_INKBUDDY
         ui_draw_icon(fb,x - 13,y,48,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
         epd_fill_rect((EpdRect){x + 7,y + 13,25,4},UI_GRAY_BLACK,fb);
-        break;
 #endif
+        break;
+    default:
+        break;
     }
 }
 
@@ -342,14 +402,12 @@ static void apps_draw(uint8_t *fb) {
     ui_hairline(fb,APPS_GRID_TOP + APPS_GRID_HEIGHT - 1,0,UI_LOCK_WIDTH,UI_GRAY_ITEM_LINE);
 
     int first = s_apps_page * APPS_PER_PAGE;
-    for (int slot = 0; slot < APPS_PER_PAGE && first + slot < APPS_COUNT; ++slot) {
+    for (int slot = 0; slot < APPS_PER_PAGE; ++slot) {
+        app_tile_t app = s_apps_slots[first + slot];
+        const char *label = apps_label(app);
+        if (!label) continue;
         EpdRect cell = apps_cell(slot);
         int x = cell.x + cell.width / 2, y = cell.y + cell.height / 2;
-        app_tile_t app = app_tiles[first + slot].app;
-        const char *label = app_tiles[first + slot].label;
-#ifdef IFINK_INKBUDDY
-        if (app == APP_TILE_TERMINAL && ui_i18n_english()) label = "Terminal";
-#endif
         apps_draw_icon(fb,app,x,y - 32);
         int px = ui_text_fit_px(UI_TEXT_BODY,label,cell.width - 24,44);
         ui_text_fixed_vc(fb,x,y + 66,px,label,EPD_DRAW_ALIGN_CENTER,false);
@@ -361,6 +419,81 @@ static void apps_draw(uint8_t *fb) {
         }
     }
     ui_nav_draw_page_arrows(fb,APPS_PAGER_Y,s_apps_page,apps_page_count(),ui_text_effective_px(UI_TEXT_CAPTION));
+}
+
+typedef enum { APPS_MOVE_PREVIOUS, APPS_MOVE_LEFT, APPS_MOVE_UP, APPS_MOVE_DOWN,
+               APPS_MOVE_RIGHT, APPS_MOVE_NEXT, APPS_MOVE_COUNT } apps_move_t;
+
+static int apps_move_target(int index, apps_move_t move) {
+    if (index < 0 || index >= APPS_SLOT_COUNT || !s_apps_slots[index]) return -1;
+    const int page = index / APPS_PER_PAGE, slot = index % APPS_PER_PAGE;
+    switch (move) {
+    case APPS_MOVE_LEFT: return slot % APPS_COLUMNS ? index - 1 : -1;
+    case APPS_MOVE_UP: return slot >= APPS_COLUMNS ? index - APPS_COLUMNS : -1;
+    case APPS_MOVE_DOWN: return slot < APPS_PER_PAGE - APPS_COLUMNS ? index + APPS_COLUMNS : -1;
+    case APPS_MOVE_RIGHT: return slot % APPS_COLUMNS < APPS_COLUMNS - 1 ? index + 1 : -1;
+    case APPS_MOVE_PREVIOUS:
+    case APPS_MOVE_NEXT: {
+        const int next = page + (move == APPS_MOVE_NEXT ? 1 : -1);
+        if (next < 0 || next >= APPS_SLOT_COUNT / APPS_PER_PAGE) return -1;
+        if (next == apps_page_count() && apps_on_page(s_apps_slots, page) < 2) return -1;
+        const int start = next * APPS_PER_PAGE, match = start + slot;
+        if (!s_apps_slots[match]) return match;
+        for (int i = start; i < start + APPS_PER_PAGE; ++i)
+            if (!s_apps_slots[i]) return i;
+        return match;
+    }
+    default: return -1;
+    }
+}
+
+static ui_action_card_t apps_move_card(void) {
+    // 给最下一行应用名称留出阴影上方的空间。/ Keep the last row's app names above the shadow.
+    const int top = UI_NAV_TOP - 178;
+    return (ui_action_card_t){.top = top, .close = {592, top + 4, 76, 76}};
+}
+
+static EpdRect apps_move_button(apps_move_t move) {
+    const int bottom = UI_NAV_TOP - 22;
+    if (move == APPS_MOVE_PREVIOUS || move == APPS_MOVE_NEXT)
+        return (EpdRect){move == APPS_MOVE_PREVIOUS ? 24 : 532, bottom - 76, 128, 76};
+    return (EpdRect){170 + (move - APPS_MOVE_LEFT) * 92, bottom - 72, 68, 68};
+}
+
+static void apps_draw_move_arrow(uint8_t *fb, apps_move_t move, int x, int y, uint8_t gray) {
+    int dx = (move == APPS_MOVE_RIGHT) - (move == APPS_MOVE_LEFT);
+    int dy = (move == APPS_MOVE_DOWN) - (move == APPS_MOVE_UP);
+    for (int i = -1; i <= 1; ++i) {
+        int px = x - dy * i, py = y + dx * i;
+        int tip_x = px + 15 * dx, tip_y = py + 15 * dy;
+        epd_draw_line(px - 15 * dx, py - 15 * dy, tip_x, tip_y, gray, fb);
+        epd_draw_line(tip_x, tip_y, tip_x - 11 * dx + 10 * dy, tip_y - 11 * dy - 10 * dx, gray, fb);
+        epd_draw_line(tip_x, tip_y, tip_x - 11 * dx - 10 * dy, tip_y - 11 * dy + 10 * dx, gray, fb);
+    }
+}
+
+static void apps_draw_move_card(uint8_t *fb) {
+    ui_action_card_t card = apps_move_card();
+    EpdRect cell = apps_cell(s_apps_edit_slot % APPS_PER_PAGE);
+    EpdRect focus = {cell.x + 1, cell.y + 1, cell.width - 2, cell.height - 2};
+    ui_nav_draw_action_card_focused(fb, card, focus);
+    ui_nav_close_in(fb, card.close);
+    const char *title = UI_MSG("修改位置");
+    int title_px = ui_text_fit_px(UI_TEXT_BODY, title, 2 * card.close.x - UI_LOCK_WIDTH - 24,
+                                  card.close.height - 12);
+    ui_text_fixed_vc(fb, UI_LOCK_WIDTH / 2, card.close.y + card.close.height / 2,
+                     title_px, title, EPD_DRAW_ALIGN_CENTER, false);
+    for (apps_move_t move = APPS_MOVE_PREVIOUS; move < APPS_MOVE_COUNT; ++move) {
+        EpdRect button = apps_move_button(move);
+        uint8_t gray = apps_move_target(s_apps_edit_slot, move) >= 0 ? UI_GRAY_BLACK : UI_GRAY_LIGHT;
+        int x = button.x + button.width / 2, y = button.y + button.height / 2;
+        ui_draw_round_rect(fb, button, button.height / 2, gray);
+        if (move == APPS_MOVE_PREVIOUS || move == APPS_MOVE_NEXT) {
+            const char *name = move == APPS_MOVE_PREVIOUS ? UI_MSG("上一页") : UI_MSG("下一页");
+            int px = ui_text_fit_px(UI_TEXT_CAPTION, name, button.width - 24, button.height - 12);
+            ui_text_fixed_vc_gray(fb, x, y, px, name, EPD_DRAW_ALIGN_CENTER, gray / 17, 15);
+        } else apps_draw_move_arrow(fb, move, x, y, gray);
+    }
 }
 
 static void copy_utf8(char *dst, size_t cap, const char *src) {
@@ -1053,6 +1186,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             !s_picker_rotation||wallpaper_rotation_selectable(s_dir));
     } else {
         apps_draw(fb);
+        if (s_apps_edit_slot >= 0) apps_draw_move_card(fb);
     }
     ui_nav_draw(fb, s_picker?3:2);
 }
@@ -1069,6 +1203,8 @@ static void on_enter(app_ctx_t *ctx) {
     ui_snprintf(s_dir,sizeof(s_dir),"%s",restore?s_image_origin.dir:"/sdcard");
     s_image_restore_page=restore?s_image_origin.page:-1;
     s_page = s_apps_page = 0; s_scan_pending = true;
+    s_apps_edit_slot = -1;
+    apps_load_layout();
     read_pico_sd_start_probe();
 #ifdef IFINK_NAV_SKIP_UNCHANGED
     s_scan_pending = read_pico_sd_get_info(&s_sd) == ESP_ERR_NOT_FINISHED || s_folder >= 0;
@@ -1080,6 +1216,7 @@ static void on_enter(app_ctx_t *ctx) {
     if(restore&&s_sd.mounted){int last=s_count?(s_count-1)/visible_rows():0;s_page=s_image_restore_page<last?s_image_restore_page:last;s_image_restore_page=-1;s_scan_pending=false;}
 }
 static void on_media_lost(app_ctx_t *ctx) {
+    s_apps_edit_slot = -1;
     (void)ctx; s_status_area=(EpdRect){0};clear_thumbnails();batch_reset();s_folder = -1; s_count = 0; s_scan_pending = false;
     storage_close_walk();s_storage.initialized=false;s_storage_entry[0]=0;
     if(s_view!=FILE_VIEW_OVERVIEW)s_view=FILE_VIEW_LIST;
@@ -1588,11 +1725,52 @@ static app_redraw_t apps_open(app_ctx_t *ctx, app_tile_t app) {
         ctx->request_app = &app_inkbuddy;
         break;
 #endif
+    default:
+        break;
     }
     return APP_REDRAW_NONE;
 }
 
+static app_redraw_t apps_move_slot(int target) {
+    if (target < 0) return APP_REDRAW_NONE;
+    uint8_t next[APPS_SLOT_COUNT];
+    memcpy(next, s_apps_slots, sizeof(next));
+    uint8_t selected = next[s_apps_edit_slot];
+    next[s_apps_edit_slot] = next[target];
+    next[target] = selected;
+    apps_compact_pages(next);
+    if (settings_storage_put_blob("read_pico", apps_layout_key, next, sizeof(next)) != ESP_OK) {
+        file_notice(UI_MSG("设置保存失败，请重试"));
+        return APP_REDRAW_PAGE;
+    }
+    memcpy(s_apps_slots, next, sizeof(s_apps_slots));
+    s_apps_edit_slot = (int)((uint8_t *)memchr(next, selected, sizeof(next)) - next);
+    s_apps_page = s_apps_edit_slot / APPS_PER_PAGE;
+    return APP_REDRAW_PAGE;
+}
+
 static app_redraw_t apps_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+    if (s_apps_edit_slot >= 0) {
+        if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+        ui_action_card_t card = apps_move_card();
+        if (file_tapped(card.close, ev) || (ev->y0 < card.top && ev->y < card.top)) {
+            s_apps_edit_slot = -1;
+            return APP_REDRAW_PAGE;
+        }
+        for (apps_move_t move = APPS_MOVE_PREVIOUS; move < APPS_MOVE_COUNT; ++move)
+            if (file_tapped(apps_move_button(move), ev))
+                return apps_move_slot(apps_move_target(s_apps_edit_slot, move));
+        return APP_REDRAW_NONE;
+    }
+    if (ev->type == UI_GESTURE_LONG_PRESS) {
+        const int first = s_apps_page * APPS_PER_PAGE;
+        for (int slot = 0; slot < APPS_PER_PAGE; ++slot) {
+            if (!s_apps_slots[first + slot] || !file_tapped(apps_cell(slot), ev)) continue;
+            s_apps_edit_slot = first + slot;
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
     if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
         EpdRect grid = {0,APPS_GRID_TOP,UI_LOCK_WIDTH,APPS_GRID_HEIGHT};
         return ui_rect_hit(grid,ev->x0,ev->y0) ? apps_turn(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1) : APP_REDRAW_NONE;
@@ -1607,8 +1785,9 @@ static app_redraw_t apps_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         if (file_tapped(ui_nav_page_arrow_rect(direction,APPS_PAGER_Y),ev))
             return apps_turn(direction);
     int first = s_apps_page * APPS_PER_PAGE;
-    for (int slot = 0; slot < APPS_PER_PAGE && first + slot < APPS_COUNT; ++slot)
-        if (file_tapped(apps_cell(slot),ev)) return apps_open(ctx,app_tiles[first + slot].app);
+    for (int slot = 0; slot < APPS_PER_PAGE; ++slot)
+        if (s_apps_slots[first + slot] && file_tapped(apps_cell(slot), ev))
+            return apps_open(ctx, s_apps_slots[first + slot]);
     return APP_REDRAW_NONE;
 }
 
@@ -1712,6 +1891,11 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 }
 
 static app_redraw_t on_key(app_ctx_t *ctx, int key) {
+    if (s_apps_edit_slot >= 0) {
+        if (key != UI_KEY_2) return APP_REDRAW_NONE;
+        s_apps_edit_slot = -1;
+        return APP_REDRAW_PAGE;
+    }
     if (key != UI_KEY_2) {
         int direction = key == UI_KEY_1 ? -1 : 1;
         if (s_view == FILE_VIEW_LIST && s_folder < 0) return apps_turn(direction);

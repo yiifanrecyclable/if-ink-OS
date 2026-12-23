@@ -267,8 +267,7 @@ void app_main(void) {
         vcom_setup_run(&hl, framebuffer, hw.touch);
     }
 
-    if (app_settings_first_setup() == FIRST_SETUP_WELCOME ||
-        app_settings_first_setup() == FIRST_SETUP_NETWORK) {
+    if (app_settings_first_setup_pending()) {
         first = &app_first_setup;
         reader_resume = false;
         app_font_activate_system();

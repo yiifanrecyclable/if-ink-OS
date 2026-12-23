@@ -74,10 +74,3 @@ static inline void book_cover_fit_size(unsigned source_w,unsigned source_h,unsig
 }
 // 封面按最终显示尺寸裁角，首页与书架共用。/ Clip covers at their final display size on both Home and the shelf.
 #define BOOK_COVER_RADIUS 7
-static inline bool book_cover_pixel_inside(int x,int y,int width,int height){
-    int radius=BOOK_COVER_RADIUS;if(radius>width/2)radius=width/2;if(radius>height/2)radius=height/2;
-    if(radius<=0)return true;
-    int cx=x<radius?radius:x>=width-radius?width-1-radius:x;
-    int cy=y<radius?radius:y>=height-radius?height-1-radius:y;
-    int dx=x-cx,dy=y-cy;return dx*dx+dy*dy<=radius*radius;
-}

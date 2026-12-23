@@ -11,6 +11,7 @@
 #include "nvs.h"
 #include "record_store.h"
 #include "read_pico_pmu.h"
+#include "settings.h"
 
 #define READING_STATS_MAGIC UINT32_C(0x52505431)
 typedef struct {
@@ -24,14 +25,14 @@ typedef struct {
     uint32_t day[30];
     uint32_t seconds[30];
 } reading_heat_t;
-static uint32_t local_day(void) {
+uint32_t book_reading_local_day(void) {
     time_t now = time(NULL);
     if (now < 1704067200) {
         const pmu_snapshot_t *pmu = read_pico_pmu_get();
         if (pmu && pmu->time_synced && pmu->unix_sec >= 1704067200) now = pmu->unix_sec;
     }
     if (now < 1704067200) return 0;
-    return (uint32_t)((now + 8 * 3600) / 86400);
+    return app_zone_day(app_settings_time_zone(), now);
 }
 static void stats_load(reading_stats_t *out) {
     memset(out, 0, sizeof(*out));
@@ -54,7 +55,7 @@ esp_err_t book_reading_record(uint32_t seconds, uint32_t turns) {
     if (!seconds && !turns) return ESP_OK;
     reading_stats_t stats; stats_load(&stats);
     stats.magic = READING_STATS_MAGIC;
-    uint32_t day = local_day();
+    uint32_t day = book_reading_local_day();
     static uint32_t archive_day;
     if(day&&archive_day!=day){book_reading_archive_days();archive_day=day;}
     if (day && stats.day != day) { stats.day = day; stats.today_seconds = 0; stats.today_turns = 0; }
@@ -101,7 +102,7 @@ bool book_reading_recent_days(uint32_t seconds[30], uint32_t *end_day) {
     if (end_day) *end_day = 0;
     if (!seconds) return false;
     memset(seconds, 0, 30 * sizeof(*seconds));
-    uint32_t today = local_day();
+    uint32_t today = book_reading_local_day();
     if (end_day) *end_day = today;
     if (!today) return false;
     reading_history_range(today-29,30,seconds);

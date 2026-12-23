@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix='records-capacity-',dir=R/'build') as tm
  p=Path(tmp);binary=p/'check'
  flags=['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-Wno-misleading-indentation','-DPICO_SIM_CARD_PATH="unused"','-DPICO_HOST_SIMULATOR','-fsanitize=address,undefined','-g','-ffunction-sections','-fdata-sections','-include',str(R/'tools/simulator/fs.h')]
  for inc in ['tools/simulator/include','main','main/book','main/ui','main/font','main/cloud','components/read_pico_transfer/include']:flags+=['-I'+str(R/inc)]
- sources=['tools/records_capacity_host_test.c','tools/simulator/nvs.c','tools/simulator/fs.c','main/book/record_store.c','main/book/storage_maintenance.c','main/book/book_progress_kv.c','main/book/book_progress.c','main/book/book_history_backup.c','main/book/content_library.c','main/book/book_title.c','main/book/reader_input.c','main/ui/ui_i18n.c','main/settings.c','main/wallpaper_preferences.c']
+ sources=['tools/records_capacity_host_test.c','tools/simulator/nvs.c','tools/simulator/fs.c','main/book/record_store.c','main/book/storage_maintenance.c','main/book/book_progress_kv.c','main/book/book_progress.c','main/book/book_history_backup.c','main/book/content_library.c','main/book/book_title.c','main/book/reader_input.c','main/ui/ui_i18n.c','main/settings.c','main/time_zone.c','main/wallpaper_preferences.c']
  subprocess.run(flags+[str(R/x) for x in sources]+(['-Wl,-dead_strip'] if sys.platform=='darwin' else ['-Wl,--gc-sections','-lpthread'])+['-o',str(binary)],check=True)
  def setup(name):
   d=p/name;(d/'build/simulator').mkdir(parents=True);card=d/'card';card.mkdir();return d,{**os.environ,'PICO_SIM_CARD_ROOT':str(card),'ASAN_OPTIONS':'detect_leaks=0'}

@@ -129,17 +129,30 @@ int main(void) {
     assert(app_settings_set_language((app_language_t)2)==ESP_ERR_INVALID_ARG);
     assert(app_settings_language()==APP_LANGUAGE_EN);
     assert(app_settings_set_language(APP_LANGUAGE_ZH)==ESP_OK&&!ui_i18n_english());
-    // 日期格式、UTC+8跨日、隐藏日期保留格式。/ Numeric formats, UTC+8 rollover and retaining format while hidden.
-    char clock[64];const char *expected[]={"2024-01-02 04:00","2024/01/02 04:00","2024.01.02 04:00","01-02 04:00","01/02 04:00"};
-    for(int i=0;i<APP_STATUS_DATE_FORMAT_COUNT;++i){
-        app_settings_set_status_date_format((app_status_date_format_t)i);
-        app_settings_format_status_clock(1704139200,clock,sizeof(clock));assert(!strcmp(clock,expected[i]));
+    // 日期单选和 UTC+8 跨日。/ Date choices and UTC+8 rollover.
+    char clock[64];
+    const app_status_date_t dates[] = {APP_STATUS_DATE_HIDDEN, APP_STATUS_DATE_MONTH_DAY, APP_STATUS_DATE_ISO,
+                                     APP_STATUS_DATE_SHORT_YEAR, APP_STATUS_DATE_MONTH_ABBR};
+    const char *const expected[] = {"04:00","01-02 04:00","2024-01-02 04:00","24-01-02 04:00","Jan.2 04:00"};
+    assert(app_settings_status_date()==APP_STATUS_DATE_HIDDEN);
+    for (unsigned i=0;i<sizeof(dates)/sizeof(*dates);++i) {
+        assert(app_settings_set_status_date(dates[i])==ESP_OK);
+        app_settings_format_status_clock(1704139200,clock,sizeof(clock));
+        assert(!strcmp(clock,expected[i]));
     }
-    app_settings_set_status_show_date(false);app_settings_format_status_clock(1704139200,clock,sizeof(clock));assert(!strcmp(clock,"04:00"));
-    assert(app_settings_status_date_format()==APP_STATUS_DATE_MONTH_DAY_SLASH);
+    app_settings_format_status_clock(1794456000,clock,sizeof(clock));assert(!strcmp(clock,"Nov.12 12:00"));
     app_settings_format_status_clock(0,clock,sizeof(clock));assert(!strcmp(clock,"--:--"));
-    s_status_date=0;commit_count=0;
+    s_status_date=APP_STATUS_DATE_HIDDEN;commit_count=0;
 
+    app_time_zone_t london, fixed;
+    assert(app_zone_parse("Europe/London", &london));
+    assert(app_zone_parse("UTC+05:45", &fixed));
+    assert(app_settings_time_zone() == APP_ZONE_BEIJING);
+    app_settings_set_time_zone(fixed);
+    app_settings_format_status_clock_with_date(1704139200,clock,sizeof(clock));
+    assert(!strcmp(clock,"2024-01-02 01:45"));
+    app_settings_set_time_zone(APP_ZONE_BEIJING);
+    commit_count=0;
     assert(app_settings_book_line_spacing() == 130); /* New installations start at the middle slider stop. */
     (void)mkdir(APP_SETTINGS_BACKUP_ROOT, 0700);
     (void)remove(BACKUP_FILE);
@@ -150,7 +163,7 @@ int main(void) {
     (void)remove(RESTORE_PREVIOUS);
     (void)remove(RESTORE_DONE);
     card_mounted = false;
-    s_status_date=0x80|APP_STATUS_DATE_DOT;s_idle_sleep_minutes=30;
+    s_status_date=0x82;s_idle_sleep_minutes=30;
     assert(app_settings_backup_save() == ESP_ERR_INVALID_STATE);
     card_mounted = true;
     s_system_size = 200;
@@ -173,6 +186,7 @@ int main(void) {
     strlcpy(s_avatar, "/sdcard/pictures/missing-avatar.jpg", sizeof(s_avatar));
     strlcpy(s_font, "/sdcard/fonts/missing.ttf", sizeof(s_font));
     strlcpy(s_wallpaper, "/sdcard/pictures/missing.jpg", sizeof(s_wallpaper));
+    assert(app_settings_set_time_zone(london) == ESP_OK);
     assert(app_settings_backup_save() == ESP_OK);
     assert(history_saves == 1);
     // 备份保留旧外观槽以兼容格式，但旧样式不再控制陈列。/ Retain the legacy slot without restoring style behavior.
@@ -230,6 +244,14 @@ int main(void) {
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && !cloud_restores && !wifi_imports);
     saved=fopen(BACKUP_FILE,"r+b");assert(saved&&fseek(saved,cloud_offset,SEEK_SET)==0);
     assert(fwrite(&saved_connection,1,sizeof(saved_connection),saved)==sizeof(saved_connection)&&fclose(saved)==0);
+    long zone_offset = cloud_offset + sizeof(settings_backup_cloud_t) + 6 +
+                       sizeof(reader_input_preferences_t) + 4;
+    saved=fopen(BACKUP_FILE,"r+b");assert(saved&&fseek(saved,zone_offset,SEEK_SET)==0);
+    assert(fputc('e',saved)!=EOF&&fclose(saved)==0);
+    assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && !cloud_restores && !wifi_imports);
+    saved=fopen(BACKUP_FILE,"r+b");assert(saved&&fseek(saved,zone_offset,SEEK_SET)==0);
+    assert(fputc('E',saved)!=EOF&&fclose(saved)==0);
+    assert(app_settings_set_time_zone(fixed) == ESP_OK);
     cloud_export_error=ESP_FAIL;
     assert(app_settings_backup_save()==ESP_FAIL);
     cloud_export_error=ESP_ERR_INVALID_STATE;
@@ -257,8 +279,9 @@ int main(void) {
     s_status_date=APP_STATUS_DATE_ISO;s_idle_sleep_minutes=0;
     assert(app_settings_backup_restore() == ESP_OK);
     assert(history_restores == 1);
-    assert(!app_settings_status_show_date()&&app_settings_status_date_format()==APP_STATUS_DATE_DOT);
+    assert(app_settings_status_date()==APP_STATUS_DATE_HIDDEN);
     assert(app_settings_idle_sleep_minutes()==30);
+    assert(app_settings_time_zone()==london);
     assert(cloud_restores==1&&!strcmp(saved_cloud.folder,"PicoBox")&&!strcmp(saved_cloud.password,"test-only-secret"));
     assert(app_settings_system_font_size() == 160);
     assert(wifi_imports == 1 && saved_wifi.configured &&
@@ -276,7 +299,7 @@ int main(void) {
     assert(!s_avatar[0]); /* Missing avatar falls back to the default mark. */
     assert(!s_font[0]); /* Missing external font falls back to built-in. */
     assert(!s_wallpaper[0]); /* Missing wallpaper uses bundled wallpaper. */
-    assert(commit_count == 4); /* Two mode changes, settings restore and reader preferences. */
+    assert(commit_count == 6); /* Two mode changes, two time zones, settings restore and reader preferences. */
     app_settings_set_reader_full_pages(30);
     assert(s_reader_full_pages == 30);
     app_settings_set_reader_full_pages(0);
@@ -405,17 +428,21 @@ int main(void) {
     test_loaded_system_size = 200; s_system_size = 120;
     app_settings_init(); assert(app_settings_system_font_size() == 160);
     test_loaded_system_size=0;
+    assert(app_settings_time_zone()==london); /* Legacy restores preserve the current time zone. */
     // 普通写入失败应恢复整组旧资料，不覆盖用户备份。/ Ordinary write failures restore all old state without replacing the user backup.
     s_book_px=100;history_value=70;strcpy(saved_wifi.ssid,"BackupWifi");saved_wifi.configured=1;strcpy(saved_wifi.password,"test-pass");
     strcpy(saved_cloud.folder,"BackupCloud");assert(app_settings_backup_save()==ESP_OK);
     s_book_px=48;history_value=48;strcpy(saved_wifi.ssid,"CurrentWifi");strcpy(saved_cloud.folder,"CurrentCloud");
+    assert(app_settings_set_time_zone(fixed)==ESP_OK);
     history_fail_once=true;assert(app_settings_backup_restore()==ESP_FAIL);
+    assert(app_settings_time_zone()==fixed);
     assert(persisted_book_px==48&&s_book_px==48&&history_value==48&&!strcmp(saved_wifi.ssid,"CurrentWifi")&&!strcmp(saved_cloud.folder,"CurrentCloud"));
     assert(access(RESTORE_BEFORE,F_OK)!=0);
     cloud_fail_once=true;assert(app_settings_backup_restore()==ESP_FAIL);
     assert(persisted_book_px==48&&s_book_px==48&&history_value==48&&!strcmp(saved_wifi.ssid,"CurrentWifi")&&!strcmp(saved_cloud.folder,"CurrentCloud"));
     assert(access(RESTORE_BEFORE,F_OK)!=0);
     assert(app_settings_backup_restore()==ESP_OK&&persisted_book_px==100&&s_book_px==100&&history_value==70&&!strcmp(saved_wifi.ssid,"BackupWifi")&&!strcmp(saved_cloud.folder,"BackupCloud"));
+    assert(app_settings_time_zone()==london);
     assert(access(RESTORE_BEFORE,F_OK)!=0);
     // 连续失败保留旧状态文件；故障消失后由恢复入口先回退再重试。
     // Repeated failures retain old state; the restore entry recovers it before retrying when writes work again.

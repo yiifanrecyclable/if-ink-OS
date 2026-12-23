@@ -13,7 +13,7 @@ CASES=[
  ('shelf_recent_sort','shelf_recent_sort','shelf_recent',1,0),('book_tracking','book_tracking','bk_track',4,1),('book_indent','book_indent','bk_indent',3,1),
  ('book_reading_line','book_reading_line','bk_rule',2,1),('book_reading_line_offset','book_reading_line_offset','bk_rule_y',8,-6),
  ('book_line_spacing','book_line_spacing','bk_line',150,110),('book_margin','book_margin','bk_margin',8,20),('book_paragraph_spacing','book_paragraph_spacing','bk_para',75,25),
- ('language','language','language',1,0),('status_show_date','status_show_date','status_date',0,1),('status_date_format','status_date_format','status_date',2,1)]
+ ('language','language','language',1,0),('status_date','status_date','status_date',5,6)]
 STRINGS=[('device_name','device_name','dev_name','First','Second'),('avatar_path','avatar_path','dev_avatar','/sdcard/pictures/a.png','/sdcard/pictures/b.png'),
  ('status_signature','status_signature','status_sig','First','Second'),('font_path','font_path','font','/sdcard/fonts/a.ttf','/sdcard/fonts/b.ttf'),
  ('system_font_path','system_font_path','sys_font','/sdcard/fonts/a.ttf','/sdcard/fonts/b.ttf')]
@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix='settings-all-',dir=R/'build') as tmp:
  p=Path(tmp);(p/'build/simulator').mkdir(parents=True);(p/'test.c').write_text(head+body)
  flags=['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-DPICO_HOST_SIMULATOR','-DPICO_SIM_CARD_PATH="unused"','-include',str(R/'tools/simulator/fs.h')]
  for inc in ['tools/simulator/include','main','main/book','main/ui','main/cloud','components/read_pico_transfer/include']:flags+=['-I'+str(R/inc)]
- sources=[p/'test.c',R/'main/settings.c',R/'main/wallpaper_preferences.c',R/'main/ui/ui_i18n.c',R/'tools/simulator/fs.c',R/'tools/simulator/nvs.c']
+ sources=[p/'test.c',R/'main/settings.c',R/'main/time_zone.c',R/'main/wallpaper_preferences.c',R/'main/ui/ui_i18n.c',R/'tools/simulator/fs.c',R/'tools/simulator/nvs.c']
  subprocess.run(flags+list(map(str,sources))+(['-Wl,-dead_strip'] if sys.platform=='darwin' else ['-Wl,--gc-sections'])+['-o',str(p/'test')],check=True)
  for mode in ['write','read']:subprocess.run([str(p/'test'),mode],cwd=p,check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 print(f'PASS: {len(CASES)+len(STRINGS)} global preferences, five failure stages, same-value retries and fresh-process durability.')

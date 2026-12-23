@@ -35,8 +35,8 @@ def exercise(language, install_resources, no_card=False):
             shutil.copyfile(ROOT/"build/keyboard-dictionary/versioned/pinyin.ifdict",work/"pinyin.ifdict")
             fixtures.update(PICO_SIM_STANDARD_FONT_SOURCE=FONT,PICO_SIM_INPUT_DICTIONARY_SOURCE="pinyin.ifdict")
 
-        def render(events="", online=False):
-            env = {**os.environ,**fixtures}
+        def render(events="", online=False, **fault):
+            env = {**os.environ,**fixtures,**fault}
             if online:
                 env["PICO_SIM_STANDARD_FONT_WIFI"] = "1"
             args = [str(ROOT/"build/simulator/render"),"first-setup","","0","48",
@@ -45,15 +45,59 @@ def exercise(language, install_resources, no_card=False):
             return json.loads(result.stdout)
 
         assert render()["first_setup_page"] == -1
+        marker.write_bytes(bytes([3]))
+        assert render()["first_setup_page"] == -1
+        marker.write_bytes(bytes([2]))
+        assert render()["first_setup_page"] == 2  # Resume a pre-timezone install already at WiFi.
         marker.write_bytes(bytes([1]))
         assert render()["first_setup_page"] == 0
         assert render(tick)["first_setup_page"] == 0
         assert render(tick+";"+tick)["first_setup_page"] == 1
         pick = tap(186 if language == 0 else 501,691)
-        result = render(";".join((tick,tick,pick)))
-        assert result["first_setup_page"] == 2, result["first_setup_page"]
-        assert marker.read_bytes() == bytes([2])
-        assert (out/"nvs/read_pico/language").read_bytes() == bytes([language])
+        language_next, zone_modify, zone_next = tap(342,822), tap(186,822), tap(501,822)
+        language_file = out/"nvs/read_pico/language"
+        choose_language = ";".join((tick,tick,pick))
+        assert render(choose_language)["first_setup_page"] == 1
+        assert marker.read_bytes() == bytes([1]) and not language_file.exists()
+        assert render(choose_language + ";" + language_next,
+                      PICO_TEST_NVS_SET_FAIL="language")["first_setup_page"] == 1
+        assert marker.read_bytes() == bytes([1]) and not language_file.exists()
+        # Chinese can accept the preselected language directly.
+        if language == 0:
+            choose_language = ";".join((tick,tick))
+        result = render(choose_language + ";" + language_next)
+        assert result["first_setup_page"] == 5, result["first_setup_page"]
+        assert marker.read_bytes() == bytes([4])
+        zone_file = out/"nvs/read_pico/time_zone"
+        assert not zone_file.exists()
+        assert language_file.read_bytes() == bytes([language])
+        assert render()["first_setup_page"] == 5  # Resume at the timezone summary.
+        assert render("k,1,0,0,0")["first_setup_page"] == 1
+        assert render("k,1,0,0,0;" + pick)["first_setup_page"] == 1
+        assert render("k,1,0,0,0;" + pick + ";" + language_next)["first_setup_page"] == 5
+        assert render(zone_next, PICO_TEST_NVS_SET_FAIL="time_zone")["first_setup_page"] == 5
+        assert marker.read_bytes() == bytes([4]) and not zone_file.exists()
+        assert render(tap(350,320))["first_setup_page"] == 5
+        regions, north_america, new_york = tap(360,226), tap(320,530), tap(350,320)
+        assert render(zone_modify)["first_setup_page"] == 7
+        assert render(zone_modify + ";k,1,0,0,0")["first_setup_page"] == 5
+        assert render(zone_modify + ";" + regions)["first_setup_page"] == 6
+        assert render(zone_modify + ";" + regions + ";k,1,0,0,0")["first_setup_page"] == 7
+        choose = ";".join((zone_modify,regions,north_america,new_york))
+        if language == 1:
+            assert render(choose)["first_setup_page"] == 5 and not zone_file.exists()
+            assert render(choose + ";" + zone_next, PICO_TEST_NVS_SET_FAIL="IFINK_SETUP_V1")["first_setup_page"] == 5
+            assert zone_file.read_bytes() == b"America/New_York\0"
+            assert marker.read_bytes() == bytes([4]) and render()["first_setup_page"] == 5
+            expected = b"America/New_York\0"
+        else:
+            if not install_resources and not no_card:
+                city_on_next_page = ";".join((zone_modify,"k,2,0,0,0",tap(350,320)))
+                assert render(city_on_next_page)["first_setup_page"] == 5
+                assert not zone_file.exists()
+            expected = b"Asia/Shanghai\0"
+        assert render(zone_next)["first_setup_page"] == 2
+        assert zone_file.read_bytes() == expected and marker.read_bytes() == bytes([2])
         assert render(start)["route"] == 5
         if install_resources:
             assert render(online=True)["first_setup_page"] == 3
@@ -77,4 +121,4 @@ if __name__ == "__main__":
     exercise(0,False,no_card=True)
     exercise(0,True)
     exercise(1,True)
-    print("PASS: upgrade bypass, two-second welcome, persisted language, WiFi entry/skip, no-card exit, Chinese downloads and English font only, completion without repeated offers")
+    print("PASS: upgrade bypass, two-second welcome, explicit language confirmation, timezone summary and optional city list, restart, WiFi entry/skip, no-card exit, Chinese downloads and English font only, completion without repeated offers")

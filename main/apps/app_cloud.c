@@ -13,6 +13,7 @@
 #include "ui_nav.h"
 #include "ui_menu.h"
 #include "display.h"
+#include "settings.h"
 #include "e0470_epaper_waveform.h"
 #include <stdio.h>
 #include <string.h>
@@ -212,10 +213,10 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             if (entry.error[0])
                 ui_snprintf(detail, sizeof(detail), "%s", entry.error);
             else if (entry.date_ms) {
-                time_t t = entry.date_ms / 1000 + 8 * 3600;
+                time_t t = entry.date_ms / 1000;
                 struct tm date;
                 char day[16] = "";
-                if (gmtime_r(&t, &date))
+                if (app_zone_localtime(app_settings_time_zone(), t, &date))
                     strftime(day, sizeof(day), "%Y-%m-%d", &date);
                 ui_snprintf(detail, sizeof(detail), "%s · %llu KB", day, (unsigned long long)(entry.bytes / 1024));
             } else

@@ -9,6 +9,9 @@
 #include "record_store_media.h"
 #include "nvs.h"
 #include "read_pico_pmu.h"
+#include "settings.h"
+static app_time_zone_t zone = APP_ZONE_BEIJING;
+app_time_zone_t app_settings_time_zone(void) { return zone; }
 static time_t now;
 time_t history_test_time(time_t *out){if(out)*out=now;return now;}
 const pmu_snapshot_t *read_pico_pmu_get(void){return NULL;}
@@ -78,6 +81,16 @@ int main(void){
     record_store_media(true);
     assert(book_reading_record(64,1)==ESP_OK);
     assert(reading_history_read(jan1+66)==187);
+    /* The same instant crosses midnight under Beijing but remains on the previous day in UTC. */
+    const uint32_t old_day = jan1 + 66;
+    now = (time_t)(old_day + 1) * 86400 - 3600;
+    assert(book_reading_local_day() == old_day + 1);
+    assert(book_reading_record(17,1)==ESP_OK);
+    assert(app_zone_make_fixed(0, &zone));
+    assert(book_reading_recent_days(recent,&end)&&end==old_day&&recent[29]==187);
+    assert(book_reading_record(19,1)==ESP_OK&&reading_history_read(old_day)==206);
+    zone = APP_ZONE_BEIJING;
+    assert(book_reading_recent_days(recent,&end)&&end==old_day+1&&recent[29]==17&&recent[28]==206);
     puts("reading history storage: migration, accumulation, 30-day rollover, missing card recovery, torn-copy recovery, leap year and multi-year retention OK");
     return 0;
 }

@@ -20,8 +20,8 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
         return json.loads(p.stdout)
     tap=lambda x,y:f't,{x},{y},{x},{y}'
     # Legacy page 32 is normalized to the same Banner browser page 31 on entry.
-    pages=(1,2,3,5,9,11,12,13,14,20,22,24,25,26,27,28,31,35,39)
-    destinations={3:2,12:27,22:21,25:2,26:14,28:27,31:21,32:21,39:27}
+    pages=(1,2,3,5,9,11,12,13,14,20,22,24,26,27,28,31,35,39)
+    destinations={3:2,12:27,22:21,26:14,28:27,31:21,32:21,39:27}
     for page in pages:
         view=f'settings-{page}'
         for x,y in ((342,83),(115,83),(30,30),(580,135)):
@@ -101,6 +101,7 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
     (nvs/'language').unlink()
     # The retired manual-log page is no longer exposed; the last device row still opens BOOT.
     assert frame('settings-33')['settings_page']==0
+    assert frame('settings-25')['settings_page']==2
     geometry=frame('settings-0')['settings_geometry']
     top, tab_y, pager_y, rows, step = geometry[:5]
     choose_device= tap(505,tab_y)

@@ -12,9 +12,7 @@ extern int simulator_route;
 bool display_resume_clean_pending(void) { return false; }
 
 int simulator_first_setup(uint8_t *fb, const char *events) {
-    if (app_settings_first_setup() != FIRST_SETUP_WELCOME &&
-        app_settings_first_setup() != FIRST_SETUP_NETWORK)
-        return -1;
+    if (!app_settings_first_setup_pending()) return -1;
     app_ctx_t ctx = {.fb=fb,.now_ms=1000};
     on_enter(&ctx);
     on_tick(&ctx);

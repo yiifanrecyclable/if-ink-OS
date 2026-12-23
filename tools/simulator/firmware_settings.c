@@ -7,22 +7,31 @@ static int preview_settimeofday(const struct timeval *t,const void *zone){(void)
 #define settimeofday preview_settimeofday
 #define app_device_settings simulator_descriptor_settings
 #include "../../main/apps/app_device_settings.c"
+#include "ble_pager_preview.h"
 extern void simulator_standard_font_wifi_roundtrip(app_ctx_t *ctx);
-static void preview_wallpaper_tick(app_ctx_t *ctx){
+static void preview_settings_tick(app_ctx_t *ctx){
+ if(s_page==SETTINGS_BLE_PAGER){
+     simulator_ble_pager_tick(ctx->now_ms);
+     if(on_tick(ctx)==APP_REDRAW_PAGE)render(ctx,ctx->fb);
+     return;
+ }
  bool resource = ui_standard_font_visible(STANDARD_FONT_SETTINGS) || ui_standard_font_visible(STANDARD_INPUT_SETTINGS) || ui_dictionary_catalog_visible();
  if(resource)simulator_standard_font_wifi_roundtrip(ctx);
  if(wallpaper_picker_page()||ui_nav_notice_text()[0]||resource)(void)on_tick(ctx);
 }
 #define SIM_REPLAY_RAW(ctx,type,x,y) do {if((type)=='n')(ctx)->now_ms+=(x);} while(0)
-#define SIM_REPLAY_TICK(ctx) preview_wallpaper_tick(ctx)
+#define SIM_REPLAY_TICK(ctx) preview_settings_tick(ctx)
+#define SIM_REPLAY_PAGER(ctx,button) do { if(s_page==SETTINGS_BLE_PAGER)simulator_ble_pager_press(button,false); } while(0)
 #include "replay.h"
 extern int simulator_route;
 static app_redraw_t preview_settings_gesture(app_ctx_t *ctx,const ui_gesture_event_t *event){
+ if(s_page==SETTINGS_BLE_PAGER)preview_settings_tick(ctx);
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)on_tick(ctx);
  app_redraw_t result=on_gesture(ctx,event);
  if(app_settings_take_save_error()!=ESP_OK){ui_nav_notice_show(UI_MSG("保存失败，请重试"),ctx->now_ms);result=APP_REDRAW_PAGE;}
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)on_tick(ctx);
  if(s_page==SETTINGS_WALLPAPER_PREVIEW&&(result==APP_REDRAW_PAGE||result==APP_REDRAW_FULL))render(ctx,ctx->fb);
+ if(s_page==SETTINGS_BLE_PAGER&&result==APP_REDRAW_PAGE)render(ctx,ctx->fb);
  return result;
 }
 int simulator_system_font_count(void){
@@ -36,6 +45,7 @@ int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
  if(page==6)page=5;if(page==8)page=9;
  // 已退役的手动日志页面返回设置首页。/ Retired manual-log links return to Settings.
  if(page==33)page=SETTINGS_MAIN;
+ if(page==SETTINGS_RETIRED_25)page=SETTINGS_TIME;
  bool quote=page==23;if(quote)app_device_settings_request_home_quote();
  app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);if(quote)home_quote_editor_open();
  if(page==SETTINGS_BANNER_IMAGE||page==SETTINGS_BANNER_BROWSER)banner_picker_open();
@@ -59,9 +69,11 @@ int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
      if (s_page == SETTINGS_ONEDRIVE_FOLDERS) cloud_settings_browse();
  }
  if(s_page==SETTINGS_HOME_QUOTE)quote_preview_prepare(s_quote_px,false);
+ if(s_page==SETTINGS_TIME_ZONE_FIXED)
+     s_time_zone_draft=app_zone_offset(app_settings_time_zone(),time(NULL));
  s_year=2026;s_month=10;s_day=5;s_hour=12;s_minute=0;
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)if_update_check_all();
- if(s_page==SETTINGS_WALLPAPER_PREVIEW)render(&ctx,fb);
+ if(s_page==SETTINGS_WALLPAPER_PREVIEW||s_page==SETTINGS_BLE_PAGER)render(&ctx,fb);
  simulator_replay(&ctx,preview_settings_gesture,on_key,events);render(&ctx,fb);
  if(font_picker_page()&&!ui_standard_font_visible(STANDARD_FONT_SETTINGS)&&!ctx.request_app&&!getenv("PICO_SIM_DEFER_FONT_NAMES")){
      ctx.consumed=ctx.pressed=ctx.released=false;

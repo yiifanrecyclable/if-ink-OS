@@ -44,14 +44,33 @@ EpdRect ui_nav_action_button(int index, int count) {
     return (EpdRect){inset + index*width, UI_NAV_TOP-12-height, width, height};
 }
 
-void ui_nav_draw_action_card(uint8_t *fb, ui_action_card_t card) {
-    int top = card.top;
-    ui_fade_region(fb, (EpdRect){0, UI_STATUS_HEIGHT, UI_LOCK_WIDTH, top-UI_STATUS_HEIGHT}, 0x99);
+uint8_t ui_nav_shadow_gray(int step) {
+    return (uint8_t)(0xff - (step + 1) * 0x66 / UI_NAV_SHADOW_DEPTH);
+}
+
+void ui_nav_draw_action_card_focused(uint8_t *fb, ui_action_card_t card, EpdRect focus) {
+    const int top = card.top;
+    const int x0 = focus.x > 0 ? focus.x : 0;
+    const int x1 = focus.x + focus.width < UI_LOCK_WIDTH ? focus.x + focus.width : UI_LOCK_WIDTH;
+    const int y0 = focus.y > UI_STATUS_HEIGHT ? focus.y : UI_STATUS_HEIGHT;
+    const int y1 = focus.y + focus.height < top ? focus.y + focus.height : top;
+    if (x0 < x1 && y0 < y1) {
+        ui_fade_region(fb, (EpdRect){0, UI_STATUS_HEIGHT, UI_LOCK_WIDTH, y0 - UI_STATUS_HEIGHT}, 0x99);
+        ui_fade_region(fb, (EpdRect){0, y0, x0, y1 - y0}, 0x99);
+        ui_fade_region(fb, (EpdRect){x1, y0, UI_LOCK_WIDTH - x1, y1 - y0}, 0x99);
+        ui_fade_region(fb, (EpdRect){0, y1, UI_LOCK_WIDTH, top - y1}, 0x99);
+    } else {
+        ui_fade_region(fb, (EpdRect){0, UI_STATUS_HEIGHT, UI_LOCK_WIDTH, top - UI_STATUS_HEIGHT}, 0x99);
+    }
     for (int d = 0; d < UI_NAV_SHADOW_DEPTH; ++d)
         epd_fill_rect((EpdRect){0, top-UI_NAV_SHADOW_DEPTH+d, UI_LOCK_WIDTH, 1},
-                      (uint8_t)(0xff-(d+1)*0x66/UI_NAV_SHADOW_DEPTH), fb);
+                      ui_nav_shadow_gray(d), fb);
     epd_fill_rect((EpdRect){0, top, UI_LOCK_WIDTH, UI_NAV_TOP-top}, UI_GRAY_WHITE, fb);
     ui_hairline(fb, top, 0, UI_LOCK_WIDTH, UI_GRAY_SECTION_LINE);
+}
+
+void ui_nav_draw_action_card(uint8_t *fb, ui_action_card_t card) {
+    ui_nav_draw_action_card_focused(fb, card, (EpdRect){0});
 }
 
 void ui_nav_draw_action_row(uint8_t *fb, const char *const *labels, int count) {
@@ -307,8 +326,7 @@ static void draw_status(uint8_t *fb, const char *title, bool landscape, bool rea
     if (now < 1704067200 && pmu && pmu->time_synced && pmu->unix_sec >= 1704067200)
         now = pmu->unix_sec;
     char clock[64];
-    if (landscape) app_settings_format_status_clock_with_date(now,clock,sizeof(clock));
-    else app_settings_format_status_clock(now,clock,sizeof(clock));
+    app_settings_format_status_clock(now,clock,sizeof(clock));
     const int status_center_y = UI_STATUS_CENTER_Y;
     // 固定状态栏字号，让系统字体缩放时文字仍与图标共用中心线。
     // Keep status type fixed so text and glyphs share one centerline at every system font scale.

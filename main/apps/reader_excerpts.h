@@ -632,7 +632,7 @@ static app_redraw_t reader_excerpt_save(app_ctx_t *ctx) {
         s_excerpt_entry->date[0] = 0;
         time_t now = time(NULL);
         struct tm local;
-        if (localtime_r(&now,&local) && local.tm_year >= 120)
+        if (now >= 1704067200 && app_zone_localtime(app_settings_time_zone(),now,&local))
             strftime(s_excerpt_entry->date,sizeof(s_excerpt_entry->date),"%Y-%m-%d",&local);
     }
     record_store_lock();

@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='system-text-') as tmp:
         assert rows>=7
         device=f't,505,{g[1]},505,{g[1]};'
         next_settings=f't,620,{pager_y},620,{pager_y};'
-        for group,pages in (('',(5,None,19,9,21,None,20,36)),(device,(2,35,34,None,14,24,27,11,13))):
+        for group,pages in (('',(5,None,19,9,21,None,38,20,36)),(device,(2,35,34,None,14,24,27,11,13))):
             for index,page in enumerate(pages):
                 if page is None:continue
                 page_index,row=divmod(index,rows)

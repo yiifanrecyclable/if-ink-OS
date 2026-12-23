@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -58,6 +59,7 @@ static uint8_t s_ime_disabled;
 #define NVS_KEY_AVATAR "dev_avatar"
 #define NVS_KEY_STATUS_SIGNATURE "status_sig"
 #define NVS_KEY_STATUS_DATE "status_date"
+#define NVS_KEY_TIME_ZONE "time_zone"
 #define NVS_KEY_LANGUAGE "language"
 #define NVS_KEY_IDLE_SLEEP "idle_sleep"
 #define NVS_KEY_FONT "font"
@@ -101,8 +103,9 @@ static char s_device_name[64] = "Pico";
 static char s_avatar[288];
 static char s_status_signature[96];
 static uint8_t s_idle_sleep_minutes=5;
-static uint8_t s_status_date; // 高位隐藏日期，低位保留格式。/ High bit hides date; low bits retain format.
+static uint8_t s_status_date = APP_STATUS_DATE_HIDDEN;
 static app_language_t s_language;
+static atomic_uint_least16_t s_time_zone = APP_ZONE_BEIJING;
 static char s_font[FONT_PATH_MAX];
 static char s_system_font[FONT_PATH_MAX];
 static uint8_t system_size_preset(uint8_t value) {
@@ -193,7 +196,17 @@ static esp_err_t s_boot_shutdown_read=ESP_ERR_NOT_FINISHED;
 static void settings_trace_record(const char *stage,esp_err_t operation,bool arm);
 static void settings_trace_flush(void);
 static bool idle_sleep_valid(uint8_t value){return value==0||value==1||value==3||value==5||value==10||value==30;}
-static bool status_date_valid(uint8_t value) {return !(value&0x78) && (value&7)<APP_STATUS_DATE_FORMAT_COUNT;}
+static bool status_date_valid(uint8_t value) {
+    return !(value & 0x78) && (value & 7) <= APP_STATUS_DATE_MONTH_ABBR;
+}
+
+static uint8_t status_date_normalize(uint8_t value) {
+    if (value & APP_STATUS_DATE_HIDDEN) return APP_STATUS_DATE_HIDDEN;
+    // 旧斜线和点号格式映射到最接近的短横线格式。/ Map legacy slash and dot formats to their closest dash formats.
+    if (value == 1 || value == 2) return APP_STATUS_DATE_ISO;
+    if (value == 4) return APP_STATUS_DATE_MONTH_DAY;
+    return value;
+}
 
 
 static bool valid_media_dir(const char* path) {
@@ -233,6 +246,8 @@ static uint8_t valid_book_px(uint8_t px) {
 
 void app_settings_init(void) {
     s_first_setup = FIRST_SETUP_NONE;
+    atomic_store(&s_time_zone, APP_ZONE_BEIJING);
+    s_status_date = APP_STATUS_DATE_HIDDEN;
     s_standard_font_prompt = s_settings_namespace_missing = false;
     s_dictionary_prompt = false;
     s_ime_disabled = 0;
@@ -250,7 +265,7 @@ void app_settings_init(void) {
     if (nvs_open(FIRST_SETUP_NS,NVS_READONLY,&install) == ESP_OK) {
         uint8_t state = FIRST_SETUP_NONE;
         if (nvs_get_u8(install,FIRST_SETUP_KEY,&state) == ESP_OK &&
-            state >= FIRST_SETUP_WELCOME && state <= FIRST_SETUP_DONE)
+            state >= FIRST_SETUP_WELCOME && state <= FIRST_SETUP_TIME_ZONE)
             s_first_setup = (first_setup_state_t)state;
         nvs_close(install);
     }
@@ -283,8 +298,16 @@ void app_settings_init(void) {
     ui_i18n_set_english(s_language==APP_LANGUAGE_EN);
     uint8_t idle=5;
     if(settings_read_u8(h,NVS_KEY_IDLE_SLEEP,&idle)==ESP_OK&&idle_sleep_valid(idle))s_idle_sleep_minutes=idle;
-    uint8_t date=0;
-    if(settings_read_u8(h,NVS_KEY_STATUS_DATE,&date)==ESP_OK && status_date_valid(date))s_status_date=date;
+    uint8_t date;
+    if (settings_read_u8(h, NVS_KEY_STATUS_DATE, &date) == ESP_OK)
+        s_status_date = status_date_normalize(date);
+    char zone_id[APP_ZONE_ID_SIZE];
+    size_t zone_size = sizeof(zone_id);
+    if (settings_read_str(h, NVS_KEY_TIME_ZONE, zone_id, &zone_size) == ESP_OK) {
+        app_time_zone_t zone;
+        if (app_zone_parse(zone_id, &zone)) atomic_store(&s_time_zone, zone);
+        else if (!s_load_error) s_load_error = ESP_ERR_INVALID_RESPONSE;
+    }
     uint8_t raw = APP_SLEEP_DEEP;
     if (settings_read_u8(h, NVS_KEY_SLEEP, &raw) == ESP_OK && raw <= APP_SLEEP_OFF) {
         s_sleep = (app_sleep_mode_t)raw;
@@ -464,47 +487,64 @@ esp_err_t app_settings_set_idle_sleep_minutes(uint8_t minutes) {
     return err;
 }
 
-static esp_err_t status_date_read_current(uint8_t *value){
-    *value=0;nvs_handle_t h;esp_err_t err=nvs_open(NVS_NS,NVS_READONLY,&h);
-    if(err==ESP_OK){err=nvs_get_u8(h,NVS_KEY_STATUS_DATE,value);nvs_close(h);}
-    if(err==ESP_ERR_NVS_NOT_FOUND){*value=0;return ESP_OK;}
-    if(err==ESP_OK&&!status_date_valid(*value))err=ESP_ERR_INVALID_RESPONSE;
-    return settings_result(NVS_KEY_STATUS_DATE,err);
+app_status_date_t app_settings_status_date(void) {
+    return (app_status_date_t)s_status_date;
 }
-bool app_settings_status_show_date(void){return !(s_status_date&0x80);}
-esp_err_t app_settings_set_status_show_date(bool show) {
-    uint8_t value;esp_err_t err=status_date_read_current(&value);if(err!=ESP_OK)return err;
-    value=(value&7)|(show?0:0x80);
-    err=nvs_put_u8(NVS_KEY_STATUS_DATE,value);if(err==ESP_OK)s_status_date=value;return err;
+
+esp_err_t app_settings_set_status_date(app_status_date_t choice) {
+    if ((unsigned)choice > UINT8_MAX || !status_date_valid((uint8_t)choice) ||
+        status_date_normalize((uint8_t)choice) != choice) return ESP_ERR_INVALID_ARG;
+    esp_err_t err = nvs_put_u8(NVS_KEY_STATUS_DATE, (uint8_t)choice);
+    if (err == ESP_OK) s_status_date = (uint8_t)choice;
+    return err;
 }
-app_status_date_format_t app_settings_status_date_format(void){return (app_status_date_format_t)(s_status_date&7);}
-esp_err_t app_settings_set_status_date_format(app_status_date_format_t format) {
-    if((unsigned)format>=APP_STATUS_DATE_FORMAT_COUNT)return ESP_ERR_INVALID_ARG;
-    uint8_t value;esp_err_t err=status_date_read_current(&value);if(err!=ESP_OK)return err;
-    value=(value&0x80)|(uint8_t)format;
-    err=nvs_put_u8(NVS_KEY_STATUS_DATE,value);if(err==ESP_OK)s_status_date=value;return err;
+
+app_time_zone_t app_settings_time_zone(void) {
+    return atomic_load(&s_time_zone);
 }
-static void format_status_clock(time_t now,char *out,size_t capacity,bool show_date){
-    if(!out||!capacity)return;
-    snprintf(out,capacity,"--:--");
-    if(now<1704067200)return;
-    time_t china=now+8*3600;struct tm date;
-    if(!gmtime_r(&china,&date))return;
-    if(!show_date){strftime(out,capacity,"%H:%M",&date);return;}
-    switch(app_settings_status_date_format()){
-        case APP_STATUS_DATE_SLASH:strftime(out,capacity,"%Y/%m/%d %H:%M",&date);break;
-        case APP_STATUS_DATE_DOT:strftime(out,capacity,"%Y.%m.%d %H:%M",&date);break;
-        case APP_STATUS_DATE_MONTH_DAY:strftime(out,capacity,"%m-%d %H:%M",&date);break;
-        case APP_STATUS_DATE_MONTH_DAY_SLASH:strftime(out,capacity,"%m/%d %H:%M",&date);break;
-        default:strftime(out,capacity,"%Y-%m-%d %H:%M",&date);break;
+
+esp_err_t app_settings_set_time_zone(app_time_zone_t zone) {
+    if (!app_zone_valid(zone)) return ESP_ERR_INVALID_ARG;
+    char id[APP_ZONE_ID_SIZE];
+    app_zone_id(zone, id);
+    esp_err_t err = nvs_put_str(NVS_KEY_TIME_ZONE, id);
+    if (err == ESP_OK) atomic_store(&s_time_zone, zone);
+    return err;
+}
+
+static void format_status_clock(time_t now, char *out, size_t capacity, app_status_date_t choice) {
+    if (!out || !capacity) return;
+    snprintf(out, capacity, "--:--");
+    if (now < 1704067200) return;
+    struct tm date;
+    if (!app_zone_localtime(app_settings_time_zone(), now, &date)) return;
+    switch (choice) {
+    case APP_STATUS_DATE_HIDDEN:
+        strftime(out, capacity, "%H:%M", &date);
+        break;
+    case APP_STATUS_DATE_MONTH_DAY:
+        strftime(out, capacity, "%m-%d %H:%M", &date);
+        break;
+    case APP_STATUS_DATE_SHORT_YEAR:
+        strftime(out, capacity, "%y-%m-%d %H:%M", &date);
+        break;
+    case APP_STATUS_DATE_MONTH_ABBR: {
+        static const char *const months[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+        snprintf(out, capacity, "%s.%d %02d:%02d", months[date.tm_mon], date.tm_mday, date.tm_hour, date.tm_min);
+        break;
+    }
+    default:
+        strftime(out, capacity, "%Y-%m-%d %H:%M", &date);
+        break;
     }
 }
 
-void app_settings_format_status_clock(time_t now,char *out,size_t capacity){
-    format_status_clock(now,out,capacity,app_settings_status_show_date());
+void app_settings_format_status_clock(time_t now, char *out, size_t capacity) {
+    format_status_clock(now, out, capacity, app_settings_status_date());
 }
-void app_settings_format_status_clock_with_date(time_t now,char *out,size_t capacity){
-    format_status_clock(now,out,capacity,true);
+
+void app_settings_format_status_clock_with_date(time_t now, char *out, size_t capacity) {
+    format_status_clock(now, out, capacity, APP_STATUS_DATE_ISO);
 }
 
 const char* app_settings_font_path(void) {
@@ -861,10 +901,18 @@ void app_settings_begin_standard_font_setup(void) {
 
 first_setup_state_t app_settings_first_setup(void) { return s_first_setup; }
 
+bool app_settings_first_setup_pending(void) {
+    return s_first_setup == FIRST_SETUP_WELCOME || s_first_setup == FIRST_SETUP_TIME_ZONE ||
+           s_first_setup == FIRST_SETUP_NETWORK;
+}
+
 esp_err_t app_settings_set_first_setup(first_setup_state_t state) {
-    if (s_first_setup == FIRST_SETUP_NONE || state < s_first_setup || state > FIRST_SETUP_DONE)
+    if (state == s_first_setup && app_settings_first_setup_pending()) return ESP_OK;
+    // 旧种子和已完成标记保留原值，按流程判断合法转换。/ Keep old marker values and validate transitions by step.
+    if (!((s_first_setup == FIRST_SETUP_WELCOME && state == FIRST_SETUP_TIME_ZONE) ||
+          (s_first_setup == FIRST_SETUP_TIME_ZONE && state == FIRST_SETUP_NETWORK) ||
+          (s_first_setup == FIRST_SETUP_NETWORK && state == FIRST_SETUP_DONE)))
         return ESP_ERR_INVALID_STATE;
-    if (state == s_first_setup) return ESP_OK;
     esp_err_t err = settings_storage_put_u8(FIRST_SETUP_NS,FIRST_SETUP_KEY,(uint8_t)state);
     if (err == ESP_OK) s_first_setup = state;
     return err;
@@ -1044,6 +1092,18 @@ static uint32_t backup_date_checksum(const settings_backup_v1_t *backup,uint8_t 
     return (backup_checksum(backup)^value)*16777619u;
 }
 
+static char backup_version(const settings_backup_v1_t *backup) {
+    if (memcmp(backup->magic, "PICOSET", 7)) return 0;
+    char version = backup->magic[7];
+    return (version >= '1' && version <= '9') || (version >= 'A' && version <= 'C') ? version : 0;
+}
+
+static uint32_t backup_zone_checksum(const settings_backup_v1_t *backup, const char id[APP_ZONE_ID_SIZE]) {
+    uint32_t hash = backup_checksum(backup);
+    for (size_t i = 0; i < APP_ZONE_ID_SIZE; ++i) hash = (hash ^ (uint8_t)id[i]) * 16777619u;
+    return hash;
+}
+
 static void backup_seal(settings_backup_v1_t *backup) {
     uint32_t value = backup_checksum(backup);
     for (int i = 0; i < 4; ++i) backup->checksum[i] = (uint8_t)(value >> (i * 8));
@@ -1061,7 +1121,7 @@ static esp_err_t backup_save_to(const char *target, const char *temporary, const
     if(s_load_error!=ESP_OK)return s_load_error;
     if(s_wallpaper_load_error!=ESP_OK)return s_wallpaper_load_error;
     settings_backup_v1_t backup = {0};
-    memcpy(backup.magic, "PICOSETB", sizeof(backup.magic));
+    memcpy(backup.magic, "PICOSETC", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -1140,6 +1200,13 @@ static esp_err_t backup_save_to(const char *target, const char *temporary, const
     if(ok)ok=fwrite(&reader_prefs,1,sizeof(reader_prefs),file)==sizeof(reader_prefs)&&fwrite(reader_seal,1,4,file)==4;
     backup_erase_secret(&cloud, sizeof(cloud));
     backup_erase_secret(&wifi, sizeof(wifi));
+    char zone_id[APP_ZONE_ID_SIZE] = {0};
+    app_zone_id(app_settings_time_zone(), zone_id);
+    uint32_t zone_hash = backup_zone_checksum(&backup, zone_id);
+    uint8_t zone_seal[4];
+    for (int i = 0; i < 4; ++i) zone_seal[i] = (uint8_t)(zone_hash >> (8 * i));
+    if (ok) ok = fwrite(zone_id, 1, sizeof(zone_id), file) == sizeof(zone_id) &&
+                 fwrite(zone_seal, 1, sizeof(zone_seal), file) == sizeof(zone_seal);
     if (ok) ok = book_history_backup_write(file) == ESP_OK;
     if (ok) ok = fflush(file) == 0;
     if (ok) ok = fsync(fileno(file)) == 0;
@@ -1194,11 +1261,7 @@ static bool backup_valid(const settings_backup_v1_t *backup) {
     const uint8_t *f = backup->flags;
     uint32_t checksum = 0;
     for (int i = 0; i < 4; ++i) checksum |= (uint32_t)backup->checksum[i] << (i * 8);
-    if ((memcmp(backup->magic, "PICOSET1", 8) && memcmp(backup->magic, "PICOSET2", 8) &&
-         memcmp(backup->magic, "PICOSET3", 8) && memcmp(backup->magic, "PICOSET4", 8) &&
-         memcmp(backup->magic, "PICOSET5", 8) && memcmp(backup->magic, "PICOSET6", 8) &&
-         memcmp(backup->magic, "PICOSET7", 8) && memcmp(backup->magic, "PICOSET8", 8) && memcmp(backup->magic,"PICOSET9",8) && memcmp(backup->magic,"PICOSETA",8) && memcmp(backup->magic,"PICOSETB",8)) ||
-        checksum != backup_checksum(backup)) return false;
+    if (!backup_version(backup) || checksum != backup_checksum(backup)) return false;
     if (f[BK_SLEEP] > APP_SLEEP_OFF || f[BK_PICKUP] > 1 ||
         f[BK_SYS_SIZE] < 100 || f[BK_SYS_SIZE] > 200 || f[BK_SYS_SIZE] % 10 ||
         f[BK_SYS_CONTRAST] < 100 || f[BK_SYS_CONTRAST] > 140 || f[BK_SYS_CONTRAST] % 10 ||
@@ -1247,13 +1310,14 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
     FILE *file = fopen(source, "rb");
     if (!file) return ESP_ERR_NOT_FOUND;
     settings_backup_v1_t backup;
-    bool ok = fread(&backup, 1, sizeof(backup), file) == sizeof(backup);
+    bool ok = fread(&backup, 1, sizeof(backup), file) == sizeof(backup) && backup_valid(&backup);
+    const char version = ok ? backup_version(&backup) : 0;
     uint8_t indent = 2, rule_offset = 4, staged_shutdown = 0;
     settings_backup_profile_t profile = {.device_name = "Pico"};
     settings_backup_wifi_t wifi = {0};
     settings_backup_cloud_t cloud = {0};
     bool has_wifi = false;
-    if (ok && !memcmp(backup.magic, "PICOSET2", 8)) {
+    if (version == '2') {
         uint8_t extension[5];
         ok = fread(extension, 1, sizeof(extension), file) == sizeof(extension);
         if (ok) {
@@ -1262,7 +1326,7 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
             for (int i = 0; i < 4; ++i) stored |= (uint32_t)extension[i + 1] << (i * 8);
             ok = indent <= 3 && stored == backup_indent_checksum(&backup, indent);
         }
-    } else if (ok && !memcmp(backup.magic, "PICOSET3", 8)) {
+    } else if (version == '3') {
         uint8_t extension[6];
         ok = fread(extension, 1, sizeof(extension), file) == sizeof(extension);
         if (ok) {
@@ -1272,9 +1336,7 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
             ok = indent <= 3 && rule_offset <= 8 &&
                  stored == backup_rule_offset_checksum(&backup, indent, rule_offset);
         }
-    } else if (ok && (!memcmp(backup.magic, "PICOSET4", 8) || !memcmp(backup.magic, "PICOSET5", 8) ||
-                      !memcmp(backup.magic, "PICOSET6", 8) || !memcmp(backup.magic, "PICOSET7", 8) ||
-                      (!memcmp(backup.magic,"PICOSET8",8)||(!memcmp(backup.magic,"PICOSET9",8)||(!memcmp(backup.magic,"PICOSETA",8)||!memcmp(backup.magic,"PICOSETB",8)))))) {
+    } else if (version >= '4') {
         uint8_t extension[7];
         ok = fread(extension, 1, sizeof(extension), file) == sizeof(extension);
         if (ok) {
@@ -1284,8 +1346,7 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
             ok = indent <= 3 && rule_offset <= 8 && staged_shutdown <= 1 &&
                  stored == backup_shutdown_checksum(&backup, indent, rule_offset, staged_shutdown);
         }
-        if (ok && ( !memcmp(backup.magic, "PICOSET5", 8) || !memcmp(backup.magic, "PICOSET6", 8) ||
-                    !memcmp(backup.magic, "PICOSET7", 8) || (!memcmp(backup.magic,"PICOSET8",8)||(!memcmp(backup.magic,"PICOSET9",8)||(!memcmp(backup.magic,"PICOSETA",8)||!memcmp(backup.magic,"PICOSETB",8)))))) {
+        if (ok && version >= '5') {
             ok = fread(&profile, 1, sizeof(profile), file) == sizeof(profile);
             if (ok) {
                 uint32_t stored = 0;
@@ -1301,39 +1362,53 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
     }
     uint8_t status_date=s_status_date,idle_minutes=s_idle_sleep_minutes;
     reader_input_preferences_t reader_prefs={0};
-    if(memcmp(backup.magic,"PICOSETB",8)){
+    if (ok && version < 'B') {
         esp_err_t reader_load=reader_input_export_checked(&reader_prefs);
         if(reader_load!=ESP_OK){fclose(file);return reader_load;}
     }
     long history_position = -1;
-    has_wifi = ok && (!memcmp(backup.magic, "PICOSET7", 8) || (!memcmp(backup.magic,"PICOSET8",8)||(!memcmp(backup.magic,"PICOSET9",8)||(!memcmp(backup.magic,"PICOSETA",8)||!memcmp(backup.magic,"PICOSETB",8)))));
+    has_wifi = ok && version >= '7';
     if (has_wifi) ok = fread(&wifi, 1, sizeof(wifi), file) == sizeof(wifi) && backup_wifi_valid(&wifi);
-    bool has_cloud = ok && (!memcmp(backup.magic,"PICOSET8",8)||(!memcmp(backup.magic,"PICOSET9",8)||(!memcmp(backup.magic,"PICOSETA",8)||!memcmp(backup.magic,"PICOSETB",8))));
+    bool has_cloud = ok && version >= '8';
     if (has_cloud) ok = fread(&cloud, 1, sizeof(cloud), file) == sizeof(cloud) && backup_cloud_valid(&cloud);
-    if(ok && (!memcmp(backup.magic,"PICOSET9",8)||(!memcmp(backup.magic,"PICOSETA",8)||!memcmp(backup.magic,"PICOSETB",8)))){
-        uint8_t display[6]={0};bool with_idle=(!memcmp(backup.magic,"PICOSETA",8)||!memcmp(backup.magic,"PICOSETB",8));
+    if (ok && version >= '9') {
+        uint8_t display[6] = {0};
+        bool with_idle = version >= 'A';
         size_t size=with_idle?6:5,offset=with_idle?2:1;
         ok=fread(display,1,size,file)==size;
         if(ok){uint32_t hash=0;for(int i=0;i<4;++i)hash|=(uint32_t)display[i+offset]<<(i*8);
             uint32_t expected=backup_date_checksum(&backup,display[0]);
             if(with_idle)expected=(expected^display[1])*16777619u;
             ok=status_date_valid(display[0])&&(!with_idle||idle_sleep_valid(display[1]))&&hash==expected;
-            if(ok){status_date=display[0];if(with_idle)idle_minutes=display[1];}
+            if(ok){status_date=status_date_normalize(display[0]);if(with_idle)idle_minutes=display[1];}
         }
     }
-    bool has_reader=ok&&!memcmp(backup.magic,"PICOSETB",8);
+    bool has_reader = ok && version >= 'B';
     if(has_reader){
         uint8_t seal[4];ok=fread(&reader_prefs,1,sizeof(reader_prefs),file)==sizeof(reader_prefs)&&fread(seal,1,4,file)==4;
         if(ok){uint32_t hash=0;for(int i=0;i<4;++i)hash|=(uint32_t)seal[i]<<(8*i);ok=reader_input_preferences_valid(&reader_prefs)&&hash==backup_reader_checksum(&backup,&reader_prefs);}
     }
-    bool has_history = ok && (!memcmp(backup.magic, "PICOSET6", 8) ||
-                              !memcmp(backup.magic, "PICOSET7", 8) || (!memcmp(backup.magic,"PICOSET8",8)||(!memcmp(backup.magic,"PICOSET9",8)||(!memcmp(backup.magic,"PICOSETA",8)||!memcmp(backup.magic,"PICOSETB",8)))));
+    app_time_zone_t zone = app_settings_time_zone();
+    char zone_id[APP_ZONE_ID_SIZE] = {0};
+    const bool has_zone = version >= 'C';
+    if (ok && has_zone) {
+        uint8_t seal[4];
+        ok = fread(zone_id, 1, sizeof(zone_id), file) == sizeof(zone_id) &&
+             fread(seal, 1, sizeof(seal), file) == sizeof(seal);
+        if (ok) {
+            uint32_t hash = 0;
+            for (int i = 0; i < 4; ++i) hash |= (uint32_t)seal[i] << (8 * i);
+            ok = memchr(zone_id, 0, sizeof(zone_id)) && app_zone_parse(zone_id, &zone) &&
+                 hash == backup_zone_checksum(&backup, zone_id);
+        }
+    }
+    bool has_history = ok && version >= '6';
     if (has_history) {
         history_position = ftell(file);
         ok = history_position >= 0 && book_history_backup_validate(file);
     } else if (ok) ok = fgetc(file) == EOF && !ferror(file);
     if (fclose(file) != 0) ok = false;
-    if (!ok || !backup_valid(&backup)) {
+    if (!ok) {
         backup_erase_secret(&cloud, sizeof(cloud));
         backup_erase_secret(&wifi, sizeof(wifi));
         return ESP_ERR_INVALID_RESPONSE;
@@ -1383,6 +1458,7 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
     if (err == ESP_OK) err = apply_str(h, NVS_KEY_STATUS_SIGNATURE, profile.status_signature);
     if(err==ESP_OK)err=apply_u8(h,NVS_KEY_STATUS_DATE,status_date);
     if(err==ESP_OK)err=apply_u8(h,NVS_KEY_IDLE_SLEEP,idle_minutes);
+    if (err == ESP_OK && has_zone) err = apply_str(h, NVS_KEY_TIME_ZONE, zone_id);
     BACKUP_SET_U8(NVS_KEY_PICKUP, BK_PICKUP);
     BACKUP_SET_U8(NVS_KEY_SYS_SIZE, BK_SYS_SIZE);
     BACKUP_SET_U8(NVS_KEY_BOOK_PX, BK_BOOK_PX);
@@ -1447,6 +1523,7 @@ static esp_err_t backup_restore_from(const char *source, bool *mutated) {
     strlcpy(s_status_signature, profile.status_signature, sizeof(s_status_signature));
     s_status_date=status_date;
     s_idle_sleep_minutes=idle_minutes;
+    if (has_zone) atomic_store(&s_time_zone, zone);
     s_pickup_wake = f[BK_PICKUP];
     s_system_size = system_size_preset(f[BK_SYS_SIZE]);
     s_book_px = f[BK_BOOK_PX];

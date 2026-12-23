@@ -28,11 +28,14 @@ with tempfile.TemporaryDirectory(dir=root/'build',prefix='if-ui-isolated-') as t
     assert render('book-1',path='/sdcard/books/示例.txt')['pages']>1
     probe=render('font-probe',path='龘中文，。「」English!?');assert probe['font_text_covered']
     geometry=render('settings-0')['settings_geometry'];top,tab_y,_,_,row_h=geometry[:5]
-    for index,page in ((0,5),(2,19),(3,9),(6,20)):
+    for index,page in ((0,5),(2,19),(3,9),(6,38),(7,20)):
         y=top+row_h*index+row_h//2
         assert render('settings-0',events=f't,340,{y},340,{y}')['settings_page']==page
-    y=top+row_h*5+row_h//2
-    assert render('settings-0',events=f't,500,{tab_y},500,{tab_y};t,340,{y},340,{y}')['settings_page']==11
+    pager_y,rows=geometry[2:4]
+    page,row=divmod(7,rows)
+    y=top+row_h*row+row_h//2
+    switch=f't,500,{tab_y},500,{tab_y}' + f';t,620,{pager_y},620,{pager_y}'*page
+    assert render('settings-0',events=f'{switch};t,340,{y},340,{y}')['settings_page']==11
     assert render('settings-4')['settings_page']==0
     assert not any(f'settings-{i}' in VIEWS for i in (15,16,17,18))
     for retired in (15,16,17,18):assert render(f'settings-{retired}')['settings_page']==0

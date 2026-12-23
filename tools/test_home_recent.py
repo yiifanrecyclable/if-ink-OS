@@ -68,11 +68,14 @@ static char s_cached_books_dir[128],s_cached_last_path[BOOK_STORE_PATH_MAX];
 static uint32_t s_reading_days[30];
 static bool s_reading_days_valid;
 static uint32_t s_reading_end_day;
+static int64_t s_home_date_due_ms;
+static uint32_t current_day=1;
+static uint32_t book_reading_local_day(void){return current_day;}
 static int s_cover_next,scans,refreshes,probes;
 static bool card_mounted = true, replace_during_scan;
 static uint32_t media_epoch = 1;
 static char latest[BOOK_STORE_PATH_MAX];
-static bool book_reading_recent_days(uint32_t *out,uint32_t *end){(void)out;*end=1;return true;}
+static bool book_reading_recent_days(uint32_t *out,uint32_t *end){(void)out;*end=current_day;return current_day!=0;}
 static esp_err_t read_pico_sd_get_info(read_pico_sd_info_t *out){
     *out=(read_pico_sd_info_t){.present=true,.mounted=card_mounted};
     return card_mounted ? ESP_OK : ESP_ERR_NOT_FINISHED;
@@ -122,7 +125,7 @@ static int book_progress_snapshot_list(bool (*cb)(const char*,const book_progres
 UNIT += "\n".join(function(name) for name in ("recent_document_current", "insert_recent_document", "consider_document",
                                              "apply_recent_progress_change", "refresh_recent_documents")) + "\n"
 UNIT += "\n".join(function(name) for name in ("remember_scan_state","prepare_home_books","on_enter",
-                                             "advance_home_entry","finish_home_entry","app_dashboard_prepare_wake"))
+                                             "advance_home_entry","finish_home_entry","app_dashboard_prepare_wake","refresh_home_date"))
 UNIT += function("home_heatmap_cell_month") + "\n" + function("home_heatmap_row_month") + "\n"
 UNIT += function("home_heatmap_history_index") + "\n" + function("home_heatmap_gray")
 UNIT += r'''
@@ -236,6 +239,14 @@ int main(void){
     assert(s_home_load==HOME_BOOKS&&scans==before_scans&&!cover_probes);
     app_dashboard_prepare_wake(now_us+2500000);
     assert(s_home_load==HOME_READY&&s_home_prepared_once&&scans==before_scans+1&&cover_probes==1);
+    const int rolls=banners;
+    s_home_date_due_ms=1000;
+    current_day=2;
+    assert(!refresh_home_date(999)&&s_reading_end_day==1);
+    assert(refresh_home_date(1000)&&s_reading_end_day==2&&banners==rolls+1);
+    assert(!refresh_home_date(2000)&&banners==rolls+1);
+    current_day=1;
+    assert(refresh_home_date(3000)&&s_reading_end_day==1&&banners==rolls+2);
     puts("home_heatmap: calendar boundaries, future dates and all six target scales passed");
     puts("home_recent: stable mount skips duplicate scan, pending or changed media defers, and latest book changes still rescan");
 }

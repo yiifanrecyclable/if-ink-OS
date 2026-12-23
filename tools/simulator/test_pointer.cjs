@@ -19,6 +19,7 @@ function preview(zoom=false){
     setPointerCapture:id=>captures.add(id),hasPointerCapture:id=>captures.has(id),
     releasePointerCapture:id=>{captures.delete(id);canvas.onlostpointercapture?.({pointerId:id})}};
   vm.runInNewContext(handlers,{canvas,state:{document_zoom:zoom},busy:false,polling:false,
+    document:{getElementById:id=>{assert.equal(id,'middle');return {}}},
     Date:{now:()=>now},Math,send:data=>{sent.push({...data});return Promise.resolve()},
     setTimeout:(fn,ms)=>{const id=++nextId;timers.set(id,{fn,at:now+ms});return id},
     clearTimeout:id=>timers.delete(id),window:{addEventListener:(kind,fn)=>listeners[kind]=fn}});

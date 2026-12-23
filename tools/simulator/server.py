@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -27,6 +28,8 @@ STORES = {"nvs":BUILD/"nvs","vfs":BUILD/"vfs","card":CARD}
 FIXTURES = HERE / "fixtures"
 MAX_INPUT = 256 * 1024
 LOCK = threading.RLock()
+# 新进程也要让浏览器刷新帧编号和页面列表。/ A new process must also refresh the browser's frame counter and view menu.
+WEB_SESSION = str(time.time_ns()).encode("ascii")
 DEMO_HISTORY = [0, 5, 25, 0, 50, 120, 70, 15, 0, 40, 80, 0, 95, 130, 20, 60, 0, 30, 75, 105, 5, 0, 90, 0, 15, 30, 60, 90, 120, 45]
 
 
@@ -68,6 +71,7 @@ class Preview:
         self.file_notice_key=None
         self.file_notice_due=0
         self.excerpt_notice_due=0
+        self.ble_pager_due=0
         self.render()
 
     def documents(self, cloud=False):
@@ -87,6 +91,8 @@ class Preview:
         inputs.extend((ROOT/'main/book').glob('*.c'))
         inputs.extend((ROOT/'main/book').glob('*.h'))
         inputs.extend((HERE/'include').rglob('*.h'))
+        inputs.extend((ROOT/'components/read_pico_ble_pager').glob('pager_hid.*'))
+        inputs.append(ROOT/'components/read_pico_ble_pager/include/read_pico_ble_pager.h')
         inputs.append(HERE/'hardware.c')
         inputs.extend([HERE/'nvs.c',HERE/'replay.h'])
         inputs.extend((ROOT/'main/ui').glob('*.c'))
@@ -99,6 +105,7 @@ class Preview:
         inputs.extend((ROOT/'main/power').glob('*'))
         inputs.extend((HERE/'vendor/cjson').glob('*'))
         inputs.extend((ROOT/'main/assets').glob('*.h'))
+        inputs.extend((ROOT/'main').glob('time_zone*'))
         inputs.extend([ROOT/'main/settings.c',ROOT/'main/settings.h',ROOT/'main/wallpaper_preferences.c',ROOT/'main/wallpaper_preferences.h',ROOT/'main/font/ui_font.c',ROOT/'components/md4c/md4c.c',ROOT/'components/md4c/md4c.h'])
         return hashlib.sha256("|".join(f"{p}:{p.stat().st_mtime_ns}" for p in inputs).encode()).hexdigest()
 
@@ -179,6 +186,8 @@ class Preview:
         if not cloud:
             mask = view.get('mask', 0)
         aux = self.state.get('root_page', 0) if self.state['root_view'] else self.state['page']
+        if native == 'book-10' and self.state.get('book_intro_from_home'):
+            aux = -2
         px = self.state.get('root_px', self.state['px']) if self.state['root_view'] else self.state['px']
         if native == 'settings-40':
             aux = self.state.get('cloud_page', 0)
@@ -198,9 +207,8 @@ class Preview:
         if self.state['events'] and native!='cloud-0':
             self.restore_origin()
         backup_input=None
-        process_env=None
+        process_env={**os.environ,'PICO_SIM_BLE_PAGER_LINKED':'1'}
         if native.startswith('settings-') and self.state['screen']=='settings-11' and self.state['events']:
-            import os
             last_event=self.state['events'][-1].split(',')
             if last_event[0]=='t' and len(last_event)==5:
                 x0,y0,x1,y1=map(int,last_event[1:])
@@ -215,19 +223,16 @@ class Preview:
                     snapshot=self.cloud.snapshot()
                     credentials={'folder':snapshot['folder'],'account':snapshot['account'],'password':''}
                 backup_input=json.dumps(credentials,ensure_ascii=False)
-                process_env={**os.environ,'PICO_SIM_CLOUD_BACKUP_INPUT':'1'}
+                process_env['PICO_SIM_CLOUD_BACKUP_INPUT']='1'
         if native.startswith('settings-'):
-            import os
-            process_env={**(process_env or os.environ),'PICO_SIM_BATTERY_DEMO':'1'}
+            process_env['PICO_SIM_BATTERY_DEMO']='1'
             if native in ('settings-20', 'settings-40'):
                 process_env['PICO_SIM_LIVE_NUTSTORE_PICKER'] = '1'
         if native == 'onedrive-0':
-            import os
-            process_env = {**(process_env or os.environ), 'PICO_SIM_ONEDRIVE_LINKED':'1'}
+            process_env['PICO_SIM_ONEDRIVE_LINKED']='1'
         if native.startswith('files-'):
-            import os
             modes=self.state.get('root_grid_modes',0) if self.state['root_view'] else self.state.get('files_grid_modes',0)
-            process_env={**(process_env or os.environ),'PICO_SIM_FILES_GRID':str(modes)}
+            process_env['PICO_SIM_FILES_GRID']=str(modes)
             initial_page=self.state.get('root_files_page',0) if self.state['root_view'] else (self.state.get('files_resume') or {}).get('page',0)
             process_env['PICO_SIM_FILES_PAGE']=str(initial_page)
             entry=(self.state.get('files_resume') or {}).get('storage_entry','')
@@ -239,6 +244,13 @@ class Preview:
         if result.returncode:
             raise ValueError("界面渲染失败；测试图书可能已被删除，请改选其他图书")
         info = json.loads(result.stdout)
+        pager = info.get('ble_pager', {})
+        self.state['ble_pager'] = pager
+        if info.get('settings_page') == 38 and (pager.get('scanning') or pager.get('connecting')):
+            if not self.ble_pager_due:
+                self.ble_pager_due = time.monotonic() + 0.9
+        else:
+            self.ble_pager_due = 0
         if native.startswith('files-'):
             self.state['files_grid_modes']=info.get('files_grid_modes',0)
             self.state['files_grid']=info.get('files_grid',0)
@@ -280,7 +292,8 @@ class Preview:
             if route==3 and info.get('dictionary_setup',[0,0])[1]:target='settings-34'
             if route==6 and not self.cloud.snapshot()['busy']:self.cloud.start()
             if route == 1 and info.get('book_path'):
-                target = 'reader'
+                book = info['book_path'].lower().endswith(('.epub', '.txt'))
+                target = 'book-intro' if native == 'baseline-home' and book else 'reader'
             elif route == 4 and info.get('image_path'):
                 target='image-view';self.state['image_path']=info['image_path']
                 if native.startswith('files-'):
@@ -293,7 +306,8 @@ class Preview:
             # 跨页面指定文件沿用固件保存的阅读位置，其他页面仍从第一页开始。
             # File-open routes resume production progress; other pages still start on their first page.
             resume = route == 1 and bool(info.get('book_path'))
-            self.state.update(screen=target, events=[], root_view=None, page=-1 if resume else 0)
+            self.state['book_intro_from_home'] = target == 'book-intro'
+            self.state.update(screen=target, events=[], root_view=None, page=-2 if target == 'book-intro' else -1 if resume else 0)
             self.replay_origin=None
             return self.render()
         if native=='cloud-0':
@@ -398,6 +412,11 @@ class Preview:
                 if self.state.get('root_view'):
                     self.state['events'].append('w,1600,0,0,0')
                     self.render()
+            if self.ble_pager_due and time.monotonic() >= self.ble_pager_due:
+                self.ble_pager_due = 0
+                if self.state['screen'] == 'settings-38' and self.state.get('root_view'):
+                    self.state['events'].append('n,900,0,0,0')
+                    self.render()
             current=self.sources_signature()
             if current != self.signature and current!=self.failed_signature:
                 self.render()
@@ -407,7 +426,7 @@ class Preview:
             print(f"preview refresh failed: {exc}", flush=True)
         return {**self.state, 'cloud_state':self.cloud.snapshot(), "books": self.documents(), "cloud": self.documents(True),
                 'views':list(VIEWS.values()),'view_label':VIEWS.get(self.state['screen'],{}).get('label','Markdown阅读'),
-                'web_version':hashlib.sha256((HERE/'index.html').read_bytes()).hexdigest()[:12],
+                'web_version':hashlib.sha256(WEB_SESSION + (HERE/'index.html').read_bytes()).hexdigest()[:12],
                 "baseline": "0.3.3-rc58", "width": 684, "height": 1216,
                 "cloud_mode": "readonly-webdav"}
 
@@ -445,11 +464,18 @@ class Preview:
                 self.cloud.dismiss_folder_picker()
             if self.cloud.snapshot()['busy'] and key!='cloud-sync':
                 self.cloud.request_cancel();self.cloud_pending_view=key;self.render();return self.snapshot()
-            self.state.update(screen=key,page=0,scroll=0,events=[],root_view=None,files_resume=None)
+            self.state.update(screen=key,page=0,scroll=0,events=[],root_view=None,files_resume=None,book_intro_from_home=False)
             if key=='cloud-sync' and not self.cloud.snapshot()['busy']:self.cloud.start()
-        elif action in ('gesture','key'):
+        elif action in ('gesture','key','pager-key'):
             screen=self.state['screen']
-            if action=='key':
+            if action=='pager-key':
+                button=data.get('button')
+                if type(button) is not int or button not in (0,1):
+                    raise ValueError('翻页器按键无效')
+                if screen!='settings-38' and not screen.startswith('reader'):
+                    raise ValueError('请先进入翻页器设置或阅读界面')
+                event=f'j,{button},0,0,0'
+            elif action=='key':
                 key=data.get('key')
                 if type(key) is not int or not 0<=key<=2:raise ValueError('按键无效')
                 held = data.get('held', False)

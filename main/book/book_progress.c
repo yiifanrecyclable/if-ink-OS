@@ -220,7 +220,8 @@ esp_err_t book_progress_copy_for_move(const char *source,const char *target,uint
     return warn_error(err);
 }
 
-esp_err_t book_progress_save_with_sequence(const char* path, const book_progress_t* progress, uint32_t* sequence_out) {
+static esp_err_t write_position(const char *path, const book_progress_t *progress,
+                                uint32_t *sequence_out, bool restart) {
     if (!path_valid(path) || progress == NULL || !book_text_size_valid(progress->px) ||
         progress->pct > 100) return ESP_ERR_INVALID_ARG;
     uint8_t data[RECORD_CAP] = {'R', 'P', 'B', 2};
@@ -251,11 +252,24 @@ esp_err_t book_progress_save_with_sequence(const char* path, const book_progress
     if (err == ESP_OK) err = progress_kv_set_u32(h, "seq", ++sequence);
     if (err == ESP_OK) err = progress_kv_commit(h);
     put32(data + 16, sequence);
-    if (err == ESP_OK) err = progress_kv_set_blob(h, key, data, HEADER_SIZE + path_len);
-    if (err == ESP_OK) err = progress_kv_commit(h);
+    if (err == ESP_OK && restart) {
+        // 已同步并验证的新槽在 rename 成功时生效。/ The synced and verified slot becomes active when rename succeeds.
+        err = progress_kv_set_blob_staged(h, key, data, HEADER_SIZE + path_len);
+    } else if (err == ESP_OK) {
+        err = progress_kv_set_blob(h, key, data, HEADER_SIZE + path_len);
+        if (err == ESP_OK) err = progress_kv_commit(h);
+    }
     progress_kv_close(h);
     if (err == ESP_OK && sequence_out) *sequence_out = sequence;
     return warn_error(err);
+}
+
+esp_err_t book_progress_save_with_sequence(const char *path, const book_progress_t *progress, uint32_t *sequence_out) {
+    return write_position(path, progress, sequence_out, false);
+}
+
+esp_err_t book_progress_restart(const char *path, const book_progress_t *progress, uint32_t *sequence_out) {
+    return write_position(path, progress, sequence_out, true);
 }
 
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress) {

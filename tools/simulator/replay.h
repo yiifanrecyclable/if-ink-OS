@@ -29,6 +29,11 @@ static void simulator_replay(app_ctx_t *ctx,
             SIM_REPLAY_SHORTCUT(ctx,(int)x);
 #endif
         }
+        else if(type=='j'){
+#ifdef SIM_REPLAY_PAGER
+            SIM_REPLAY_PAGER(ctx,x);
+#endif
+        }
         else if(type=='k'){if(key)key(ctx,x);}
         else if(type=='K'){
 #ifdef SIM_REPLAY_KEY_LONG

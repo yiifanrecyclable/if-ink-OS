@@ -5,7 +5,7 @@ from pathlib import Path
 import re, subprocess, tempfile
 R=Path(__file__).resolve().parents[1]
 book=(R/'main/apps/app_book.c').read_text()
-kit=(R/'main/ui/ui_kit.c').read_text()
+cover_frame=(R/'main/ui/ui_book_cover.c').read_text()
 epd=(R/'components/epdiy/src/epdiy.c').read_text()
 def function(src,name):
  m=re.search(r'^(?:static )?[^\n]*\b'+name+r'\([^;{}]*\)\s*\{',src,re.M);assert m,name
@@ -66,8 +66,9 @@ void epd_draw_pixel(int x,int y,uint8_t c,uint8_t *fb){
  physical_draw_pixel(x,y,c,fb);
 }
 '''
-for n in ['epd_draw_hline','epd_draw_vline','epd_fill_rect','epd_fill_circle_helper']:unit+=function(epd,n)
-for n in ['ui_gray_level','clamp_radius','draw_arc','ui_draw_round_rect','ui_fill_round_rect']:unit+=function(kit,n)
+for n in ['epd_draw_hline','epd_draw_vline','epd_fill_rect']:unit+=function(epd,n)
+for n in ['ui_book_cover_radius','draw_cover_frame','ui_book_cover_frame']:
+ unit+=function(cover_frame,n)
 unit+=(R/'main/ui/ui_image_dither.c').read_text().replace('#include "ui_image_dither.h"','')
 for n in ['shelf_grid_side','shelf_list_step','shelf_rows','shelf_cell_height','row_rect','shelf_cover_height','shelf_cover_top','shelf_caption_width','shelf_image_rect','draw_shelf_cover','render_shelf_cover']:unit+=function(book,n)
 pending=function(book,'shelf_cover_tick')

@@ -69,7 +69,7 @@ static bool hexkey(const char *k,char prefix,size_t count){
 bool record_store_content_key(const char *s,const char *k){
     if(!s||!k)return false;
     if(!strcmp(s,"rp_books"))return hexkey(k,'b',10)||!strcmp(k,"seq")||!strcmp(k,"last");
-    if(!strcmp(s,"rp_ticket"))return !strcmp(k,"stats")||!strcmp(k,"heatmap");
+    if(!strcmp(s,"rp_ticket"))return !strcmp(k,"stats")||!strcmp(k,"heatmap")||hexkey(k,'d',10);
     if(!strcmp(s,"rp_marks"))return hexkey(k,'m',10)||hexkey(k,'v',10);
     if(!strcmp(s,"rp_favs"))return hexkey(k,'f',10);
     if(!strcmp(s,"rp_titles"))return hexkey(k,'t',10);

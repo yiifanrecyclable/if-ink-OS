@@ -71,6 +71,8 @@ esp_err_t book_progress_list(book_progress_visit_fn visit, void* ctx);
 /// Save v2 progress, replacing input last_open_s with a reserved persistent sequence; paths up to 287 bytes, reject collision overwrites.
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress);
 /// 保存并在成功时返回实际提交的序号。/ Save and return the committed sequence on success.
+/// 重读位置先核验再替换旧记录。/ Verify the restart position before replacing active progress.
+esp_err_t book_progress_restart(const char *path, const book_progress_t *progress, uint32_t *sequence_out);
 esp_err_t book_progress_save_with_sequence(const char* path, const book_progress_t* progress, uint32_t* sequence_out);
 /// 复制进度并更新匹配的续读入口；调用方随后清理旧路径。/ Copy progress and retarget matching resume before the caller retires the source.
 esp_err_t book_progress_copy_for_move(const char *source,const char *target,uint32_t size);

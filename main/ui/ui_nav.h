@@ -14,6 +14,7 @@
 // 分页触区与导航栏间留出安全间隔。/ Leave a safe gap between pagination targets and navigation.
 #define UI_NAV_PAGER_TOP (UI_NAV_TOP - 88)
 #define UI_NAV_SHADOW_DEPTH 7
+uint8_t ui_nav_shadow_gray(int step);
 #define UI_NAV_ACTIVE_GRAY 0x44
 #define UI_NAV_INACTIVE_GRAY 0xcc
 #define UI_NAV_INACTIVE_INK 0x77
@@ -51,6 +52,8 @@ int ui_nav_action_height(void);
 ui_action_card_t ui_nav_action_card(int extra_height);
 EpdRect ui_nav_action_button(int index, int count);
 void ui_nav_draw_action_card(uint8_t *fb, ui_action_card_t card);
+/// 淡显背景时保留选区的原始灰度。/ Preserve the focused area's tones when dimming the background.
+void ui_nav_draw_action_card_focused(uint8_t *fb, ui_action_card_t card, EpdRect focus);
 void ui_nav_draw_action_row(uint8_t *fb, const char *const *labels, int count);
 /// 绘制设置页与状态栏共用的 WiFi 标志。/ Draw the WiFi mark shared by Settings and the status bar.
 void ui_nav_wifi_icon(uint8_t *fb, int cx, int cy, int size, uint8_t gray);

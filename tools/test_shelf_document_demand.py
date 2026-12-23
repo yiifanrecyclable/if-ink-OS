@@ -21,7 +21,7 @@ unit=r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum {SHELF,READING,TOC,MANAGE,SEARCH=6,EDIT,DOCUMENTS};
+enum {SHELF,READING,TOC,MANAGE,SEARCH=6,EDIT,DOCUMENTS,BOOK_INTRO=10};
 enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,ESP_OK=0,ESP_ERR_NOT_FINISHED=8,READER_PANEL_NONE=0};
 typedef int app_redraw_t;
 typedef int esp_err_t;
@@ -67,7 +67,7 @@ static char s_document_message[64];
 static bool s_shelf_paged,s_shelf_disk_valid;
 static bool s_scan_pending,s_document_mode,s_document_delete_confirm,s_document_clear_confirm,s_document_menu;
 static bool s_requested_open_home,s_reader_return_home,open_ok=true;
-static char s_requested_open[288];
+static char s_requested_open[288],s_message[64]="Cannot read book";
 static int read_pico_sd_get_info(read_pico_sd_info_t *p){(void)p;return probes;}
 static void scan_shelf(app_ctx_t *c){(void)c;++shelves;}
 static void scan_documents(app_ctx_t *c){
@@ -80,6 +80,16 @@ static void scan_documents(app_ctx_t *c){
  }
 }
 static bool open_book(app_ctx_t *c,const char *p){(void)c;assert(p[0]);++opens;if(open_ok)s_view=READING;return open_ok;}
+static bool book_intro_eligible(const char *path) {
+ const char *ext=strrchr(path,'.');
+ return ext&&(!strcmp(ext,".txt")||!strcmp(ext,".epub"));
+}
+static bool book_intro_begin(const char *path,const void *entry,bool from_home) {
+ assert(book_intro_eligible(path)&&!entry&&from_home);
+ if(open_ok)s_view=BOOK_INTRO;
+ return open_ok;
+}
+static void ui_nav_notice_show(const char *message,int64_t now){assert(message[0]&&now>0);}
 static void copy_text(char *d,size_t n,const char *s){snprintf(d,n,"%s",s);}
 static void clear_content_search(app_ctx_t *c){(void)c;++clears;}
 static void track_reading_stats(app_ctx_t *c){(void)c;}
@@ -156,6 +166,10 @@ int main(void){
  strcpy(s_path,s_documents[0].path);s_file_size=17;
  assert(reader_return(&c,false)==APP_REDRAW_PAGE&&s_view==DOCUMENTS&&documents==1&&c.leaf==0&&saves==1);
  assert(progress_reads==1&&document_sorts==1&&s_documents[0].size==17);
+ reset(SHELF);c.home=0;strcpy(s_requested_open,"/sdcard/books/from-home.epub");s_requested_open_home=true;
+ assert(open_requested_book(&c)&&s_view==BOOK_INTRO&&!opens&&!s_requested_open[0]);
+ reset(SHELF);strcpy(s_requested_open,"/sdcard/books/from-sleep.epub");
+ assert(open_requested_book(&c)&&s_view==READING&&opens==1);
  reset(READING);assert(reader_return(&c,false)==APP_REDRAW_PAGE&&s_view==SHELF&&returns==1&&!documents);
  discard_document_cache();
  puts("PASS loading frame before directory work, warm reuse, incremental imports, unknown and media reconciliation, and one-record reader return");

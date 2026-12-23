@@ -26,6 +26,7 @@ esp_err_t progress_kv_get_blob(progress_kv_handle_t h, const char *key, void *ou
 esp_err_t progress_kv_get_str(progress_kv_handle_t h, const char *key, char *out, size_t *len);
 esp_err_t progress_kv_get_u32(progress_kv_handle_t h, const char *key, uint32_t *out);
 esp_err_t progress_kv_set_blob(progress_kv_handle_t h, const char *key, const void *data, size_t len);
+esp_err_t progress_kv_set_blob_staged(progress_kv_handle_t h, const char *key, const void *data, size_t len);
 esp_err_t progress_kv_set_str(progress_kv_handle_t h, const char *key, const char *data);
 esp_err_t progress_kv_set_u32(progress_kv_handle_t h, const char *key, uint32_t data);
 esp_err_t progress_kv_erase_key(progress_kv_handle_t h, const char *key);

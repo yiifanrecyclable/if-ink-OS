@@ -8,13 +8,18 @@ add('baseline-home','首页','主界面','baseline-home')
 add('settings-31','Banner 背景','设置子页','settings-31')
 add('documents','内容 · 文档','主界面','book-8')
 add('book-0','内容 · 图书','主界面','book-0')
+add('book-intro','阅读前导页','阅读','book-10')
 add('files-home','应用','主界面','files-0',aux=-1)
 add('reading-excerpts','阅读摘录','应用','book-9')
 add('settings-0','设置','主界面','settings-0')
 add('cloud-sync','坚果云同步','同步','cloud-0')
 add('onedrive-sync','OneDrive','同步','onedrive-0')
 add('settings-36','OneDrive','设置子页','settings-36')
+add('settings-38','蓝牙翻页器','设置子页','settings-38')
 add('settings-40','默认文件夹','设置子页','settings-40')
+add('settings-42','时区','设置子页','settings-42')
+add('settings-43','时区 · 城市列表','设置子页','settings-43')
+add('settings-44','固定 UTC 偏移','设置子页','settings-44')
 for n,name in enumerate(('WiFi','日期与时间','手动设置时间',None,'系统文字',None,None,None,'锁屏壁纸','预览壁纸','保存与恢复','本地升级','BOOT刷机','关机与休眠',None,None,None,None,'文字编辑','坚果云同步'),1):
     if name is None:continue
     add(f'settings-{n}',name,'设置子页',f'settings-{n}')
@@ -62,7 +67,6 @@ add("settings-23","首页文字编辑","设置子页","settings-23")
 
 add("settings-24","电池管理","设置子页","settings-24")
 
-add("settings-25","状态栏日期格式","设置子页","settings-25")
 
 add("settings-26","自动休眠","设置子页","settings-26")
 

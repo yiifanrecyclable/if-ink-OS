@@ -34,11 +34,9 @@ int simulator_home_geometry(int item) {
 int simulator_home_cover_geometry(unsigned part) {
  home_book_t *item=s_current.path[0]?&s_current:&s_recent[0];
  if(!item->path[0])return 0;
- home_geometry_t g=home_geometry();unsigned pct=item->has_progress?item->progress.pct:0;if(pct>100)pct=100;
+ home_geometry_t g=home_geometry();
  recent_title_layout_t title=recent_title_layout(item->title,172);
- char detail[48];snprintf(detail,sizeof(detail),"阅读进度%u%%",pct);
- recent_title_layout_t caption=recent_title_layout_role(detail,172,UI_TEXT_CAPTION,2);
- EpdRect image=home_cover_rect(item,home_cover_slot(g,title.count*title.line_height,caption.count*caption.line_height));
+ EpdRect image=home_cover_rect(item,home_cover_slot(g,title.count*title.line_height,ui_text_line_height(UI_TEXT_CAPTION)));
  const int values[]={image.x,image.y,image.width,image.height,(int)item->cover_width,(int)item->cover_height};
  return part<6?values[part]:0;
 }

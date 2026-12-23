@@ -12,6 +12,10 @@ void progress_kv_close(progress_kv_handle_t h){nvs_close(h.legacy);}
 esp_err_t progress_kv_get_blob(progress_kv_handle_t h,const char*k,void*p,size_t*n){return nvs_get_blob(h.legacy,k,p,n);}
 esp_err_t progress_kv_set_blob(progress_kv_handle_t h,const char*k,const void*p,size_t n){return nvs_set_blob(h.legacy,k,p,n);}
 esp_err_t progress_kv_get_str(progress_kv_handle_t h,const char*k,char*p,size_t*n){return nvs_get_str(h.legacy,k,p,n);}
+esp_err_t progress_kv_set_blob_staged(progress_kv_handle_t h, const char *key, const void *data, size_t n) {
+    esp_err_t err = progress_kv_set_blob(h, key, data, n);
+    return err == ESP_OK ? progress_kv_commit(h) : err;
+}
 esp_err_t progress_kv_set_str(progress_kv_handle_t h,const char*k,const char*p){return nvs_set_str(h.legacy,k,p);}
 esp_err_t progress_kv_get_u32(progress_kv_handle_t h,const char*k,uint32_t*p){return nvs_get_u32(h.legacy,k,p);}
 esp_err_t progress_kv_set_u32(progress_kv_handle_t h,const char*k,uint32_t p){return nvs_set_u32(h.legacy,k,p);}

@@ -5,7 +5,7 @@ import re,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 source=(ROOT/'main/settings.c').read_text()
 def function(name):
-    start=re.search(r'^(?:static )?(?:esp_err_t|bool|void) '+name+r'\([^;]*?\)\s*\{',source,re.M).start()
+    start=re.search(r'^(?:static )?(?:esp_err_t|bool|void|uint8_t) '+name+r'\([^;]*?\)\s*\{',source,re.M).start()
     at=source.index('{',start);depth=1;end=at+1
     while depth:
         if source[end]=='{':depth+=1
@@ -31,7 +31,7 @@ static bool wallpaper_card_ready(void){return false;}
 void app_settings_wallpaper_media_ready(void){}
 esp_err_t wallpaper_preferences_save(const wallpaper_preferences_t *value){(void)value;assert(false);return ESP_FAIL;}
 '''+macros+'\n'
-for name in ('idle_sleep_valid','status_date_valid','settings_result','settings_u8_valid','settings_read_u8','settings_read_str','nvs_put_u8','status_date_read_current','app_settings_set_status_show_date','app_settings_set_status_date_format','wallpaper_store','app_settings_save_wallpaper_path','restore_verify_u8','restore_verify_str','app_settings_note_wallpaper'):
+for name in ('idle_sleep_valid','status_date_valid','settings_result','settings_u8_valid','settings_read_u8','settings_read_str','nvs_put_u8','status_date_normalize','app_settings_set_status_date','wallpaper_store','app_settings_save_wallpaper_path','restore_verify_u8','restore_verify_str','app_settings_note_wallpaper'):
     code+=function(name)
 code+='''
 static void reset_faults(void){fail_open=fail_read=fail_set=fail_commit=fail_readback=corrupt_readback=wrote=false;}
@@ -51,11 +51,14 @@ int main(void){
     assert(settings_u8_valid(NVS_KEY_BOOK_PX,100));
     nvs_handle_t h;assert(nvs_open(NVS_NS,NVS_READWRITE,&h)==ESP_OK);assert(nvs_set_str(h,NVS_KEY_AVATAR,"/private/no.png")==ESP_OK);
     char text[288];size_t size=sizeof(text);s_load_error=ESP_OK;assert(settings_read_str(h,NVS_KEY_AVATAR,text,&size)==ESP_ERR_INVALID_RESPONSE&&s_load_error==ESP_ERR_INVALID_RESPONSE);nvs_close(h);
-    assert(settings_storage_put_u8(NVS_NS,NVS_KEY_STATUS_DATE,0x82)==ESP_OK);s_status_date=0;
-    assert(app_settings_set_status_date_format(APP_STATUS_DATE_MONTH_DAY_SLASH)==ESP_OK&&s_status_date==0x84);
-    s_status_date=0;assert(app_settings_set_status_show_date(true)==ESP_OK&&s_status_date==4);
-    int before=writes;fail_read=true;assert(app_settings_set_status_show_date(false)==ESP_FAIL&&writes==before);reset_faults();
-    assert(settings_storage_put_u8(NVS_NS,NVS_KEY_STATUS_DATE,7)==ESP_OK);before=writes;assert(app_settings_set_status_date_format(APP_STATUS_DATE_ISO)==ESP_ERR_INVALID_RESPONSE&&writes==before);
+    assert(status_date_normalize(0x82)==APP_STATUS_DATE_HIDDEN);
+    assert(status_date_normalize(1)==APP_STATUS_DATE_ISO&&status_date_normalize(2)==APP_STATUS_DATE_ISO);
+    assert(status_date_normalize(4)==APP_STATUS_DATE_MONTH_DAY);
+    assert(app_settings_set_status_date(APP_STATUS_DATE_MONTH_ABBR)==ESP_OK&&s_status_date==APP_STATUS_DATE_MONTH_ABBR);
+    int before=writes;fail_set=true;assert(app_settings_set_status_date(APP_STATUS_DATE_HIDDEN)==ESP_FAIL&&writes==before);reset_faults();
+    assert(s_status_date==APP_STATUS_DATE_MONTH_ABBR);
+    assert(app_settings_set_status_date((app_status_date_t)7)==ESP_ERR_INVALID_ARG&&writes==before);
+    assert(settings_storage_put_u8(NVS_NS,NVS_KEY_STATUS_DATE,7)==ESP_OK);
     assert(app_settings_save_wallpaper_path("/sdcard/old.png")==ESP_OK);before=writes;fail_set=true;
     assert(app_settings_save_wallpaper_path("/sdcard/new.png")==ESP_FAIL&&writes==before&&!strcmp(s_wallpaper,"/sdcard/old.png"));reset_faults();
     fail_commit=true;assert(app_settings_save_wallpaper_path("/sdcard/new.png")==ESP_FAIL&&writes==before+1&&!strcmp(s_wallpaper,"/sdcard/old.png"));reset_faults();
@@ -66,7 +69,7 @@ int main(void){
     assert(restore_verify_str(h,NVS_KEY_WALLPAPER,"/sdcard/old.png")==ESP_ERR_INVALID_RESPONSE);
     assert(restore_verify_u8(h,NVS_KEY_STATUS_DATE,7)==ESP_OK);
     assert(restore_verify_u8(h,NVS_KEY_STATUS_DATE,0)==ESP_ERR_INVALID_RESPONSE);nvs_close(h);
-    assert(handles==0);puts("PASS invalid stored values, legacy migrations, fresh packed-date RMW, no-card wallpaper retry/no blind rollback and restore readback");
+    assert(handles==0);puts("PASS invalid stored values, legacy migrations, status-date choice and legacy mapping, no-card wallpaper retry/no blind rollback and restore readback");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='pico-settings-validation-') as temp:

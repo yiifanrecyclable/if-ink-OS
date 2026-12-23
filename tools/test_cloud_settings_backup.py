@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='cloud-settings-test-')
     assert render('t,574,287,574,287',reading=True)['reader_weight']==2
     saved=render(save);assert 'cloud_restore' not in saved
     file=card/'Pico-settings.backup';raw=file.read_bytes()
-    assert raw[:8]==b'PICOSETB' and expected['password'].encode() in raw
+    assert raw[:8]==b'PICOSETC' and expected['password'].encode() in raw
     assert b'RPHIST2\0' in raw and original_day not in raw
     assert b'\x02builtin\0' in raw
     assert render('t,300,287,300,287',reading=True)['reader_weight']==1

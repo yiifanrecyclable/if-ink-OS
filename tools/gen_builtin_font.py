@@ -22,6 +22,7 @@ SCAN_DIRS = [
     ROOT / "main/display.c",
     ROOT / "main/sleep.c",
     ROOT / "main/settings.c",
+    ROOT / "main/time_zone_data.inc",
     ROOT / "main/ota_online.c",
     ROOT / "main/font/standard_font_install.c",
     ROOT / "main/book/content_library.c",

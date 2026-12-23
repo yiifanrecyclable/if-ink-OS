@@ -67,8 +67,8 @@ static bool directory(const char *path) {
 static void slot_path(const char *key, int slot, char out[96]) {
     snprintf(out,96,KV_DIR "/%s.%c",key,slot?'b':'a');
 }
-static slot_t read_slot(const char *key, int index) {
-    slot_t value={0}; char path[96]; slot_path(key,index,path);
+static slot_t read_slot_path(const char *path) {
+    slot_t value={0};
     FILE *f=fopen(path,"rb");
     if(!f) { value.exists=errno!=ENOENT; return value; }
     value.exists=true;
@@ -86,6 +86,11 @@ static slot_t read_slot(const char *key, int index) {
     value.valid=true; value.generation=read32(bytes+8);
     memcpy(value.data,bytes+KV_HEAD,value.len); return value;
 }
+static slot_t read_slot(const char *key, int index) {
+    char path[96];
+    slot_path(key, index, path);
+    return read_slot_path(path);
+}
 static int newest(const slot_t slots[2]) {
     if(!slots[0].valid) return slots[1].valid?1:-1;
     if(!slots[1].valid) return 0;
@@ -96,7 +101,8 @@ static bool legacy_disabled(void) {
     // 标记损坏时也不回读已被恢复操作取代的旧库。/ Fail closed if the restore marker is corrupt.
     return slots[0].exists || slots[1].exists;
 }
-static esp_err_t sd_write(const char *key, nvs_type_t type, const void *data, size_t len, bool deleted) {
+static esp_err_t sd_write_mode(const char *key, nvs_type_t type, const void *data, size_t len,
+                               bool deleted, bool staged) {
     if(!sd_ready())return ESP_ERR_INVALID_STATE;
     if(!directory("/sdcard/.readpico")||!directory(KV_DIR))return ESP_FAIL;
     if(!key_valid(key) || len>KV_MAX || (!deleted && (!data || !len))) return ESP_ERR_INVALID_ARG;
@@ -112,19 +118,36 @@ static esp_err_t sd_write(const char *key, nvs_type_t type, const void *data, si
         if(len) memcpy(bytes+KV_HEAD,data,len);
         write32(bytes+16,checksum(bytes,bytes+KV_HEAD,len));
         char path[96]; slot_path(key,target,path);
-        FILE *f=fopen(path,"wb"); if(!f) return ESP_FAIL;
-        // Even a failed sync/readback may have changed what subsequent readers see.
-        atomic_fetch_add(&s_progress_revision,1);
+        // 重读先核验临时文件，仅在成功时替换非当前槽。/ Validate a restart in a temporary file before replacing the inactive slot.
+        char temp[100];
+        if (staged) snprintf(temp, sizeof(temp), "%s.tmp", path);
+        const char *destination = staged ? temp : path;
+        FILE *f=fopen(destination,"wb"); if(!f) return ESP_FAIL;
+        // 普通存盘即使回读失败，也可能改变下次读到的数据。/ An ordinary write may change subsequent reads despite failed verification.
+        if (!staged) atomic_fetch_add(&s_progress_revision,1);
         bool ok=fwrite(bytes,1,KV_HEAD+len,f)==KV_HEAD+len;
         if(fflush(f)!=0) ok=false;
         if(fsync(fileno(f))!=0) ok=false;
         if(fclose(f)!=0) ok=false;
-        slot_t verified=read_slot(key,target);
-        if(!ok || !verified.valid || verified.generation!=generation || verified.type!=type ||
-           verified.deleted!=deleted || verified.len!=len || (len && memcmp(verified.data,data,len))) return ESP_FAIL;
+        slot_t verified=read_slot_path(destination);
+        ok = ok && verified.valid && verified.generation == generation && verified.type == type &&
+             verified.deleted == deleted && verified.len == len && (!len || !memcmp(verified.data, data, len));
+        if (staged) {
+            if (ok && rename(temp, path) != 0) {
+                // FAT 可能拒绝覆盖非当前槽；当前有效槽始终保留。
+                // FAT may reject replacing the inactive slot. Leave the current valid slot intact.
+                ok = errno == EEXIST && unlink(path) == 0 && rename(temp, path) == 0;
+            }
+            if (!ok) (void)unlink(temp);
+            else atomic_fetch_add(&s_progress_revision, 1);
+        }
+        if (!ok) return ESP_FAIL;
         target=1-target;
     }
     return ESP_OK;
+}
+static esp_err_t sd_write(const char *key, nvs_type_t type, const void *data, size_t len, bool deleted) {
+    return sd_write_mode(key, type, data, len, deleted, false);
 }
 static esp_err_t impl_progress_kv_open(int mode, progress_kv_handle_t *out) {
     if(!out) return ESP_ERR_INVALID_ARG;
@@ -293,6 +316,13 @@ esp_err_t progress_kv_get_blob(progress_kv_handle_t h, const char *key, void *ou
 esp_err_t progress_kv_get_str(progress_kv_handle_t h, const char *key, char *out, size_t *len){record_store_lock();esp_err_t result=impl_progress_kv_get_str(h,key,out,len);record_store_unlock();return result;}
 esp_err_t progress_kv_get_u32(progress_kv_handle_t h, const char *key, uint32_t *out){record_store_lock();esp_err_t result=impl_progress_kv_get_u32(h,key,out);record_store_unlock();return result;}
 esp_err_t progress_kv_set_blob(progress_kv_handle_t h, const char *key, const void *data, size_t len){record_store_lock();esp_err_t result=impl_progress_kv_set_blob(h,key,data,len);record_store_unlock();return result;}
+esp_err_t progress_kv_set_blob_staged(progress_kv_handle_t h, const char *key, const void *data, size_t len) {
+    record_store_lock();
+    esp_err_t err = h.sd && sd_ready() && records_commit(h.media_token) == ESP_OK
+        ? sd_write_mode(key, NVS_TYPE_BLOB, data, len, false, true) : ESP_ERR_INVALID_STATE;
+    record_store_unlock();
+    return err;
+}
 esp_err_t progress_kv_set_str(progress_kv_handle_t h, const char *key, const char *data){record_store_lock();esp_err_t result=impl_progress_kv_set_str(h,key,data);record_store_unlock();return result;}
 esp_err_t progress_kv_set_u32(progress_kv_handle_t h, const char *key, uint32_t data){record_store_lock();esp_err_t result=impl_progress_kv_set_u32(h,key,data);record_store_unlock();return result;}
 esp_err_t progress_kv_erase_key(progress_kv_handle_t h, const char *key){record_store_lock();esp_err_t result=impl_progress_kv_erase_key(h,key);record_store_unlock();return result;}

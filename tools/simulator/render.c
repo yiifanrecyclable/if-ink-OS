@@ -26,6 +26,7 @@
 #include "standard_font_install.h"
 extern const uint8_t simulator_loading[] asm("_binary_loading_4bpp_bin_start");
 #include "settings.h"
+#include "ble_pager_preview.h"
 #include "cloud_config.h"
 extern const cloud_config_t *simulator_cloud_backup_restored(void);
 extern bool simulator_cloud_backup_used(void);
@@ -278,6 +279,7 @@ int main(int argc, char **argv) {
     memset(fb, 0xff, sizeof(fb));
     struct stat card_state;record_store_media(!stat("/sdcard",&card_state)&&S_ISDIR(card_state.st_mode));
     app_settings_init();app_settings_wallpaper_media_ready();
+    (void)read_pico_ble_pager_init();
     if (getenv("PICO_SIM_FRESH_FONT_SETUP")) app_settings_begin_standard_font_setup();
     if (ttf_font_open(argv[9]) != ESP_OK) return 3;
     app_font_activate_system();
@@ -500,6 +502,14 @@ int main(int argc, char **argv) {
     printf(",\"update_offers\":[%d,%d]",simulator_settings_update_offer(0),simulator_settings_update_offer(1));
     extern const char *simulator_settings_notice(void);printf(",\"settings_notice\":");json_string(simulator_settings_notice());
     printf(",\"settings_geometry\":[");for(int i=0;i<16;++i){if(i)printf(",");printf("%d",simulator_settings_geometry(i));}printf("]");
+    read_pico_ble_pager_status_t pager;
+    read_pico_ble_pager_get_status(&pager);
+    printf(",\"ble_pager\":{\"enabled\":%d,\"connected\":%d,\"remembered\":%d,"
+           "\"reversed\":%d,\"scanning\":%d,\"connecting\":%d,\"devices\":%u,"
+           "\"learning\":%u,\"last_key\":%u,\"keymap\":[%u,%u,%u]}",
+           pager.enabled,pager.connected,pager.remembered,pager.reversed,pager.scanning,
+           pager.connecting,pager.device_count,pager.learning,pager.last_key,
+           pager.keymap[0],pager.keymap[1],pager.keymap[2]);
     printf(",\"document_page_first\":");json_string(simulator_document_page_first());
     extern int simulator_wallpaper_picker_state(int);extern const char *simulator_wallpaper_picker_dir(void);
     printf(",\"wallpaper_picker\":[");for(int i=0;i<9;i++){if(i)printf(",");printf("%d",simulator_wallpaper_picker_state(i));}printf("],\"wallpaper_directory\":");json_string(simulator_wallpaper_picker_dir());
@@ -511,7 +521,7 @@ int main(int argc, char **argv) {
     printf(",\"system_size\":%u",app_settings_system_font_size());
     printf(",\"system_language\":%u",(unsigned)app_settings_language());
     printf(",\"idle_sleep_minutes\":%u",app_settings_idle_sleep_minutes());
-    printf(",\"status_show_date\":%s,\"status_date_format\":%d",app_settings_status_show_date()?"true":"false",app_settings_status_date_format());
+    printf(",\"status_show_date\":%s,\"status_date_format\":%d",app_settings_status_date()!=APP_STATUS_DATE_HIDDEN?"true":"false",app_settings_status_date());
     printf(",\"system_font_path\":");json_string(app_settings_system_font_path());
     printf(",\"reading_font_path\":");json_string(app_settings_font_path());
     printf(",\"books_dir\":");json_string(app_settings_books_dir());

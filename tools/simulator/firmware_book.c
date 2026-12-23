@@ -6,6 +6,7 @@
 #define app_book simulator_descriptor_book
 #include "../../main/apps/app_book.c"
 #include "ui_gesture.h"
+#include "ble_pager_preview.h"
 static ui_gesture_t s_sim_reader_gesture;
 extern unsigned ttf_sim_font_loads;
 static unsigned s_sim_event_draws,s_sim_event_loads,s_sim_area_updates,s_sim_area_violations;
@@ -63,6 +64,10 @@ static void simulator_reader_raw(app_ctx_t *ctx,char type,unsigned x,unsigned y)
 }
 #define SIM_REPLAY_RAW(ctx,type,x,y) simulator_reader_raw(ctx,type,x,y)
 #define SIM_REPLAY_SHORTCUT(ctx,slot) reader_execute_shortcut(ctx,slot)
+#define SIM_REPLAY_PAGER(ctx,button) do { \
+    int action=simulator_ble_pager_press(button, app_book_bluetooth_page_ready()); \
+    if(action)simulator_reader_present(ctx,app_book_bluetooth_turn(ctx,action)); \
+} while(0)
 #define SIM_REPLAY_KEY_LONG(ctx,key) simulator_reader_present(ctx,on_key_long(ctx,key))
 #define SIM_REPLAY_TICK(ctx) simulator_settle_toc(ctx)
 #define SIM_REPLAY_WAIT(ctx,ms) do { (ctx)->now_ms+=(ms); simulator_reader_present(ctx,on_tick(ctx)); } while (0)
@@ -192,7 +197,7 @@ int simulator_content_card_geometry(unsigned i){
 }
 unsigned simulator_content_sort_mode(bool documents){return documents?s_document_options.mode:s_book_options.mode;}
 bool simulator_shelf_indexed(void){return s_shelf_paged;}
-const char *simulator_book_path(void){return s_requested_open[0]?s_requested_open:s_path;}
+const char *simulator_book_path(void){return s_requested_open[0] ? s_requested_open : s_view == BOOK_INTRO ? s_intro.path : s_path;}
 unsigned simulator_reader_bookmark_count(void){return bookmark_count();}
 unsigned simulator_reader_binding(unsigned slot){return reader_input_action(slot);}
 bool simulator_reader_hold_lookup(void){return reader_input_hold_dictionary();}
@@ -248,7 +253,7 @@ static void simulator_settle_shelf(app_ctx_t *ctx){
 size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char *path,const char *events){
  const bool excerpts = view == DOCUMENTS+1;
  if (excerpts) { view = DOCUMENTS; app_book_request_excerpts(); }
- if(view<SHELF||view>DOCUMENTS||(view>MANAGE&&view<SEARCH))return 0;
+ if(view!=BOOK_INTRO&&(view<SHELF||view>DOCUMENTS||(view>MANAGE&&view<SEARCH)))return 0;
  if(panel==6||panel==8)panel=READER_PANEL_TOOLS;
  if(panel==10)panel=READER_PANEL_SHORTCUTS;
  shelf_perf_init();
@@ -260,6 +265,14 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  if(view==DOCUMENTS&&!excerpts)ensure_documents();
  // -1只表示阅读续读；列表页必须从非负页码开始。/ -1 requests reader resume; list pages must start at a nonnegative index.
  ctx.leaf=(view!=READING&&view!=TOC)?(page<0?0:page):0;
+ if(view==BOOK_INTRO) {
+     const shelf_entry_t *entry = NULL;
+     if (!book_intro_eligible(path)) {
+         if (s_count) { entry = &s_shelf[0]; path = entry->path; }
+         else view = SHELF;
+     }
+     if (view == BOOK_INTRO && !book_intro_begin(path, entry, page == -2)) return 0;
+ }
  if(view==READING||view==TOC){
    if(!open_book(&ctx,path))return 0;
    // -1是跨页面打开的续读请求；按原文字节位置重排，不用界面的默认第0页覆盖它。
@@ -279,7 +292,12 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  if(s_count)s_managed=s_shelf[0];
  if(view==EDIT)editor_start(false);
  if(view==SEARCH){s_search_parent=SHELF;ui_text_input_open(&s_search_input,s_search_draft,sizeof(s_search_draft),true,false,UI_INPUT_ENGLISH);}
- simulator_settle_shelf(&ctx);render(&ctx,fb);s_presented_view=s_view;
+ simulator_settle_shelf(&ctx);
+ if(s_view==BOOK_INTRO){
+     app_ctx_t idle=ctx;idle.touch=NULL;idle.pressed=idle.released=idle.consumed=false;
+     (void)book_intro_tick(&idle);
+ }
+ render(&ctx,fb);s_presented_view=s_view;
  simulator_settle_documents(&ctx);
  simulator_settle_toc(&ctx);
  unsigned draws=s_sim_reader_draws,loads=ttf_sim_font_loads;
@@ -287,8 +305,13 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  s_sim_event_draws=s_sim_reader_draws-draws;s_sim_event_loads=ttf_sim_font_loads-loads;
  // 宿主每帧是独立进程；退出前保存内存中的当前位置，模拟真机离页的保存边界。
  // Each host frame is a separate process; persist its current position to model the hardware leave-page save boundary.
- if(s_text&&(s_view==READING||s_view==TOC))save_progress();
- simulator_settle_shelf(&ctx);render(&ctx,fb);
+ if(s_text&&(s_view==READING||s_view==TOC)){save_progress();book_time_checkpoint();}
+ simulator_settle_shelf(&ctx);
+ if(s_view==BOOK_INTRO){
+     app_ctx_t idle=ctx;idle.touch=NULL;idle.pressed=idle.released=idle.consumed=false;
+     (void)book_intro_tick(&idle);
+ }
+ render(&ctx,fb);
  if(getenv("PICO_SIM_SHELF_INDEX") && s_view==SHELF && !s_sort_open) shelf_index_publish();
  if(s_view==READING&&s_reader_panel==READER_PANEL_FONT_PICKER&&!getenv("PICO_SIM_DEFER_FONT_NAMES")){
      ctx.consumed=ctx.pressed=ctx.released=false;

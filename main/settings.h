@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <time.h>
 #include "esp_err.h"
+#include "time_zone.h"
 
 /// 默认深睡。浅睡：按键回原页；拿起唤醒默认关。软睡：SOFT_SLEEP 拉低 EN，再短按开机。关机：EN=0，长按开机。
 /// Default is deep. Light: key returns to the page; pickup-wake defaults off. Soft sleep: SOFT_SLEEP drops EN, then a short press boots. Off: EN=0, long-press to boot.
@@ -47,8 +48,12 @@ typedef enum { APP_LANGUAGE_ZH = 0, APP_LANGUAGE_EN = 1 } app_language_t;
 /// 默认简体中文，保存成功后立即应用，随设置备份恢复。/ Default to Simplified Chinese; apply after persistence and include in settings backup.
 app_language_t app_settings_language(void);
 esp_err_t app_settings_set_language(app_language_t language);
-typedef enum { FIRST_SETUP_NONE, FIRST_SETUP_WELCOME, FIRST_SETUP_NETWORK, FIRST_SETUP_DONE } first_setup_state_t;
+typedef enum {
+    FIRST_SETUP_NONE, FIRST_SETUP_WELCOME, FIRST_SETUP_NETWORK, FIRST_SETUP_DONE,
+    FIRST_SETUP_TIME_ZONE,
+} first_setup_state_t;
 first_setup_state_t app_settings_first_setup(void);
+bool app_settings_first_setup_pending(void);
 esp_err_t app_settings_set_first_setup(first_setup_state_t state);
 app_sleep_mode_t app_settings_sleep_mode(void);
 esp_err_t app_settings_set_sleep_mode(app_sleep_mode_t mode);
@@ -69,16 +74,18 @@ const char *app_settings_avatar_path(void);
 esp_err_t app_settings_set_avatar_path(const char *path);
 const char *app_settings_status_signature(void);
 esp_err_t app_settings_set_status_signature(const char *signature);
-/// 状态栏日期可隐藏，时间始终显示；五种数字日期格式。/ Hide the status date independently of the always-visible time.
+/// 状态栏日期单选，数值兼容旧配置。/ Single choice for the status date, retaining compatible stored values.
 typedef enum {
-    APP_STATUS_DATE_ISO, APP_STATUS_DATE_SLASH, APP_STATUS_DATE_DOT,
-    APP_STATUS_DATE_MONTH_DAY, APP_STATUS_DATE_MONTH_DAY_SLASH,
-    APP_STATUS_DATE_FORMAT_COUNT
-} app_status_date_format_t;
-bool app_settings_status_show_date(void);
-esp_err_t app_settings_set_status_show_date(bool show);
-app_status_date_format_t app_settings_status_date_format(void);
-esp_err_t app_settings_set_status_date_format(app_status_date_format_t format);
+    APP_STATUS_DATE_ISO = 0,
+    APP_STATUS_DATE_MONTH_DAY = 3,
+    APP_STATUS_DATE_SHORT_YEAR = 5,
+    APP_STATUS_DATE_MONTH_ABBR = 6,
+    APP_STATUS_DATE_HIDDEN = 0x80,
+} app_status_date_t;
+app_status_date_t app_settings_status_date(void);
+esp_err_t app_settings_set_status_date(app_status_date_t choice);
+app_time_zone_t app_settings_time_zone(void);
+esp_err_t app_settings_set_time_zone(app_time_zone_t zone);
 void app_settings_format_status_clock(time_t now,char *out,size_t capacity);
 void app_settings_format_status_clock_with_date(time_t now,char *out,size_t capacity);
 /// 空路径表示固件内建字体；非空为 SD 上的 TTF。/ Empty path is the built-in font; non-empty is a TTF on the SD card.

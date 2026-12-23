@@ -50,8 +50,8 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='epub-flow-') as tem
     for _ in range(10):
         for column in range(3):
             x = (130, 342, 554)[column]
-            events += [f't,{x},320,{x},320', 't,620,720,620,720', 't,62,116,62,116']
-    events += ['t,130,320,130,320']
+            events += [f't,{x},320,{x},320', 't,342,1106,342,1106', 't,620,720,620,720', 't,62,116,62,116']
+    events += ['t,130,320,130,320', 't,342,1106,342,1106']
     final, _ = render(0, events=';'.join(events))
     assert final['book_view'] == 1 and final['book_path'].endswith('Note.epub') and final['pages'] == 1, final
     epub(card / 'books/Wrapped.epub', True, wrapped=True)

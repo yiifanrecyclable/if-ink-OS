@@ -41,7 +41,7 @@ shelf = r'''
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int leaf;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
-enum {SHELF, TOC, READING, EDIT, SEARCH, DOCUMENTS};
+enum {SHELF, TOC, READING, EDIT, SEARCH, DOCUMENTS, BOOK_INTRO = 10};
 enum {READER_PANEL_NONE, READER_PANEL_FONT_PICKER};
 enum EpdRotation { EPD_ROT_INVERTED_PORTRAIT, EPD_ROT_LANDSCAPE };
 enum EpdDrawMode {MODE_GL16,MODE_DU,MODE_GC16};
@@ -197,7 +197,11 @@ int main(void){
  assert(present(&ctx,APP_REDRAW_PAGE)&&route==WHOLE&&pushed_mode==MODE_GC16&&!system_scale);
  s_reader_image_refresh_pending=s_reader_cleanup=true;
  assert(present(&ctx,APP_REDRAW_PAGE)&&route==FULL&&pushed_mode==MODE_GC16);
- puts("PASS: 80 shelf pager feedbacks stay local, page transitions select the correct refresh, and landscape illustrations keep scheduled cleanup");
+ s_view=s_presented_view=BOOK_INTRO;
+ s_area=(EpdRect){0,112,684,864};
+ assert(present(&ctx,APP_REDRAW_AREA)&&route==DIFF&&pushed_mode==MODE_GL16);
+ assert(pushed_area.y==112&&pushed_area.height==864);
+ puts("PASS: 80 shelf pager feedbacks and the book intro details stay local; page transitions and landscape illustrations use the scheduled refresh");
 }
 '''
 
@@ -239,7 +243,6 @@ static char s_status_notice[192];
 static const char *ui_message(const char *text){return text;}
 static int ui_text_effective_px(int px){return px;}
 static void app_settings_format_status_clock(time_t now,char *out,size_t n){(void)now;snprintf(out,n,"12:3%u",minute_digit);}
-static void app_settings_format_status_clock_with_date(time_t now,char *out,size_t n){(void)now;snprintf(out,n,"2026-11-14 12:34");}
 static char signature[96];
 static const pmu_snapshot_t *read_pico_pmu_get(void){return &pmu;}
 static int pmu_battery_percent(const pmu_snapshot_t *snapshot){(void)snapshot;return pct;}
@@ -345,7 +348,7 @@ int main(void){
  text_count=0;network_left=1216;
  ui_nav_reader_status(&fb,"书籍名称",true);
  assert(text_count==4&&dividers==1);
- assert(!strcmp(texts[0].text,"2026-11-14 12:34"));
+ assert(!strcmp(texts[0].text,"12:35"));
  assert(texts[1].align==EPD_DRAW_ALIGN_RIGHT&&texts[1].right==594);
  assert(texts[2].align==EPD_DRAW_ALIGN_LEFT&&texts[2].left==622);
  assert(texts[0].right+12<=texts[1].left&&texts[2].right+12<=network_left);
