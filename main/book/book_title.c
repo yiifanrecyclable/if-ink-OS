@@ -109,7 +109,20 @@ bool book_title_get(const char *path,char *out,size_t cap){
     return book_title_get_checked(path,out,cap)==ESP_OK;
 }
 bool book_title_display(const char *path, char *out, size_t cap) {
-    return book_title_get(path, out, cap) || book_title_from_path(path, out, cap);
+    return book_title_resolve(path, NULL, out, cap);
+}
+bool book_title_resolve(const char *path, const char *embedded, char *out, size_t cap) {
+    if (!out || cap < 2) return false;
+    if (book_title_get(path, out, cap)) return true;
+    if (!embedded || !embedded[0]) return book_title_from_path(path, out, cap);
+    size_t len = strlen(embedded);
+    if (len >= cap) {
+        len = cap - 1;
+        while (len && ((unsigned char)embedded[len] & 0xc0) == 0x80) --len;
+    }
+    memcpy(out, embedded, len);
+    out[len] = 0;
+    return len != 0;
 }
 esp_err_t book_title_set(const char *path, const char *title) {
     if (!path_ok(path) || !title || !valid_utf8(title, TITLE_MAX)) return ESP_ERR_INVALID_ARG;

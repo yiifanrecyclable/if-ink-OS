@@ -65,16 +65,14 @@ typedef struct {
     unsigned cover_width,cover_height;
     time_t modified;
     book_progress_t progress;
-    bool has_progress;
+    bool has_progress, metadata_ready;
 } home_book_t;
 
 static home_book_t s_current, s_recent[6];
 #define HOME_DOCUMENT_COUNT BOOK_RECENT_DOCUMENTS
-#define HOME_BANNER_HEIGHT 300
-#define HOME_RECORD_HEIGHT 340
 #define HOME_RECENT_HEIGHT 440
-#define HOME_RECORD_TOP (UI_STATUS_HEIGHT+HOME_BANNER_HEIGHT)
-#define HOME_RECENT_TOP (HOME_RECORD_TOP+HOME_RECORD_HEIGHT)
+#define HOME_RECORD_TOP (UI_STATUS_HEIGHT+UI_HOME_MODULE_HEIGHT)
+#define HOME_RECENT_TOP (HOME_RECORD_TOP+UI_HOME_MODULE_HEIGHT)
 _Static_assert(HOME_RECENT_TOP+HOME_RECENT_HEIGHT==UI_NAV_TOP,"Home sections must fill the screen");
 static document_entry_t s_recent_documents[HOME_DOCUMENT_COUNT];
 static size_t s_recent_document_count;
@@ -88,10 +86,18 @@ static unsigned s_home_progress_revision, s_home_title_revision;
 #define HOME_DOCUMENT_X 272
 #define HOME_DOCUMENT_WIDTH (648 - HOME_DOCUMENT_X)
 typedef struct {
-    int heat_title, week_y, grid_y, col_x, col_step, row_step, month_x;
-    int recent_rule, recent_title, content_y, list_y, content_end, rows, row_height;
+    int week_y, grid_y, col_x, col_step, row_step, month_x;
+    int recent_rule, list_y, content_end, rows, row_height;
 } home_geometry_t;
-enum { HOME_HEAT_COLS = 7, HOME_HEAT_ROWS = 4, HOME_HEAT_CELL = 44 };
+enum {
+    HOME_HEAT_COLS = 7,
+    HOME_HEAT_ROWS = 4,
+    HOME_HEAT_CELL = 44,
+    HOME_HEAT_LABEL_PX = 34,
+    HOME_HEAT_WEEK_GAP = 6,
+    HOME_HEAT_TODAY_GAP = 4,
+    HOME_HEAT_TODAY_HEIGHT = 3,
+};
 static EpdRect home_heatmap_cell(home_geometry_t g, int col, int row) {
     return (EpdRect){g.col_x - HOME_HEAT_CELL / 2 + col * g.col_step,
                      g.grid_y + row * g.row_step, HOME_HEAT_CELL, HOME_HEAT_CELL};
@@ -99,13 +105,20 @@ static EpdRect home_heatmap_cell(home_geometry_t g, int col, int row) {
 
 static home_geometry_t home_geometry(void) {
     home_geometry_t g={0};
-    // 日历固定位置和标准字级；七列格子本身以屏幕为中心。/ Fixed calendar metrics; center the seven-cell array on the screen.
-    g.heat_title=HOME_RECORD_TOP+30;g.week_y=HOME_RECORD_TOP+84;g.grid_y=HOME_RECORD_TOP+110;
-    g.col_step=62;g.col_x=UI_LOCK_WIDTH/2-3*g.col_step;g.month_x=g.col_x-42;
-    g.row_step=52;g.recent_rule=HOME_RECENT_TOP;g.recent_title=HOME_RECENT_TOP+34;
-    g.content_y=HOME_RECENT_TOP+84;g.content_end=UI_NAV_TOP-16;
-    // 右列利用标题旁的留白；行数随实际字体行高适配。/ Use the space beside the heading; adapt row count to measured text height.
+    // 星期、方格和当天标记整体居中。/ Center the weekdays, grid and today marker as one group.
+    g.col_step=62;
+    g.row_step=g.col_step;
+    g.col_x=(UI_LOCK_WIDTH-(HOME_HEAT_COLS-1)*g.col_step)/2;
+    g.month_x=g.col_x-42;
+    const int grid_height=HOME_HEAT_CELL+(HOME_HEAT_ROWS-1)*g.row_step;
+    const int week_height=HOME_HEAT_LABEL_PX+HOME_HEAT_WEEK_GAP;
+    const int block_height=week_height+grid_height+HOME_HEAT_TODAY_GAP+HOME_HEAT_TODAY_HEIGHT;
+    const int block_top=HOME_RECORD_TOP+(UI_HOME_MODULE_HEIGHT-block_height)/2;
+    g.week_y=block_top+HOME_HEAT_LABEL_PX/2;
+    g.grid_y=block_top+week_height;
+    g.recent_rule=HOME_RECENT_TOP;
     g.list_y=HOME_RECENT_TOP+16;
+    g.content_end=UI_NAV_TOP-16;
     int minimum_row=ui_text_line_height(UI_TEXT_BODY)+38;
     g.rows=(g.content_end-g.list_y)/minimum_row;
     if(g.rows>HOME_DOCUMENT_COUNT)g.rows=HOME_DOCUMENT_COUNT;
@@ -125,6 +138,7 @@ typedef struct {
 } home_cover_cache_t;
 static home_cover_cache_t s_cover_cache[7];
 static int s_cover_next;
+static unsigned s_recent_title_row;
 static EpdRect s_cover_refresh;
 static bool s_scan_pending;
 typedef enum { HOME_READY, HOME_RECENTS, HOME_BANNER, HOME_BOOKS } home_load_t;
@@ -165,6 +179,24 @@ static void copy_title(char *dst, size_t cap, const char *src) {
 static void title_for(home_book_t *item) {
     if (!book_title_display(item->path, item->title, sizeof(item->title)))
         copy_title(item->title, sizeof(item->title), UI_MSG("未命名"));
+}
+
+static bool update_epub_title(home_book_t *item, bool allow_parse) {
+    if (item->metadata_ready) return false;
+    const char *ext = strrchr(item->path, '.');
+    if (!ext || strcasecmp(ext, ".epub")) return false;
+    char embedded[sizeof(item->title)], author[sizeof(item->author)];
+    esp_err_t result = allow_parse
+        ? book_epub_metadata(item->path, embedded, sizeof(embedded), author, sizeof(author))
+        : book_epub_metadata_cached(item->path, embedded, sizeof(embedded), author, sizeof(author));
+    item->metadata_ready = allow_parse || result == ESP_OK;
+    if (result != ESP_OK) return false;
+    char title[sizeof(item->title)];
+    if (!book_title_resolve(item->path, embedded, title, sizeof(title))) return false;
+    bool changed = strcmp(item->title, title) || strcmp(item->author, author);
+    copy_title(item->title, sizeof(item->title), title);
+    copy_title(item->author, sizeof(item->author), author);
+    return changed;
 }
 
 static void consider_book(const char *path, const struct stat *st) {
@@ -221,41 +253,31 @@ static void scan_books(void) {
 #ifdef IFINK_WAKE_TONE_TEST
     SHELF_PERF_SCOPE(home_scan, SP_WAKE_HOME_SCAN, 0, 0);
 #endif
-    if (load_recent_books()) {
-        const char *ext = strrchr(s_current.path, '.');
-        if (ext && !strcasecmp(ext, ".epub")) {
-            char title[128];
-            (void)book_epub_metadata_cached(s_current.path, title, sizeof(title),
-                                           s_current.author, sizeof(s_current.author));
+    s_recent_title_row = 0;
+    if (!load_recent_books()) {
+        char last[BOOK_STORE_PATH_MAX];
+        if (book_progress_last_path(last, sizeof(last)) && is_book(strrchr(last, '/') ? strrchr(last, '/') + 1 : last)) {
+            struct stat st;
+            if (!stat(last, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 && (uint64_t)st.st_size <= UINT32_MAX &&
+                book_progress_load(last, (uint32_t)st.st_size, &s_current.progress)) {
+                ui_snprintf(s_current.path, sizeof(s_current.path), "%s", last);
+                s_current.has_progress = true;
+                title_for(&s_current);
+            }
         }
-        return;
-    }
-    char last[BOOK_STORE_PATH_MAX];
-    if (book_progress_last_path(last, sizeof(last)) && is_book(strrchr(last, '/') ? strrchr(last, '/') + 1 : last)) {
-        struct stat st;
-        if (!stat(last, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 && (uint64_t)st.st_size <= UINT32_MAX &&
-            book_progress_load(last, (uint32_t)st.st_size, &s_current.progress)) {
-            ui_snprintf(s_current.path, sizeof(s_current.path), "%s", last);
-            s_current.has_progress = true;
-            title_for(&s_current);
+        read_pico_sd_info_t sd = {0};
+        read_pico_sd_get_info(&sd);
+        if (sd.mounted) {
+            if (!strcmp(app_settings_books_dir(), "/sdcard/books")) scan_root("/sdcard/book");
+            scan_root(app_settings_books_dir());
         }
+        if (book_store_flash_ready()) scan_root("/flash/books");
+        for (int i = 0; i < 6; ++i) if (s_recent[i].path[0]) title_for(&s_recent[i]);
     }
-    read_pico_sd_info_t sd = {0};
-    read_pico_sd_get_info(&sd);
-    if (sd.mounted) {
-        if (!strcmp(app_settings_books_dir(), "/sdcard/books")) scan_root("/sdcard/book");
-        scan_root(app_settings_books_dir());
-    }
-    if (book_store_flash_ready()) scan_root("/flash/books");
-    for (int i = 0; i < 6; ++i) if (s_recent[i].path[0]) title_for(&s_recent[i]);
-    home_book_t *featured = s_current.path[0] ? &s_current : &s_recent[0];
-    const char *ext = strrchr(featured->path, '.');
-    if (ext && !strcasecmp(ext, ".epub")) {
-        char metadata_title[256];
-        if (book_epub_metadata(featured->path, metadata_title, sizeof(metadata_title),
-                               featured->author, sizeof(featured->author)) != ESP_OK)
-            featured->author[0] = 0;
-    }
+    (void)update_epub_title(s_current.path[0] ? &s_current : &s_recent[0], false);
+    if (!s_has_documents)
+        for (unsigned i = 0; i < sizeof(s_recent)/sizeof(s_recent[0]); ++i)
+            if (s_recent[i].path[0]) (void)update_epub_title(&s_recent[i], false);
 }
 
 static bool recent_document_current(const char *path, const book_progress_t *progress) {
@@ -542,23 +564,41 @@ static void draw_recent_progress(uint8_t *fb, int x, int y, int width, unsigned 
     if (track.width > 0) epd_fill_rect(track, UI_GRAY_BLACK, fb);
 }
 
-// 封面左右各扩8px、上移12px；底部文字位置不变。/ Expand the cover slot 8px on each side and 12px upward, keeping captions anchored.
-static EpdRect home_cover_slot(home_geometry_t g,int title_h,int caption_h) {
-    int y=g.content_y+12;
-    int height=g.content_end-y-title_h-caption_h-30;
-    if(height>246)height=246;
-    if(height<48)height=48;
-    return (EpdRect){28,y,188,height};
-}
-static EpdRect home_cover_rect(const home_book_t *item,EpdRect slot) {
+typedef struct {
+    EpdRect cover;
+    recent_title_layout_t title;
+    char percent[8];
+    unsigned progress;
+    int title_top, percent_top, percent_px;
+} home_featured_layout_t;
+
+static home_featured_layout_t home_featured_layout(const home_book_t *book) {
+    home_featured_layout_t layout = {
+        .title=recent_title_layout(book->title,172),
+        .progress=book->has_progress?(book->progress.pct>100?100:book->progress.pct):0,
+        .percent_px=ui_text_effective_px(UI_TEXT_CAPTION),
+    };
+    ui_snprintf(layout.percent,sizeof(layout.percent),"%u%%",layout.progress);
+
     unsigned width,height;
-    book_cover_fit_size(item->cover_width?item->cover_width:BOOK_COVER_W,
-                        item->cover_height?item->cover_height:BOOK_COVER_H,
-                        slot.width,slot.height,&width,&height);
-    return (EpdRect){slot.x+(slot.width-(int)width)/2,slot.y+(slot.height-(int)height)/2,(int)width,(int)height};
+    book_cover_fit_size(book->cover_width?book->cover_width:BOOK_COVER_W,
+                        book->cover_height?book->cover_height:BOOK_COVER_H,188,246,&width,&height);
+    int title_above=0,title_below=0,percent_above=0,percent_below=0;
+    if (layout.title.count)
+        ui_text_fixed_measure_px(layout.title.px,layout.title.lines[0],&title_above,&title_below);
+    ui_text_fixed_measure_px(layout.percent_px,layout.percent,&percent_above,&percent_below);
+
+    const int title_offset=(int)height+20;
+    const int percent_offset=title_offset+title_above+title_below+4;
+    const int group_height=percent_offset+percent_above+percent_below;
+    const int top=HOME_RECENT_TOP+(HOME_RECENT_HEIGHT-group_height)/2;
+    layout.cover=(EpdRect){122-(int)width/2,top,(int)width,(int)height};
+    layout.title_top=top+title_offset;
+    layout.percent_top=top+percent_offset;
+    return layout;
 }
-static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect slot) {
-    EpdRect box=home_cover_rect(item,slot);
+
+static void draw_cover(uint8_t *fb, const home_book_t *item, EpdRect box) {
     if (item->cover) {
 #ifdef IFINK_COVER_MIDTONE_DITHER
         const bool wide_dither = book_cover_has_flat_midtones(item->cover,item->cover_width,item->cover_height);
@@ -702,7 +742,7 @@ static void prepare_quote_bitmap(void){
 static void draw_home_banner(uint8_t *fb) {
     SHELF_PERF_SCOPE(banner_paint,SP_HOME_BANNER_PAINT,0,0);
     if(s_quote_bitmap && (s_home_load == HOME_READY || s_home_wake_banner)){
-        ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},s_quote_bitmap);
+        ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,UI_HOME_MODULE_HEIGHT},s_quote_bitmap);
         return;
     }
     char date[160];ui_banner_date_line(s_reading_end_day,s_reading_days_valid,date,sizeof(date));
@@ -736,23 +776,30 @@ static void draw_featured_book(uint8_t *fb, home_geometry_t g) {
     SHELF_PERF_SCOPE(featured_paint,SP_HOME_FEATURED_PAINT,0,0);
     home_book_t *featured=s_current.path[0]?&s_current:&s_recent[0];
     if(featured->path[0]) {
-        unsigned pct=featured->has_progress?featured->progress.pct:0;if(pct>100)pct=100;
-        recent_title_layout_t title=recent_title_layout(featured->title,172);
-        char detail[8];
-        ui_snprintf(detail,sizeof(detail),"%u%%",pct);
-        int title_h=title.count*title.line_height;
-        int caption_h=ui_text_line_height(UI_TEXT_CAPTION);
-        EpdRect slot=home_cover_slot(g,title_h,caption_h);
-        draw_cover(fb,featured,slot);
+        home_featured_layout_t layout=home_featured_layout(featured);
+        draw_cover(fb,featured,layout.cover);
 #ifndef IFINK_COVER_MIDTONE_DITHER
         if (book_cover_has_flat_midtones(featured->cover, featured->cover_width, featured->cover_height))
-            s_cover_refresh = home_cover_rect(featured, slot);
+            s_cover_refresh = layout.cover;
 #endif
-        draw_recent_progress(fb,36,slot.y+slot.height+8,172,pct);
-        int title_y=slot.y+slot.height+20;
-        draw_recent_title_layout(fb,&title,122,title_y+title.line_height/2,true);
-        ui_text_vc(fb,122,title_y+title_h+4+caption_h/2,UI_TEXT_CAPTION,detail,EPD_DRAW_ALIGN_CENTER,false);
-    } else draw_recent_title(fb,UI_MSG("暂无阅读图书"),122,g.content_y+(g.content_end-g.content_y)/2,172,true);
+        draw_recent_progress(fb,36,layout.cover.y+layout.cover.height+8,172,layout.progress);
+        if (layout.title.count)
+            ui_text_fixed_ink_top(fb,122,layout.title_top,layout.title.px,layout.title.lines[0],EPD_DRAW_ALIGN_CENTER);
+        ui_text_fixed_ink_top(fb,122,layout.percent_top,layout.percent_px,layout.percent,EPD_DRAW_ALIGN_CENTER);
+    } else draw_recent_title(fb,UI_MSG("暂无阅读图书"),122,g.list_y+(g.content_end-g.list_y)/2,172,true);
+}
+
+static void draw_recent_row(uint8_t *fb, home_geometry_t g, size_t row) {
+    home_book_t *book = s_has_documents ? NULL : recent_book_row(row);
+    unsigned pct = s_has_documents ? s_recent_documents[row].pct : book->progress.pct;
+    const char *name = s_has_documents ? s_recent_documents[row].name : book->title;
+    const int y = g.list_y + (int)row*g.row_height;
+    recent_title_layout_t layout = recent_title_layout_role(name, HOME_DOCUMENT_WIDTH-36, UI_TEXT_BODY, 1);
+    const int title_h = layout.count*layout.line_height;
+    const int top = y + (g.row_height-title_h-10)/2;
+    draw_recent_title_layout(fb,&layout,HOME_DOCUMENT_X,top+layout.line_height/2,false);
+    draw_recent_progress(fb,HOME_DOCUMENT_X,top+title_h+6,HOME_DOCUMENT_WIDTH-36,pct);
+    ui_text_vc(fb,646,y+g.row_height/2,UI_TEXT_BODY,"›",EPD_DRAW_ALIGN_RIGHT,false);
 }
 
 static void render(app_ctx_t *ctx, uint8_t *fb) {
@@ -767,48 +814,29 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     draw_home_banner(fb);
     home_geometry_t g=home_geometry();
     epd_fill_rect((EpdRect){36,g.recent_rule,612,2},0x68,fb);
-    ui_text_vc(fb,36,g.recent_title,UI_TEXT_TITLE,UI_MSG("最近阅读"),EPD_DRAW_ALIGN_LEFT,false);
     if (s_home_load != HOME_READY) {
-        ui_text_vc(fb,UI_LOCK_WIDTH/2,g.content_y+72,UI_TEXT_BODY,UI_MSG("加载中"),EPD_DRAW_ALIGN_CENTER,false);
+        ui_text_vc(fb,UI_LOCK_WIDTH/2,(g.list_y+g.content_end)/2,UI_TEXT_BODY,UI_MSG("加载中"),EPD_DRAW_ALIGN_CENTER,false);
     } else {
         draw_featured_book(fb,g);
-        // 竖线起点随标题的实际墨迹上沿对齐。/ Align the divider start with the title's actual ink top.
-        int title_above=0,title_below=0;
-        ui_text_fixed_measure_px(ui_text_effective_px(UI_TEXT_TITLE),UI_MSG("最近阅读"),&title_above,&title_below);
-        int divider_top=g.recent_title+(title_above-title_below)/2-title_above;
-        epd_fill_rect((EpdRect){240,divider_top,2,g.list_y+g.rows*g.row_height+1-divider_top},0x68,fb);
+        epd_fill_rect((EpdRect){240,g.list_y,2,g.rows*g.row_height+1},0x68,fb);
         for(int i=1;i<g.rows;++i)epd_fill_rect((EpdRect){HOME_DOCUMENT_X,g.list_y+i*g.row_height,HOME_DOCUMENT_WIDTH,1},0x88,fb);
-        for(size_t i=0;i<(size_t)g.rows;++i) {
-            if(!recent_list_path(i))break;
-            home_book_t *book=s_has_documents?NULL:recent_book_row(i);
-            unsigned pct=s_has_documents?s_recent_documents[i].pct:book->progress.pct;
-            int y=g.list_y+(int)i*g.row_height;char name[256];
-            copy_title(name,sizeof(name),s_has_documents?s_recent_documents[i].name:book->title);
-            recent_title_layout_t layout=recent_title_layout_role(name,HOME_DOCUMENT_WIDTH-36,UI_TEXT_BODY,1);
-            int title_h=layout.count*layout.line_height;
-            int top=y+(g.row_height-title_h-10)/2;
-            draw_recent_title_layout(fb,&layout,HOME_DOCUMENT_X,top+layout.line_height/2,false);
-            draw_recent_progress(fb,HOME_DOCUMENT_X,top+title_h+6,HOME_DOCUMENT_WIDTH-36,pct);
-            ui_text_vc(fb,646,y+g.row_height/2,UI_TEXT_BODY,"›",EPD_DRAW_ALIGN_RIGHT,false);
-        }
+        for (size_t i=0; i<(size_t)g.rows && recent_list_path(i); ++i) draw_recent_row(fb,g,i);
         if(!recent_list_path(0))draw_recent_title(fb,s_has_documents?UI_MSG("暂无阅读文档"):UI_MSG("暂无其他阅读图书"),HOME_DOCUMENT_X,g.list_y+g.row_height/2,HOME_DOCUMENT_WIDTH-36,false);
     }
     content_banner_config_t banner;content_banner_load(&banner);
-    epd_fill_rect((EpdRect){banner.mode?0:36,UI_STATUS_HEIGHT+300,banner.mode?UI_LOCK_WIDTH:612,2},0x68,fb);
+    epd_fill_rect((EpdRect){banner.mode?0:36,HOME_RECORD_TOP,banner.mode?UI_LOCK_WIDTH:612,2},0x68,fb);
     SHELF_PERF_SCOPE(history_paint,SP_HOME_HISTORY_PAINT,0,0);
-    ui_text_vc(fb,36,g.heat_title,UI_TEXT_TITLE,UI_MSG("阅读打卡"),EPD_DRAW_ALIGN_LEFT,false);
-    ui_text_vc(fb,648,g.heat_title,UI_TEXT_CAPTION,UI_MSG("更多"),EPD_DRAW_ALIGN_RIGHT,false);
+    ui_text_fixed_vc(fb,648,g.week_y,HOME_HEAT_LABEL_PX,UI_MSG("更多"),EPD_DRAW_ALIGN_RIGHT,false);
     unsigned target_minutes=content_reading_target_minutes();
     if (!s_reading_days_valid) {
-        ui_text_vc(fb, 342, UI_PAGE_Y(582), 22, UI_MSG("完成日期与时间设置后显示阅读记录"), EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_vc(fb, UI_LOCK_WIDTH/2, HOME_RECORD_TOP+UI_HOME_MODULE_HEIGHT/2, 22, UI_MSG("完成日期与时间设置后显示阅读记录"), EPD_DRAW_ALIGN_CENTER, false);
     } else {
         static const char *const weekdays[] = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"};
-        int calendar_px=34;
         for (int col = 0; col < 7; ++col)
-            ui_text_fixed_vc(fb, g.col_x + col * g.col_step, g.week_y, calendar_px, weekdays[col], EPD_DRAW_ALIGN_CENTER, false);
+            ui_text_fixed_vc(fb, g.col_x + col * g.col_step, g.week_y, HOME_HEAT_LABEL_PX, weekdays[col], EPD_DRAW_ALIGN_CENTER, false);
         for (int row = 0; row < HOME_HEAT_ROWS; ++row) {
             int month = home_heatmap_row_month(s_reading_end_day, row);
-            if (month >= 0) ui_text_fixed_vc(fb, g.month_x, g.grid_y+22+row*g.row_step, calendar_px, home_months[month], EPD_DRAW_ALIGN_RIGHT, false);
+            if (month >= 0) ui_text_fixed_vc(fb, g.month_x, g.grid_y+HOME_HEAT_CELL/2+row*g.row_step, HOME_HEAT_LABEL_PX, home_months[month], EPD_DRAW_ALIGN_RIGHT, false);
             for (int col = 0; col < HOME_HEAT_COLS; ++col) {
                 EpdRect cell = home_heatmap_cell(g, col, row);
                 int index = home_heatmap_history_index(s_reading_end_day, row, col);
@@ -826,7 +854,8 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
                     ui_text_fixed_vc_gray(fb,cell.x+11,cell.y+11,24,"1",EPD_DRAW_ALIGN_CENTER,
                         gray<0x88?UI_INK_WHITE:UI_INK_BLACK,gray>>4);
                 }
-                if (index == 29) epd_fill_rect((EpdRect){cell.x + 14, cell.y + 48, 16, 3}, UI_GRAY_BLACK, fb);
+                if (index == 29) epd_fill_rect((EpdRect){cell.x+14,cell.y+cell.height+HOME_HEAT_TODAY_GAP,
+                                                        16,HOME_HEAT_TODAY_HEIGHT},UI_GRAY_BLACK,fb);
             }
         }
     }
@@ -983,6 +1012,17 @@ void app_dashboard_prepare_wake(int64_t deadline_us) {
         (void)prepare_featured_cover(false);
 }
 
+void app_dashboard_prepare_startup(int64_t deadline_us) {
+    if (esp_timer_get_time() >= deadline_us) return;
+    s_reading_days_valid = book_reading_recent_days(s_reading_days, &s_reading_end_day);
+    app_dashboard_prepare_wake(deadline_us);
+    if (s_home_load != HOME_READY || esp_timer_get_time() >= deadline_us) return;
+    home_book_t *featured = s_current.path[0] ? &s_current : &s_recent[0];
+    if (!featured->path[0] || featured->cover) return;
+    (void)update_epub_title(featured, true);
+    if (esp_timer_get_time() < deadline_us) (void)prepare_featured_cover(true);
+}
+
 static void on_media_lost(app_ctx_t *ctx) {
     ui_standard_font_media_changed(STANDARD_FONT_HOME,false);
     ui_standard_font_media_changed(STANDARD_DICTIONARY_HOME,false);
@@ -1068,14 +1108,25 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         }
         remember_scan_state(&info);
     }
-    // 只更新续读卡片，不再逐本刷新首页。/ Update only the current-read card, never flash covers one by one.
-    if (prepare_featured_cover(true)) {
+    bool featured_title_changed = cover_idle && update_epub_title(s_current.path[0] ? &s_current : &s_recent[0], true);
+    if (prepare_featured_cover(!featured_title_changed) || featured_title_changed) {
         SHELF_PERF_SCOPE(cover_paint,SP_NAV_RENDER,0,2);
         home_geometry_t g=home_geometry();
-        s_area=(EpdRect){28,g.content_y,212,UI_NAV_TOP-g.content_y};
+        s_area=(EpdRect){28,g.list_y,212,UI_NAV_TOP-g.list_y};
         epd_fill_rect(s_area,UI_GRAY_WHITE,ctx->fb);
         draw_featured_book(ctx->fb,g);
         return APP_REDRAW_AREA;
+    }
+    if (cover_idle && !s_has_documents && s_recent_title_row < (unsigned)home_geometry().rows) {
+        const unsigned row = s_recent_title_row++;
+        home_book_t *book = recent_book_row(row);
+        if (book && update_epub_title(book, true)) {
+            home_geometry_t g = home_geometry();
+            s_area = (EpdRect){HOME_DOCUMENT_X,g.list_y+(int)row*g.row_height+1,HOME_DOCUMENT_WIDTH,g.row_height-1};
+            epd_fill_rect(s_area,UI_GRAY_WHITE,ctx->fb);
+            draw_recent_row(ctx->fb,g,row);
+            return APP_REDRAW_AREA;
+        }
     }
     book_recent_index_flush();
     if (cover_idle) book_cover_warm_tick(ctx->now_ms, true);
@@ -1098,7 +1149,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     home_geometry_t g=home_geometry();
-    if(ui_rect_hit(history_more_rect(),ev->x0,ev->y0)){history_show();return APP_REDRAW_PAGE;}
+    if(ui_rect_hit(history_more_rect(g),ev->x0,ev->y0)){history_show();return APP_REDRAW_PAGE;}
     if (ev->x0 >= HOME_DOCUMENT_X && ev->x0 < 648 && ev->y0 >= g.list_y &&
         ev->y0 < g.list_y + g.rows*g.row_height) {
         size_t i = (ev->y0-g.list_y)/g.row_height;
@@ -1107,7 +1158,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             ui_nav_request(ctx, 1);
         return APP_REDRAW_NONE;
     }
-    if (s_home_load == HOME_READY && ev->x0 >= 28 && ev->x0 < 216 && ev->y0 >= g.content_y && ev->y0 < UI_NAV_TOP) {
+    if (s_home_load == HOME_READY && ev->x0 >= 28 && ev->x0 < 216 && ev->y0 >= g.list_y && ev->y0 < UI_NAV_TOP) {
         home_book_t *featured = s_current.path[0] ? &s_current : &s_recent[0];
         if (featured->path[0] && app_book_request_open_from_home(featured->path)) ui_nav_request(ctx, 1);
         return APP_REDRAW_NONE;

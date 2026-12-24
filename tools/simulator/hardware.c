@@ -122,6 +122,6 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t*c){
     snprintf(preview_network.url,sizeof(preview_network.url),"http://192.0.2.1");
     return ESP_OK;
 }
-esp_err_t read_pico_transfer_scan_wifi(read_pico_transfer_network_t out[READ_PICO_TRANSFER_SCAN_MAX],size_t*count){*count=3;for(int i=0;i<3;++i){out[i]=(read_pico_transfer_network_t){.supported=true,.requires_password=true,.rssi=-35-i*12};snprintf(out[i].ssid,33,"Pico-demo-%d",i+1);}return ESP_OK;}
+esp_err_t read_pico_transfer_scan_wifi(read_pico_transfer_network_t out[READ_PICO_TRANSFER_SCAN_MAX],size_t*count){*count=3;for(int i=0;i<3;++i){out[i]=(read_pico_transfer_network_t){.supported=true,.requires_password=i!=0||!getenv("PICO_SIM_FIRST_SETUP_DEMO"),.rssi=-35-i*12};snprintf(out[i].ssid,33,"Pico-demo-%d",i+1);}return ESP_OK;}
 
 void read_pico_transfer_editor_poll(void) {}

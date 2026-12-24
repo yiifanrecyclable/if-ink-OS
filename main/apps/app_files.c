@@ -23,6 +23,7 @@
 #include "app_config.h"
 #include "app_content_open.h"
 #include "app_transfer_mode.h"
+#include "book_epub.h"
 #include "book_excerpts.h"
 #include "book_store.h"
 #include "book_index_cache.h"
@@ -529,6 +530,9 @@ static bool sibling_path(const char *name, char out[288]) {
 
 static esp_err_t migrate_book_state(const char *old_path, const char *new_path, uint32_t size) {
     if (!is_book_path(old_path)) return ESP_OK;
+    book_epub_metadata_forget(old_path);
+    book_epub_metadata_forget(new_path);
+    book_epub_metadata_schedule(new_path,record_store_media_epoch());
     book_progress_t progress = {0};
     bool had_progress = book_progress_load(old_path, size, &progress);
     char last[BOOK_STORE_PATH_MAX] = {0};
@@ -646,6 +650,7 @@ static void notify_moved_tree(const char *old_path, const char *new_path, unsign
 static void file_deleted(const char *path, bool directory, void *ctx) {
     (void)ctx;
     if (directory) return;
+    book_epub_metadata_forget(path);
     if(!strncmp(path,DOCUMENT_ROOT"/",17)&&strrchr(path,'.')&&!strcasecmp(strrchr(path,'.'),".md"))(void)document_store_delete(path);
     if (is_book_path(path)) (void)book_progress_forget(path);
     (void)book_title_clear(path);
@@ -830,6 +835,7 @@ static bool delete_batch_item(const file_item_t *item,bool *changed){
         }
     }
     *changed=removed;
+    if (removed) book_epub_metadata_forget(item->path);
     esp_err_t refs=finish_file_edit(false);
     esp_err_t title=removed?book_title_clear(item->path):ESP_OK;
     return err==ESP_OK&&refs==ESP_OK&&title==ESP_OK;

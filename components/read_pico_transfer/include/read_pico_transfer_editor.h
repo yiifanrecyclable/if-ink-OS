@@ -11,7 +11,7 @@ typedef struct {
     int status; ///< HTTP状态 / HTTP status
     uint8_t *data; ///< malloc所有权交给组件 / malloc ownership transferred to the component
     size_t size;
-    bool pixels,changed; ///< 684×300低位在前4bpp；配置已提交 / Low-nibble-first 684×300 4bpp; committed configuration
+    bool pixels,changed; ///< 684×320低位在前4bpp；配置已提交 / Low-nibble-first 684×320 4bpp; committed configuration
 } read_pico_transfer_editor_reply_t;
 typedef bool (*read_pico_transfer_cancel_fn)(void *context);
 typedef esp_err_t (*read_pico_transfer_editor_fn)(const char *operation,const char *json,

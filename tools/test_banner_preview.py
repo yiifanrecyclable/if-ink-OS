@@ -3,6 +3,7 @@
 from pathlib import Path
 import json,os,shutil,struct,subprocess,tempfile,zlib
 ROOT=Path(__file__).resolve().parents[1]
+BANNER_TOP, BANNER_BOTTOM = 56, 376
 def tap(x,y):return f't,{x},{y},{x},{y}'
 def png(width,height,tone):
     def chunk(kind,data):return struct.pack('!I',len(data))+kind+data+struct.pack('!I',zlib.crc32(kind+data)&0xffffffff)
@@ -22,12 +23,18 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
         p=subprocess.run([str(ROOT/'build/simulator/render'),native,'','0','48','build/simulator/frame.bin','build/simulator/titles.txt','0',','.join(['60']*30),'builtin',events,''],cwd=work,env=env,capture_output=True,text=True,timeout=30)
         assert p.returncode==0,p.stderr
         return json.loads(p.stdout),(out/'frame.bin').read_bytes()
-    def banner(frame):return frame[56*342:356*342]
+    def banner(frame):return frame[BANNER_TOP*342:BANNER_BOTTOM*342]
     def tone(frame,x,y):return (frame[y*342+x//2]>>(4 if x%2 else 0))&15
     config=out/'nvs/if_content/banner_v1'
     info,initial=render();assert info['banner_draft'][:5]==[0,1,96,2,0] and info['banner_draft'][11]==1
-    assert banner(initial)==banner(render('baseline-home')[1]) and not config.exists()
-    assert tone(initial,0,356)==15 and tone(initial,342,356)<15
+    home_info,home_frame=render('baseline-home')
+    assert banner(initial)==banner(home_frame) and not config.exists()
+    home_geometry=home_info['home_geometry']
+    grid_top,row_step,recent_top=home_geometry[3],home_geometry[6],home_geometry[10]
+    assert recent_top==BANNER_BOTTOM+320==696
+    assert BANNER_BOTTOM<grid_top and grid_top+3*row_step+51<=recent_top
+    assert tone(home_frame,342,BANNER_BOTTOM)<15 and tone(home_frame,342,recent_top)<15
+    assert tone(initial,0,BANNER_BOTTOM)==15 and tone(initial,342,BANNER_BOTTOM)<15
     # Three parent controls: background enters a secondary choice; text/date independently hide.
     assert render(events=tap(342,476))[0]['settings_page']==31
     assert render(events=tap(342,800))[0]['settings_page']==23
@@ -69,12 +76,12 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     del env['PICO_SIM_DEFER_BANNER_THUMBS']
     assert tone(grid,x,y+step//3)==0 and tone(placeholder,x,y+step//3)!=0
     choose=picker+';'+choose_tile(dark)
-    info,all_on=render(events=choose);assert len(set(all_on[356*342:358*342]))==1 and all_on[356*342]!=255;assert info['banner_draft'][:2]==[1,1] and info['banner_draft'][11]==1
+    info,all_on=render(events=choose);assert len(set(all_on[BANNER_BOTTOM*342:(BANNER_BOTTOM+2)*342]))==1 and all_on[BANNER_BOTTOM*342]!=255;assert info['banner_draft'][:2]==[1,1] and info['banner_draft'][11]==1
     _,selected=render(events=choose+';'+picker)
     assert tone(selected,x-147,y+step//3)==0 and tone(grid,x-147,y+step//3)==15
     info,date_only=render(events=choose+';'+off);assert info['banner_draft'][11]==0
     info,text_only=render(events=choose+';'+tap(590,568));assert info['banner_draft'][1]==0
-    for frame in (all_on,date_only,text_only):assert any(tone(frame,x,y)==15 for y in range(56,356) for x in range(36,648))
+    for frame in (all_on,date_only,text_only):assert any(tone(frame,x,y)==15 for y in range(BANNER_TOP,BANNER_BOTTOM) for x in range(36,648))
     none=choose+';'+off+';'+tap(590,568);info,black=render(events=none);assert set(banner(black))=={0}
     # Short height sliders support absolute taps, dragging, and cancellation without writes.
     base=render(events=choose)[0]['banner_draft'][5]
@@ -159,9 +166,9 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     current=list(struct.unpack('<IH6B192s160s288sH2x',saved));current[2]=0;current[3]=0
     for y in (0,296):
         current[-1]=y;config.write_bytes(struct.pack('<IH6B192s160s288sH2x',*current))
-        info,frame=render();ys=[yy for yy in range(56,356) if any(tone(frame,x,yy)<8 for x in range(36,648))]
-        assert ys and min(ys)>=58 and max(ys)<354
-        assert min(ys)<=62 if y==0 else max(ys)>=349
+        info,frame=render();ys=[yy for yy in range(BANNER_TOP,BANNER_BOTTOM) if any(tone(frame,x,yy)<8 for x in range(36,648))]
+        assert ys and min(ys)>=58 and max(ys)<BANNER_BOTTOM-2
+        assert min(ys)<=62 if y==0 else max(ys)>=BANNER_BOTTOM-7
         before=info['banner_draft'][12]
         info,_=render(events=tap(648 if y==0 else 216,1016));after=info['banner_draft'][12]
         assert after>before if y==0 else after<before
@@ -169,7 +176,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     current=list(struct.unpack('<IH6B192s160s288sH2x',saved));current[2]=0;current[3]=0;current[4]=48;current[8]=b'one\ntwo\nthree\nfour';current[-1]=2
     config.write_bytes(struct.pack('<IH6B192s160s288sH2x',*current));info,four=render()
     assert info['banner_text']=='one\ntwo\nthree\nfour' and banner(four)==banner(render('baseline-home')[1])
-    ys=[y for y in range(56,354) if any(tone(four,x,y)<8 for x in range(36,648))];runs=[]
+    ys=[y for y in range(BANNER_TOP,BANNER_BOTTOM-2) if any(tone(four,x,y)<8 for x in range(36,648))];runs=[]
     for y in ys:
         if not runs or y>runs[-1][-1]+1:runs.append([y])
         else:runs[-1].append(y)

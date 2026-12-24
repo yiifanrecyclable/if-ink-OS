@@ -10,6 +10,7 @@
 static ui_gesture_t s_sim_reader_gesture;
 extern unsigned ttf_sim_font_loads;
 static unsigned s_sim_event_draws,s_sim_event_loads,s_sim_area_updates,s_sim_area_violations;
+static unsigned s_sim_shelf_metadata_refreshes;
 static void simulator_reader_present(app_ctx_t *ctx,app_redraw_t redraw){
     // 与真实主循环一致：整页刷新会取消未完成的手势。/ Mirror main-loop cancellation before page redraws.
     if(redraw==APP_REDRAW_PAGE||redraw==APP_REDRAW_FULL){
@@ -176,6 +177,15 @@ const char *simulator_shelf_item(unsigned i) {
     const shelf_entry_t *row = i <= INT_MAX ? shelf_entry_at((int)i) : NULL;
     return row ? row->path : "";
 }
+const char *simulator_shelf_title(unsigned row) {
+    const shelf_entry_t *item = s_view == SHELF && row < (unsigned)shelf_rows()
+        ? shelf_entry_at(simulator_reader_page * shelf_rows() + (int)row) : NULL;
+    return item ? item->name : "";
+}
+unsigned simulator_shelf_metadata_refreshes(void) { return s_sim_shelf_metadata_refreshes; }
+const char *simulator_visible_book_title(void) {
+    return s_view == BOOK_INTRO ? s_intro.title : s_book_title;
+}
 int simulator_list_progress(bool documents,unsigned i){
     if (!documents) {
         const shelf_entry_t *row = i <= INT_MAX ? shelf_entry_at((int)i) : NULL;
@@ -237,9 +247,12 @@ bool simulator_toc_drag(void){return s_toc_jump_drag;}
 // 宿主每帧完成有限个空闲书架任务；硬件仍逐本处理。
 // Settle bounded idle shelf jobs per host frame; hardware still handles one book at a time.
 static void simulator_settle_shelf(app_ctx_t *ctx){
+ if(getenv("PICO_SIM_SHELF_STARTUP"))return;
  if(s_view!=SHELF&&s_view!=MANAGE)return;
  if(app_settings_shelf_list()){
-     if(s_view==SHELF)for(int i=0;i<shelf_rows();++i)(void)shelf_author_tick(ctx);
+     if(s_view==SHELF && !s_sort_open)
+         for(int i=0;i<shelf_rows();++i)
+             if(shelf_metadata_tick(ctx)==APP_REDRAW_AREA)++s_sim_shelf_metadata_refreshes;
      return;
  }
  book_view_t view=s_view;s_view=SHELF;prepare_covers(ctx);
@@ -249,6 +262,7 @@ static void simulator_settle_shelf(app_ctx_t *ctx){
      (void)on_tick(&idle);
  }
  s_view=view;
+ if(s_view==SHELF && !s_sort_open)for(int i=0;i<shelf_rows();++i)(void)shelf_metadata_tick(&idle);
 }
 size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char *path,const char *events){
  const bool excerpts = view == DOCUMENTS+1;
@@ -258,6 +272,7 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  if(panel==10)panel=READER_PANEL_SHORTCUTS;
  shelf_perf_init();
  s_reader_landscape_reverse = getenv("PICO_SIM_READER_REVERSE") != NULL;
+ if(getenv("PICO_SIM_SHELF_STARTUP"))app_book_prepare_startup_covers(esp_timer_get_time()+3500000);
  app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);
  if(!excerpts&&(!getenv("PICO_SIM_SHELF_INDEX") || s_scan_pending))scan_shelf(&ctx);
  s_scan_pending=false;

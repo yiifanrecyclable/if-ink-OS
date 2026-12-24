@@ -19,5 +19,7 @@ esp_err_t book_title_clear(const char *path);
 bool book_title_from_path(const char *path, char *out, size_t cap);
 /// 优先设备端显示名称，否则使用文件名。/ Prefer the device display name, then fall back to the filename.
 bool book_title_display(const char *path, char *out, size_t cap);
+/// Prefer a manual name, then the supplied EPUB title, then the filename.
+bool book_title_resolve(const char *path, const char *embedded, char *out, size_t cap);
 /// 清除导入元数据尾部的已知转换器残留。/ Strip known converter debris at the end of imported metadata.
 void book_title_clean_import(char *title);

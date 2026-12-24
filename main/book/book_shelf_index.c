@@ -17,7 +17,7 @@
 #include "esp_heap_caps.h"
 #include "zlib.h"
 
-#define SHELF_MAGIC UINT32_C(0x31584649)
+#define SHELF_MAGIC UINT32_C(0x32584649)
 #define SHELF_INDEX_LIMIT 32768u
 #define SHELF_INDEX_BLOCK 9u
 
@@ -152,6 +152,7 @@ static bool read_range(FILE *file, uint32_t first, uint32_t count, book_shelf_en
             if (stat(row->book.path, &st) || !S_ISREG(st.st_mode) || st.st_size != (off_t)row->book.size ||
                 st.st_mtime != row->book.modified) { ok = false; break; }
             entries[done + i] = row->book;
+            entries[done + i].metadata_ready = 0;
         }
         done += n;
     }
@@ -179,6 +180,7 @@ static bool write_rows(FILE *file, uint32_t first, uint32_t count, const book_sh
     for (uint32_t i = 0; i < count; ++i) {
         row_t row = {.book = entries[i], .ordinal = first + i};
         row.book.selected = 0;
+        row.book.metadata_ready = 0;
         row.crc = checksum(&row, offsetof(row_t, crc));
         if (!row_usable(&row, first + i) || fwrite(&row, sizeof(row), 1, file) != 1) return false;
     }

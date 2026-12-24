@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='home-resume-') as temp
              'firmware_path':'/sdcard/markdown/Test.md','files_dir':'','selected':[],'active':'','version':0,'days':[0]*30,'message':'','cloud_page':0}
     p.state_path=out/'state.json';p.signature='test';p.sources_signature=lambda:'test'
     p.cloud=OfflineCloud();p.cloud_revision=0;p.cloud_pending_view=None;p.failed_signature=''
-    p.replay_origin=None;p.storage_signature=None
+    p.replay_origin=None;p.storage_signature=None;p.first_setup=None
     def tap(x,y):return p.action({'action':'gesture','type':'t','x':x,'y':y,'xx':x,'yy':y})
     def dismiss_guide():
         if p.state['screen']=='reader-guide':p.action({'action':'key','key':1})

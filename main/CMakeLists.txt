@@ -80,6 +80,7 @@ idf_component_register(
         "ui/ui_nav.c"
         "ui/ui_lunar.c"
         "ui/ui_banner.c"
+        "ui/ui_prepare_splash.c"
         "ui/ui_image_dither.c"
         "ui/ui_wallpaper.c"
         "ui/ui_wallpaper_rotation.c"

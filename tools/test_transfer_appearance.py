@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='appearance-',dir=ROOT/'build') as tmp:
   return meta['status'],reply if meta['pixels'] else json.loads(reply)
  code,first=call();assert code==200 and first['banner']['size']==96
  payload={**first['banner'],'revision':first['revision'],'text':'自由阅读','font':'/sdcard/fonts/PicoSans-Medium.ttf','background':True,'image':'/sdcard/banner pic/test.png','date_y':20,'text_y':90,'valign':0}
- code,preview=call('preview',payload);assert code==200 and len(preview)==102600
+ code,preview=call('preview',payload);assert code==200 and len(preview)==684*320//2
  # 中文：日期和格言移动必须改变真实输出，而不是只改滑块数值。/ English: moving date/text must change native pixels.
  moved_date={**payload,'date_y':120};moved_text={**payload,'text_y':170}
  assert call('preview',moved_date)[1]!=preview

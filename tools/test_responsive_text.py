@@ -62,8 +62,8 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='responsive-ui-') as tm
             home_rows.append(home[2])
             assert home[0]>home[10] and home[0]+home[1]*home[2]<=1120
             assert home[4]-22>=36 and home[4]+6*home[5]+22<=648
-            # Compare the 300 px banner and the clock-independent half of the status bar.
-            current=frame[56*342:356*342]+b''.join(frame[y*342+170:(y+1)*342] for y in range(56))
+            # Compare the 320 px banner and the clock-independent half of the status bar.
+            current=frame[56*342:376*342]+b''.join(frame[y*342+170:(y+1)*342] for y in range(56))
             if banner is None:banner=current
             else:assert banner==current,'status and banner must remain fixed across sizes'
             # Last recent item uses precisely the same row geometry as its painted separator.

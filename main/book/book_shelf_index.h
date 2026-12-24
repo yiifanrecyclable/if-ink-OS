@@ -17,6 +17,7 @@ typedef struct {
     uint32_t size, recent, added;
     uint16_t chapter;
     uint8_t is_flash, has_progress, pct, selected, removed, search_match, pinned;
+    uint8_t metadata_ready; ///< RAM only, in the former padding byte.
 } book_shelf_entry_t;
 
 typedef struct {

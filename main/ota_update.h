@@ -39,6 +39,9 @@ bool pico_ota_needs_boot_check(void);
 esp_err_t pico_ota_reject_running(void);
 bool pico_ota_boot_unconfirmed(void);
 
+/// 判断本次待确认升级是否显示准备页，并取用本地升级标记。/ Decide whether to show the pending-update splash and consume the local-install marker.
+bool pico_ota_take_update_startup(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -33,6 +33,9 @@
 #include "time_service.h"
 
 #include "app_registry.h"
+#include "app_first_setup.h"
+#include "esp_app_desc.h"
+#include "ui_prepare_splash.h"
 #include "app_content_open.h"
 #include "pager_session.h"
 #ifdef IFINK_INKBUDDY
@@ -55,6 +58,7 @@
 #include "sleep.h"
 #include "sleep_resume.h"
 #include "book/book_index_cache.h"
+#include "book/book_epub.h"
 #include "ttf_font.h"
 #include "app_font_context.h"
 #include "ui_kit.h"
@@ -224,27 +228,6 @@ static void menu_feedback(app_ctx_t* ctx, const app_desc_t* current,
     }
 }
 
-// 切页：先让上一页收尾，再给新页一次 on_enter，最后整页画出来。
-// Leave the old page, enter the new one, then present a full page.
-static void switch_to(
-    app_ctx_t* ctx, const app_desc_t** current, const app_desc_t* next
-) {
-    operation_log_event(OPLOG_PAGE,app_index_of(next),0,0,0,0);
-    if (next == NULL || next == *current) return;
-    app_time_service_stop_auto();
-    const int from=app_index_of(*current),to=app_index_of(next);
-    SHELF_PERF_SCOPE(nav_switch_perf,SP_NAV_SWITCH,from,to);
-    {SHELF_PERF_SCOPE(nav_exit_perf,SP_NAV_EXIT,from,to);
-        if ((*current)->on_exit != NULL) (*current)->on_exit(ctx);
-    }
-    *current = next;
-    {SHELF_PERF_SCOPE(nav_font_perf,SP_NAV_FONT,from,to);app_font_activate_system();}
-    {SHELF_PERF_SCOPE(nav_enter_perf,SP_NAV_ENTER,from,to);
-        if (next->on_enter != NULL) next->on_enter(ctx);
-    }
-    app_present(ctx, next, next->enter_full ? APP_REDRAW_FULL : APP_REDRAW_PAGE);
-    ESP_LOGI(TAG, "page -> %s", next->title);
-}
 
 // 菜单页不是 app，单独画。/ The menu is not an app; present it here.
 static void present_menu(app_ctx_t* ctx, const app_desc_t* current, int leaf, menu_feedback_t* feedback) {
@@ -337,6 +320,61 @@ static bool poll_media(app_ctx_t* ctx, const app_desc_t* current,
     ttf_font_open_builtin();
     ui_text_set_system_font(false);
     return true;
+}
+
+static void prepare_startup_home(app_ctx_t *ctx, int64_t shown_us, bool *mounted, bool *invalidated) {
+    const int64_t deadline = shown_us + UI_PREPARE_SPLASH_BUDGET_MS * 1000;
+    const int64_t media_wait_until = esp_timer_get_time() + 600000;
+    read_pico_sd_info_t media = {0};
+    while (!*mounted && esp_timer_get_time() < deadline &&
+           esp_timer_get_time() < media_wait_until &&
+           read_pico_sd_get_info(&media) == ESP_ERR_NOT_FINISHED)
+        vTaskDelay(pdMS_TO_TICKS(30));
+    if (esp_timer_get_time() < deadline && !*mounted) {
+        poll_media(ctx, app_home_page(), mounted, invalidated);
+        if (*mounted) try_load_saved_sd_font(false);
+    }
+    app_dashboard_prepare_startup(deadline);
+    app_book_prepare_startup_covers(deadline);
+    const int64_t remaining = shown_us + UI_PREPARE_SPLASH_MIN_MS * 1000 - esp_timer_get_time();
+    if (remaining > 0) vTaskDelay(pdMS_TO_TICKS((remaining+999)/1000));
+    read_pico_pmu_suppress_key_until_release();
+    app_lock_ignore_for(APP_LOCK_IGNORE_BOOT_MS);
+}
+
+// 切页：先让上一页收尾，再给新页一次 on_enter，最后整页画出来。
+// Leave the old page, enter the new one, then present a full page.
+static bool switch_to(
+    app_ctx_t* ctx, const app_desc_t** current, const app_desc_t* next, bool *media_mounted, bool *media_invalidated
+) {
+    operation_log_event(OPLOG_PAGE,app_index_of(next),0,0,0,0);
+    if (next == NULL || next == *current) return false;
+    const bool setup_complete = *current == &app_first_setup && next == app_home_page() &&
+                                app_settings_first_setup() == FIRST_SETUP_DONE;
+    app_time_service_stop_auto();
+    const int from=app_index_of(*current),to=app_index_of(next);
+    SHELF_PERF_SCOPE(nav_switch_perf,SP_NAV_SWITCH,from,to);
+    {SHELF_PERF_SCOPE(nav_exit_perf,SP_NAV_EXIT,from,to);
+        if ((*current)->on_exit != NULL) (*current)->on_exit(ctx);
+    }
+    int64_t splash_shown_us = 0;
+    if (setup_complete) {
+        ui_prepare_splash_draw(ctx->fb, esp_app_get_description()->version);
+        enum EpdDrawError result = update_display_mode(ctx->hl, MODE_GL16);
+        guard_draw_result(ctx->hl, result);
+        display_navigation_clean_next();
+        if (result == EPD_DRAW_SUCCESS) splash_shown_us = esp_timer_get_time();
+    }
+    *current = next;
+    {SHELF_PERF_SCOPE(nav_font_perf,SP_NAV_FONT,from,to);app_font_activate_system();}
+    {SHELF_PERF_SCOPE(nav_enter_perf,SP_NAV_ENTER,from,to);
+        if (next->on_enter != NULL) next->on_enter(ctx);
+    }
+    if (splash_shown_us > 0)
+        prepare_startup_home(ctx, splash_shown_us, media_mounted, media_invalidated);
+    app_present(ctx, next, next->enter_full ? APP_REDRAW_FULL : APP_REDRAW_PAGE);
+    ESP_LOGI(TAG, "page -> %s", next->title);
+    return setup_complete;
 }
 
 static bool prepare_lock_resume(app_ctx_t *ctx,const app_desc_t *current,bool allow_reader_resume){
@@ -465,8 +503,12 @@ void app_loop_run(const app_loop_config_t* config) {
         app_font_activate_system();
         if (current->on_enter) current->on_enter(&ctx);
     }
-    if (current == app_home_page() && config->home_wake_deadline_us > 0)
+    if (current == app_home_page() && config->upgrade_splash_shown_us > 0) {
+        prepare_startup_home(&ctx, config->upgrade_splash_shown_us, &media_mounted, &media_invalidated);
+        last_activity_ms = esp_timer_get_time()/1000;
+    } else if (current == app_home_page() && config->home_wake_deadline_us > 0) {
         app_dashboard_prepare_wake(config->home_wake_deadline_us);
+    }
     // 首帧必须整屏 GC16：fb 里还是 app_main 画的开机图，DU 盖不掉。
     // First frame must be full GC16: fb still holds the splash; DU cannot cover it.
     if(app_settings_load_status()!=ESP_OK)storage_notice(UI_MSG("部分设置读取异常，请检查"));
@@ -942,7 +984,10 @@ void app_loop_run(const app_loop_config_t* config) {
                     return_menu_leaf = menu_leaf;
                 }
                 menu_open = false;
-                switch_to(&ctx, &current, next);
+                if (switch_to(&ctx, &current, next, &media_mounted, &media_invalidated)) {
+                    return_app = NULL;
+                    last_activity_ms = esp_timer_get_time()/1000;
+                }
 
             } else {
                 menu_open = true;
@@ -1015,6 +1060,10 @@ void app_loop_run(const app_loop_config_t* config) {
 #endif
             );
         if(!touch.touched&&!ctx.released&&!ctx.consumed&&!power_dialog_open)maintain_content_records();
+        if (media_mounted && err == ESP_OK && !touch.touched && !ctx.pressed && !ctx.released &&
+            !ctx.consumed && !power_dialog_open && !menu_open && held_key < 0 &&
+            !usb_storage_active() && !current->holds_pmu && current != &app_book && current != &app_transfer)
+            book_epub_metadata_warm_tick(ctx.now_ms,record_store_media_epoch());
         shelf_perf_poll(err==ESP_OK&&!touch.touched&&!usb_storage_active());
         operation_log_poll(err==ESP_OK&&!touch.touched&&!usb_storage_active());
         vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));

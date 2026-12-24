@@ -29,7 +29,12 @@ preamble=r'''
 #define CLOUD_CACHE "/sdcard/.pico-cloud"
 #define ESP_LOGW(...) ((void)0)
 static bool s_notice_error, cancel_download, fail_verify;
-static int fetched, listing_changes, broad_changes;
+static int fetched, listing_changes, broad_changes, epub_metadata_jobs;
+static void book_epub_metadata_forget(const char *path){assert(path && *path);}
+static void book_epub_metadata_schedule(const char *path,uint32_t media){
+ (void)media;
+ if(strstr(path,".epub"))++epub_metadata_jobs;
+}
 void book_store_notify_list_changed(void){++listing_changes;}
 void book_store_notify_changed(void){++broad_changes;book_index_cache_invalidate_all();}
 static const unsigned char *body=(const unsigned char*)"# old\n";
@@ -118,7 +123,7 @@ int main(void){
  assert(book_index_cache_epoch()==global_epoch);
  static const unsigned char zip[]={80,75,3,4,69,80,85,66};body=zip;body_length=sizeof(zip);cloud_entry_t epub=entry("Book.epub","W/\"weak\"");fetched=0;
  assert(download_one(&epub)==ESP_OK&&fetched==2);check_body("/sdcard/library/Book.epub",(const char*)zip,sizeof(zip));
- assert(listing_changes==3 && !broad_changes);
+ assert(listing_changes==3 && !broad_changes && epub_metadata_jobs==1);
  epub.manifest=true;fetched=0;assert(download_one(&epub)==ESP_ERR_NOT_SUPPORTED&&fetched==0);
  const char *files[]={"fixture.png","fixture.ttf"};
  const char *names[]={"壁纸.PNG","used.ttf"};const char *targets[]={"/sdcard/pictures/壁纸.PNG","/sdcard/fonts/used.ttf"};

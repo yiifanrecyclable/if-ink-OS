@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='file-thumbnails-',dir=R/'build') as tmp
         'firmware_path':'','files_dir':'','selected':[],'active':'','version':0,'days':[0]*30,'message':'','cloud_page':0}
     p.state_path=out/'state.json';p.signature='test';p.sources_signature=lambda:'test'
     p.cloud=OfflineCloud();p.cloud_revision=0;p.cloud_pending_view=None;p.failed_signature=''
-    p.replay_origin=None;p.storage_signature=None
+    p.replay_origin=None;p.storage_signature=None;p.first_setup=None
     def gesture(x,y):return p.action({'action':'gesture','type':'t','x':x,'y':y,'xx':x,'yy':y})
     # Get geometry before capturing the replay origin: fixture writes must not masquerade as external edits.
     state=frame();index=next(i for i,item in enumerate(state['files_items']) if item['path']=='/sdcard/pictures')

@@ -482,35 +482,36 @@ static void scan_excerpt_catalog(app_ctx_t *ctx) {
 }
 
 static void draw_content_list_item(uint8_t *fb,EpdRect row,const char *name,const char *author,
-                                   const char *date,bool pinned,int progress) {
+                                   const char *trailing,uint8_t trailing_ink,bool pinned,int progress) {
     epd_fill_rect(row,UI_GRAY_WHITE,fb);
     const int center = row.y + row.height / 2;
     const int left = row.x + 16;
-    const int date_x = progress < 0 ? 632 : 592;
-    const int date_px = ui_text_effective_px(UI_TEXT_CAPTION);
-    const int date_width = date ? ui_text_fixed_width_px(date_px,date) : 0;
+    const int trailing_x = progress < 0 ? 632 : 592;
+    const int caption_px = ui_text_effective_px(UI_TEXT_CAPTION);
+    const int trailing_width = trailing ? ui_text_fixed_width_px(caption_px,trailing) : 0;
     const int title_px = ui_text_effective_px(UI_TEXT_BODY);
     char title[256];
     ui_snprintf(title,sizeof(title),"%s",name);
-    const int text_width = date_x - date_width - left - 36;
+    const int text_width = trailing_x - trailing_width - left - 36;
     fit_fixed_text(title,title_px,text_width);
     const bool show_author = author && author[0];
-    const int title_y = show_author ? center - (date_px+4)/2 : center;
+    const int title_y = show_author ? center - (caption_px+4)/2 : center;
     ui_text_fixed_vc(fb,left,title_y,title_px,title,EPD_DRAW_ALIGN_LEFT,false);
     if (show_author) {
         char subtitle[128];
         ui_snprintf(subtitle,sizeof(subtitle),"%s",author);
-        fit_fixed_text(subtitle,date_px,text_width);
-        ui_text_fixed_vc_gray(fb,left,center+(title_px+4)/2,date_px,subtitle,
+        fit_fixed_text(subtitle,caption_px,text_width);
+        ui_text_fixed_vc_gray(fb,left,center+(title_px+4)/2,caption_px,subtitle,
                               EPD_DRAW_ALIGN_LEFT,5,15);
     }
     if (pinned) {
-        const int x = date_x - date_width;
+        const int x = trailing_x - trailing_width;
         epd_fill_rect((EpdRect){x-23,center-9,10,4},0x58,fb);
         epd_fill_rect((EpdRect){x-19,center-5,2,12},0x58,fb);
         epd_fill_triangle(x-22,center-1,x-14,center-1,x-18,center-6,0x58,fb);
     }
-    if (date) ui_text_fixed_vc(fb,date_x,center,date_px,date,EPD_DRAW_ALIGN_RIGHT,false);
+    if (trailing) ui_text_fixed_vc_gray(fb,trailing_x,center,caption_px,trailing,
+                                      EPD_DRAW_ALIGN_RIGHT,trailing_ink,UI_INK_WHITE);
     if (progress < 0) return;
 
     const double turn = 6.283185307179586;
@@ -551,7 +552,8 @@ static void draw_documents(app_ctx_t *ctx,uint8_t *fb){
         if (!d) break;
         const char *date_label=d->cleanup_pending?UI_MSG("清理待重试"):
                                d->date[0]?d->date:s_excerpt_catalog?"—":UI_MSG("未导入");
-        draw_content_list_item(fb,document_row(row),d->name,NULL,date_label,d->pinned,s_excerpt_catalog ? -1 : d->pct);
+        draw_content_list_item(fb,document_row(row),d->name,NULL,date_label,UI_INK_BLACK,
+                               d->pinned,s_excerpt_catalog ? -1 : d->pct);
     }
     int pages=count?(int)((count+document_rows()-1)/document_rows()):1;
     ui_nav_draw_pager(fb,(int)count,UI_MSG("篇文档"),ctx->leaf,pages);ui_nav_draw(fb,s_excerpt_catalog ? 2 : 1);
@@ -631,9 +633,12 @@ static bool s_requested_open_home;
 static bool s_reader_return_home;
 static shelf_entry_t* s_shelf;
 static shelf_entry_t *s_shelf_page;
-static int s_shelf_author_leaf = -1, s_shelf_author_row;
+static int s_shelf_metadata_leaf = -1, s_shelf_metadata_row;
+static unsigned s_shelf_metadata_changed;
+static bool s_shelf_metadata_next_queued;
 static book_shelf_index_t s_shelf_disk;
 static bool s_shelf_paged, s_shelf_disk_valid, s_shelf_index_dirty;
+static bool s_shelf_titles_need_sort;
 static uint32_t s_shelf_page_first, s_shelf_page_count, s_shelf_disk_media;
 static unsigned s_shelf_disk_titles, s_shelf_titles;
 static uint64_t s_shelf_contents;
@@ -900,6 +905,7 @@ static app_redraw_t reader_wide_preview(app_ctx_t *ctx);
 static void prepare_inline_image(void);
 static void release_page_images(void);
 static void sort_shelf(app_ctx_t* ctx);
+static void shelf_use_cached_titles(void);
 static bool shelf_load_page(int leaf);
 static void shelf_require_complete(app_ctx_t *ctx);
 static void shelf_index_checkpoint(app_ctx_t *ctx, bool allow_large);
@@ -1036,6 +1042,12 @@ static EpdRect shelf_item_rect(int row) {
     if (!app_settings_shelf_list()) return row_rect(row);
     return content_list_row(row,CONTENT_LIST_TOP,shelf_list_step());
 }
+static void draw_shelf_list_row(uint8_t *fb, EpdRect rect, const shelf_entry_t *item, bool divider) {
+    const char *ext = strrchr(item->path, '.');
+    const char *format = ext && !strcasecmp(ext, ".epub") ? "EPUB" : "TXT";
+    draw_content_list_item(fb, rect, item->name, item->author, format, 8, item->pinned, item->pct);
+    if (divider) ui_hairline(fb, rect.y + rect.height - 1, rect.x, rect.width, UI_GRAY_ITEM_LINE);
+}
 static void release_spare_covers(void) {
     for (int i = 0; i < SHELF_SPARE_COVERS; ++i) free(s_spare_covers[i].gray);
     memset(s_spare_covers, 0, sizeof(s_spare_covers));
@@ -1084,6 +1096,13 @@ static uint8_t* load_cover_gray(const char* source, const char* title, const cha
     }
     perf.b=1;return gray;
 }
+static void load_shelf_cover(shelf_cover_t *slot, const shelf_entry_t *item) {
+    if (!item || slot->file_epoch != book_index_cache_file_epoch(item->size, item->modified)) return;
+    bool unused;
+    slot->gray = load_cover_gray(item->path, item->name, item->author, true,
+                                 &unused, &slot->width, &slot->height);
+}
+
 static uint64_t shelf_cover_identity(const shelf_entry_t *item) {
     const char *parts[] = {item->path, item->name, item->author, ttf_font_path()};
     uint64_t hash = UINT64_C(14695981039346656037);
@@ -1357,12 +1376,15 @@ static void reader_footer_chapter_name(char *dst, size_t cap) {
 static void draw_shelf_title(uint8_t *fb,EpdRect card,const char *full){
     int caption_width=shelf_caption_width(card);
     int px=ui_text_effective_px(UI_TEXT_BODY);
+    const int line_height=ui_text_line_height(UI_TEXT_BODY);
+    const int top=shelf_cover_top(card)+shelf_cover_height()+16;
+    const int rows=card.y+card.height-top>=2*line_height?2:1;
     if(ui_text_fixed_width_px(px,full)<=caption_width){
-        ui_text_fixed_vc(fb,card.x+card.width/2,shelf_cover_top(card)+shelf_cover_height()+16+ui_text_line_height(UI_TEXT_BODY)/2,px,full,EPD_DRAW_ALIGN_CENTER,false);
+        ui_text_fixed_vc(fb,card.x+card.width/2,top+line_height/2,px,full,EPD_DRAW_ALIGN_CENTER,false);
         return;
     }
     char lines[2][256]={{0}};const char *next=full;
-    for(int row=0;row<2;++row){size_t used=0;
+    for(int row=0;row<rows;++row){size_t used=0;
         while(*next&&used+5<sizeof(lines[row])){
             unsigned char ch=(unsigned char)*next;size_t bytes=ch<0x80?1:ch<0xe0?2:ch<0xf0?3:4;
             if(strlen(next)<bytes)break;
@@ -1371,11 +1393,11 @@ static void draw_shelf_title(uint8_t *fb,EpdRect card,const char *full){
             used+=bytes;next+=bytes;
         }
     }
-    if(*next){size_t n=strlen(lines[1]);
-        while(n&&ui_text_fixed_width_px(px,lines[1])+ui_text_fixed_width_px(px,"…")>caption_width){do{--n;}while(n&&((unsigned char)lines[1][n]&0xc0)==0x80);lines[1][n]=0;}
-        strlcat(lines[1],"…",sizeof(lines[1]));
+    if(*next){char *last=lines[rows-1];size_t n=strlen(last);
+        while(n&&ui_text_fixed_width_px(px,last)+ui_text_fixed_width_px(px,"…")>caption_width){do{--n;}while(n&&((unsigned char)last[n]&0xc0)==0x80);last[n]=0;}
+        strlcat(last,"…",sizeof(lines[0]));
     }
-    for(int i=0;i<2;++i)if(lines[i][0])ui_text_fixed_vc(fb,card.x+card.width/2,shelf_cover_top(card)+shelf_cover_height()+16+ui_text_line_height(UI_TEXT_BODY)/2+i*ui_text_line_height(UI_TEXT_BODY),px,lines[i],EPD_DRAW_ALIGN_CENTER,false);
+    for(int i=0;i<rows;++i)if(lines[i][0])ui_text_fixed_vc(fb,card.x+card.width/2,top+line_height/2+i*line_height,px,lines[i],EPD_DRAW_ALIGN_CENTER,false);
 }
 static uint32_t chapter_end(void) {
     return s_chapter + 1 < book_chapter_count()
@@ -1505,6 +1527,7 @@ static void search_finish(app_ctx_t* ctx, bool apply) {
             } else document_search_memory_notice();
         } else {
             memcpy(s_query, query, len + 1);
+            if (s_query[0]) shelf_use_cached_titles();
             refresh_search_matches();
             sort_shelf(ctx);
         }
@@ -2665,7 +2688,8 @@ static void render_view(app_ctx_t* ctx, uint8_t* fb) {
                 const shelf_entry_t *item = shelf_entry_at(ctx->leaf * rows + row);
                 if (!item) break;
                 if (list) {
-                    draw_content_list_item(fb,shelf_item_rect(row),item->name,item->author,NULL,item->pinned,item->pct);
+                    const bool divider = row+1 < rows && ctx->leaf*rows+row+1 < s_visible_count;
+                    draw_shelf_list_row(fb,shelf_item_rect(row),item,divider);
                     continue;
                 }
                 EpdRect r=row_rect(row);
@@ -3883,7 +3907,18 @@ static bool open_book_mode(app_ctx_t* ctx, const char* path, bool restart) {
     s_active_stats = reading_stats_for_card(progress_card_id("/sdcard/"));
     char original[BOOK_STORE_PATH_MAX];
     const char *title_path = book_excerpt_original_path(path,original,sizeof(original)) ? original : path;
-    if (!book_title_display(title_path,s_book_title,sizeof(s_book_title))) {
+    char embedded_title[sizeof(s_book_title)] = "";
+    if (book_kind() == BOOK_KIND_EPUB) {
+        char author[1];
+        (void)book_epub_metadata(title_path,embedded_title,sizeof(embedded_title),author,sizeof(author));
+    } else if (title_path != path) {
+        const char *ext = strrchr(title_path,'.');
+        if (ext && !strcasecmp(ext,".epub")) {
+            char author[1];
+            (void)book_epub_metadata_cached(title_path,embedded_title,sizeof(embedded_title),author,sizeof(author));
+        }
+    }
+    if (!book_title_resolve(title_path,embedded_title,s_book_title,sizeof(s_book_title))) {
         const char *filename = strrchr(title_path,'/');
         clean_filename(s_book_title,sizeof(s_book_title),filename ? filename+1 : title_path);
     }
@@ -3992,11 +4027,33 @@ static int compare_books(const void* a, const void* b) {
     int name=content_name_compare(x->name,y->name);return name?name:strcmp(x->path,y->path);
 }
 static void sort_shelf(app_ctx_t* ctx) {
-    s_shelf_author_leaf = -1;
+    s_shelf_metadata_leaf = -1;
+    s_shelf_titles_need_sort = false;
     if (s_count > 1) qsort(s_shelf, s_count, sizeof(*s_shelf), compare_books);
     s_visible_count = 0;
     while (s_visible_count < s_count && shelf_matches(&s_shelf[s_visible_count])) ++s_visible_count;
     ctx->leaf = 0;
+}
+static bool shelf_update_epub(shelf_entry_t *item, bool allow_parse) {
+    if (item->metadata_ready) return false;
+    const char *ext = strrchr(item->path, '.');
+    if (!ext || strcasecmp(ext, ".epub")) return false;
+    char title[sizeof(item->name)], author[sizeof(item->author)];
+    const esp_err_t result = allow_parse
+        ? book_epub_metadata(item->path, title, sizeof(title), author, sizeof(author))
+        : book_epub_metadata_cached(item->path, title, sizeof(title), author, sizeof(author));
+    if (result != ESP_OK) return false;
+    char name[sizeof(item->name)];
+    if (!book_title_resolve(item->path, title, name, sizeof(name))) return false;
+    const bool changed = strcmp(item->author, author) || strcmp(item->name, name);
+    copy_text(item->name, sizeof(item->name), name);
+    copy_text(item->author, sizeof(item->author), author);
+    item->metadata_ready = true;
+    return changed;
+}
+static void shelf_use_cached_titles(void) {
+    for (int i = 0; i < s_count; ++i)
+        if (!s_shelf[i].removed) (void)shelf_update_epub(&s_shelf[i], false);
 }
 static bool shelf_reserve(void) {
     if ((size_t)s_count < s_shelf_capacity) return true;
@@ -4107,17 +4164,8 @@ static void scan_shelf_dir(const char *root, bool is_flash, records_handle_t hid
         shelf_entry_t candidate = {0};
         shelf_entry_t *item = &candidate;
         copy_text(item->path, sizeof(item->path), path);
-        if (!book_title_display(item->path, item->name, sizeof(item->name)))
+        if (!shelf_update_epub(item, false) && !book_title_display(item->path, item->name, sizeof(item->name)))
             clean_filename(item->name, sizeof(item->name), ent->d_name);
-        if (!strcasecmp(ext, ".epub")) {
-            char title[sizeof(item->name)] = {0};
-            char author[sizeof(item->author)] = {0};
-            // Listing must stay cheap and bounded: never parse every EPUB before
-            // the shelf is first painted. Opening a book populates this cache.
-            // 首屏列书只读已有元数据缓存，不在封面出现前逐本解析 EPUB。
-            if (book_epub_metadata_cached(item->path, title, sizeof(title), author, sizeof(author)) == ESP_OK)
-                copy_text(item->author, sizeof(item->author), author);
-        }
         item->search_match = content_name_matches(item->name, item->path, s_query);
         item->size = st.st_size;
         item->modified = st.st_mtime;
@@ -4166,16 +4214,9 @@ static bool shelf_backfill_visit(const char* path, const book_progress_t* progre
     shelf_entry_t candidate = {0};
     shelf_entry_t* item = &candidate;
     copy_text(item->path, sizeof(item->path), path);
-    if (!book_title_display(item->path, item->name, sizeof(item->name)))
+    if (!shelf_update_epub(item, false) && !book_title_display(item->path, item->name, sizeof(item->name)))
         clean_filename(item->name, sizeof(item->name), base);
     if (!item->name[0]) return true;
-    const char* ext = strrchr(base, '.');
-    if (ext && !strcasecmp(ext, ".epub")) {
-        char title[sizeof(item->name)] = {0};
-        char author[sizeof(item->author)] = {0};
-        if (book_epub_metadata_cached(item->path, title, sizeof(title), author, sizeof(author)) == ESP_OK)
-            copy_text(item->author, sizeof(item->author), author);
-    }
     item->size = (uint32_t)st.st_size;
     item->modified = st.st_mtime;
     // 内置书根固定在 /flash 下，与 book_store.c 和 open_book 的前缀判断一致。
@@ -4354,10 +4395,16 @@ static uint32_t shelf_index_order(void) {
 }
 
 static bool shelf_load_page(int leaf) {
-    s_shelf_author_leaf = -1;
-    if (!s_shelf_paged) return true;
+    s_shelf_metadata_leaf = -1;
     int rows = shelf_rows();
     uint32_t first = (uint32_t)leaf * rows;
+    if (!s_shelf_paged) {
+        for (uint32_t i = first; i < (uint32_t)s_visible_count && i-first < (uint32_t)rows; ++i) {
+            if (!s_shelf[i].removed && shelf_update_epub(&s_shelf[i], false))
+                s_shelf_titles_need_sort = s_shelf_index_dirty = true;
+        }
+        return true;
+    }
     if (first > s_shelf_disk.count || !s_shelf_disk_valid ||
         s_shelf_disk_media != record_store_media_epoch() ||
         s_store_revision != book_store_revision() || s_shelf_disk_titles != book_title_revision() ||
@@ -4369,6 +4416,7 @@ static bool shelf_load_page(int leaf) {
         s_shelf_page_count = 0;
         return false;
     }
+    for (uint32_t i = 0; i < count; ++i) (void)shelf_update_epub(&s_shelf_page[i], false);
     s_shelf_page_first = first;
     s_shelf_page_count = count;
     return true;
@@ -4420,6 +4468,33 @@ static bool shelf_try_index(void) {
     return ok;
 }
 
+void app_book_prepare_startup_covers(int64_t deadline_us) {
+    if (s_view != SHELF || !record_store_ready() || app_settings_shelf_list() ||
+        esp_timer_get_time() >= deadline_us) return;
+    s_book_options = content_options_load(false, app_settings_shelf_recent_sort());
+    if (!shelf_try_index() || esp_timer_get_time() >= deadline_us) return;
+
+    app_ctx_t ctx = {.leaf=0};
+    prepare_covers(&ctx);
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    const book_cover_size_t size = shelf_grid_side() == 2 ? BOOK_COVER_LARGE : BOOK_COVER_SMALL;
+    // 按书架首页顺序填缓存，超时或内存不足时交回普通刷新流程。
+    // Fill the visible page in order and defer remaining covers when out of time or memory.
+    for (int row = 0; row < shelf_rows(); ++row) {
+        if (!(s_cover_pending_mask & (1u << row))) continue;
+        if (deadline_us-esp_timer_get_time() < 150000 ||
+            heap_caps_get_free_size(caps) < SHELF_SPARE_RESERVE+book_cover_capacity(size) ||
+            !record_store_ready() || s_shelf_disk_media != record_store_media_epoch()) break;
+        shelf_cover_t *slot = &s_covers[row];
+        load_shelf_cover(slot, shelf_entry_at(row));
+        if (slot->gray) {
+            s_cover_pending_mask &= ~(1u << row);
+            slot->pending = false;
+        }
+        vTaskDelay(1);
+    }
+}
+
 static bool shelf_materialize(void) {
     if (!s_shelf_paged) return s_shelf_cache_valid;
     SHELF_PERF_SCOPE(perf, SP_SHELF_INDEX, 3, 0);
@@ -4435,6 +4510,16 @@ static bool shelf_materialize(void) {
     }
     if (!book_shelf_index_load(&s_shelf_disk, s_shelf)) return false;
     s_count = (int)count;
+    for (uint32_t i = 0; i < s_shelf_page_count && s_shelf_page_first + i < count; ++i) {
+        shelf_entry_t *item = &s_shelf[s_shelf_page_first + i];
+        const shelf_entry_t *visible = &s_shelf_page[i];
+        if (strcmp(item->path,visible->path) || item->size != visible->size ||
+            item->modified != visible->modified) continue;
+        if (strcmp(item->name,visible->name)) s_shelf_titles_need_sort = s_shelf_index_dirty = true;
+        copy_text(item->name,sizeof(item->name),visible->name);
+        copy_text(item->author,sizeof(item->author),visible->author);
+        item->metadata_ready = visible->metadata_ready;
+    }
     s_shelf_paged = false;
     read_pico_sd_info_t sd = {0};
     read_pico_sd_get_info(&sd);
@@ -4459,7 +4544,8 @@ static void shelf_require_complete(app_ctx_t *ctx) {
 }
 
 static void shelf_index_publish(void) {
-    if (!s_shelf_index_dirty || s_shelf_paged || s_shelf_audit_pending || s_query[0] || s_delete_retries || s_save_failed ||
+    if (!s_shelf_index_dirty || s_shelf_titles_need_sort || s_shelf_paged || s_shelf_audit_pending ||
+        s_query[0] || s_delete_retries || s_save_failed ||
         !s_shelf_cache_valid || !s_shelf_progress_valid) return;
     SHELF_PERF_SCOPE(perf, SP_SHELF_INDEX, 2, 0);
     record_store_lock();
@@ -4577,6 +4663,7 @@ static void manage_apply(app_ctx_t* ctx) {
         bool removed = false;
         err = book_store_delete(s_managed.path, &removed);
         if (removed) {
+            book_epub_metadata_forget(s_managed.path);
             // 物理目录有变动，待所有清理完成后重新对账。/ Reconcile the changed directory after cleanup completes.
             s_shelf_cache_valid = false;
             retry->entry.removed = true;
@@ -5740,6 +5827,10 @@ static app_redraw_t content_sort_action(app_ctx_t *ctx,const ui_gesture_event_t 
         s_document_options=next;sort_documents();ctx->leaf=0;
     }else{
         s_book_options=next;s_recent_sort=s_book_options.mode==CONTENT_RECENT;
+        if (next.mode == CONTENT_NAME) {
+            shelf_use_cached_titles();
+            refresh_search_matches();
+        }
         sort_shelf(ctx);
         s_shelf_index_dirty = true;
     }
@@ -6068,6 +6159,7 @@ static void on_enter(app_ctx_t* ctx) {
     if (reuse) {
         refresh_cached_progress(ctx);
         sort_shelf(ctx);
+        (void)shelf_load_page(ctx->leaf);
         (void)open_requested_book(ctx);
     } else {
         s_count = s_visible_count = 0;
@@ -6111,6 +6203,7 @@ static void book_on_exit(app_ctx_t* ctx) {
     save_progress();
     book_recent_index_flush();
     shelf_index_checkpoint(ctx, true);
+    if (s_shelf_titles_need_sort && !s_shelf_paged) sort_shelf(ctx);
     shelf_index_publish();
     refresh_finished_document();
     s_reader_return_home = false;
@@ -6560,14 +6653,11 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx, int direction) {
     int next = ctx->leaf + direction;
     if (s_view != SHELF || s_scan_pending || s_clear_confirm || next < 0 || next >= leaves())
         return APP_REDRAW_NONE;
-    if (s_shelf_paged) {
-        SHELF_PERF_SCOPE(perf, SP_SHELF_INDEX, 4, next);
-        if (!shelf_load_page(next)) {
-            s_shelf_disk_valid = false;
-            s_scan_pending = true;
-            ctx->leaf = next;
-            return APP_REDRAW_PAGE;
-        }
+    if (!shelf_load_page(next)) {
+        s_shelf_disk_valid = false;
+        s_scan_pending = true;
+        ctx->leaf = next;
+        return APP_REDRAW_PAGE;
     }
     ctx->leaf = next;
     s_pressed_control = -1;
@@ -6577,36 +6667,90 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx, int direction) {
     return APP_REDRAW_AREA;
 }
 
-static app_redraw_t shelf_author_tick(app_ctx_t *ctx) {
-    if (s_shelf_author_leaf != ctx->leaf) {
-        s_shelf_author_leaf = ctx->leaf;
-        s_shelf_author_row = 0;
+static void queue_next_shelf_metadata(int leaf, int rows) {
+    const uint32_t first = (uint32_t)(leaf+1)*rows;
+    if (first >= (uint32_t)s_visible_count) return;
+    uint32_t count = (uint32_t)s_visible_count-first;
+    if (count > (uint32_t)rows) count = (uint32_t)rows;
+    const uint32_t media = record_store_media_epoch();
+    if (!s_shelf_paged) {
+        for (uint32_t i = 0; i < count; ++i)
+            if (!s_shelf[first+i].removed && !s_shelf[first+i].metadata_ready)
+                book_epub_metadata_schedule(s_shelf[first+i].path,media);
+        return;
+    }
+    shelf_entry_t *next = heap_caps_malloc(count*sizeof(*next), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (next && book_shelf_index_page(&s_shelf_disk,first,count,next))
+        for (uint32_t i = 0; i < count; ++i) book_epub_metadata_schedule(next[i].path,media);
+    free(next);
+}
+
+static app_redraw_t redraw_shelf_metadata_list(app_ctx_t *ctx, int rows) {
+    unsigned changed = s_shelf_metadata_changed;
+    s_shelf_metadata_changed = 0;
+    s_area = (EpdRect){0};
+    s_mode = MODE_GL16;
+    ui_text_set_system_scale(true);
+    lock_draw();
+    while (changed) {
+        const int row = __builtin_ctz(changed);
+        changed &= changed-1;
+        const int index = ctx->leaf*rows+row;
+        const shelf_entry_t *item = shelf_entry_at(index);
+        if (!item) continue;
+        const EpdRect rect = shelf_item_rect(row);
+        draw_shelf_list_row(ctx->fb,rect,item,row+1 < rows && index+1 < s_visible_count);
+        s_area = ui_rect_union(s_area,rect);
+    }
+    unlock_draw();
+    return s_area.width ? APP_REDRAW_AREA : APP_REDRAW_NONE;
+}
+
+static app_redraw_t shelf_metadata_tick(app_ctx_t *ctx) {
+    if (s_shelf_metadata_leaf != ctx->leaf) {
+        s_shelf_metadata_leaf = ctx->leaf;
+        s_shelf_metadata_row = 0;
+        s_shelf_metadata_changed = 0;
+        s_shelf_metadata_next_queued = false;
     }
     const int rows = shelf_rows();
-    while (s_shelf_author_row < rows) {
-        const int row = s_shelf_author_row++;
+    const bool list = app_settings_shelf_list();
+    while (s_shelf_metadata_row < rows) {
+        const int row = s_shelf_metadata_row++;
         shelf_entry_t *item = shelf_entry_at(ctx->leaf*rows+row);
         if (!item) {
-            s_shelf_author_row = rows;
+            s_shelf_metadata_row = rows;
             break;
         }
         const char *ext = strrchr(item->path,'.');
-        if (item->removed || item->author[0] || !ext || strcasecmp(ext,".epub")) continue;
+        if (item->removed || item->metadata_ready || !ext || strcasecmp(ext,".epub")) continue;
 
-        // 每次空闲只读一份 EPUB 元数据，先让书名和翻页区显示出来。
-        // Read one EPUB's metadata per idle tick after painting titles and pagination.
-        char title[sizeof(item->name)], author[sizeof(item->author)];
-        const esp_err_t err = book_epub_metadata(item->path,title,sizeof(title),author,sizeof(author));
+        // Read at most one EPUB per idle tick. Keep the displayed page order stable.
+        const bool changed = shelf_update_epub(item, true);
         s_cover_next_ms = esp_timer_get_time()/1000 + 150;
-        if (err != ESP_OK || !author[0]) return APP_REDRAW_NONE;
-        copy_text(item->author,sizeof(item->author),author);
+        if (changed && !s_shelf_paged) s_shelf_titles_need_sort = s_shelf_index_dirty = true;
+        if (list) {
+            if (changed) s_shelf_metadata_changed |= 1u << row;
+            if (s_shelf_metadata_row < rows) return APP_REDRAW_NONE;
+            break;
+        }
+        if (!changed) return APP_REDRAW_NONE;
         ui_text_set_system_scale(true);
-        s_area = shelf_item_rect(row);
+        const EpdRect card = shelf_item_rect(row);
+        const EpdRect track = shelf_progress_rect(card);
+        const int y = track.y + track.height;
+        s_area = (EpdRect){card.x,y,card.width,card.y+card.height-y};
         s_mode = MODE_GL16;
         lock_draw();
-        draw_content_list_item(ctx->fb,s_area,item->name,item->author,NULL,item->pinned,item->pct);
+        epd_fill_rect(s_area,UI_GRAY_WHITE,ctx->fb);
+        draw_shelf_title(ctx->fb,card,item->name);
         unlock_draw();
         return APP_REDRAW_AREA;
+    }
+    if (list && s_shelf_metadata_changed) return redraw_shelf_metadata_list(ctx,rows);
+    if (!s_shelf_metadata_next_queued) {
+        s_shelf_metadata_next_queued = true;
+        queue_next_shelf_metadata(ctx->leaf,rows);
     }
     return APP_REDRAW_NONE;
 }
@@ -6625,13 +6769,8 @@ static app_redraw_t shelf_cover_tick(app_ctx_t *ctx) {
             slot->pending = false;
             const int index = ctx->leaf * side * side + row;
             if (index < s_visible_count && slot->index == index) {
-                const shelf_entry_t *item = shelf_entry_at(index);
-                if (item && slot->file_epoch == book_index_cache_file_epoch(item->size, item->modified)) {
-                    bool unused;
-                    slot->gray = load_cover_gray(item->path, item->name, item->author, true,
-                                                 &unused, &slot->width, &slot->height);
-                    slot->ready = slot->gray != NULL;
-                }
+                load_shelf_cover(slot, shelf_entry_at(index));
+                slot->ready = slot->gray != NULL;
             }
             s_cover_next_ms = esp_timer_get_time() / 1000 + 120;
             return APP_REDRAW_NONE;
@@ -6762,7 +6901,9 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     if (s_view == SHELF && !s_scan_pending && ctx->now_ms >= s_cover_next_ms &&
         !(touch && touch->touched) && !ctx->released) {
-        app_redraw_t detail = app_settings_shelf_list() ? shelf_author_tick(ctx) : shelf_cover_tick(ctx);
+        app_redraw_t detail = app_settings_shelf_list() ? APP_REDRAW_NONE : shelf_cover_tick(ctx);
+        if (detail == APP_REDRAW_NONE && cover_idle && !s_sort_open && ctx->now_ms >= s_cover_next_ms)
+            detail = shelf_metadata_tick(ctx);
         if (detail != APP_REDRAW_NONE) return detail;
         if (!s_cover_pending_mask) shelf_index_publish();
     }
@@ -6806,7 +6947,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         return APP_REDRAW_PAGE;
     }
     if (cover_idle && s_view == SHELF && !s_scan_pending && !s_cover_pending_mask &&
-        !s_shelf_audit_pending && ctx->now_ms >= s_cover_next_ms)
+        !s_shelf_audit_pending && !s_sort_open && ctx->now_ms >= s_cover_next_ms &&
+        !book_epub_metadata_warm_tick(ctx->now_ms,record_store_media_epoch()))
         book_cover_warm_tick(ctx->now_ms, true);
     return APP_REDRAW_NONE;
 }

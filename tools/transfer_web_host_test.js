@@ -27,7 +27,7 @@ class Element {
   getContext() { return {setTransform() {}, clearRect() {}, fillRect() {}, drawImage() {}, fillText() {},strokeText() {},measureText(text){return {width:text.length*24}},getImageData(){return {data:new Uint8ClampedArray(684*1216*4)}},putImageData:()=>{this.pixelWrites=(this.pixelWrites||0)+1},createImageData(w,h){return {data:new Uint8ClampedArray(w*h*4)}}}; }
   getBoundingClientRect() { return {width: 260}; }
   setPointerCapture() {}
-  toBlob(resolve,type='image/png') { assert.equal(this.width, 684); assert.ok(this.height===1216||this.height===300); resolve({size: 120000,type}); }
+  toBlob(resolve,type='image/png') { assert.equal(this.width, 684); assert.ok(this.height===1216||this.height===320); resolve({size: 120000,type}); }
 }
 
 async function setup({responses = [], confirmations = [true], mode = 'ap'} = {}) {
@@ -41,7 +41,18 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
     return section;
   });
   const document = {
-    getElementById(id) { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); },
+    getElementById(id) {
+      if (!nodes.has(id)) {
+        const node = new Element();
+        if (id === 'bannerPreview') {
+          const [, width, height] = html.match(/id="bannerPreview"[^>]*width="(\d+)" height="(\d+)"/);
+          node.width = Number(width);
+          node.height = Number(height);
+        }
+        nodes.set(id, node);
+      }
+      return nodes.get(id);
+    },
     createElement() { return new Element(); },
     createElementNS() {return new Element();},
     querySelector(selector) {return sections.find(s=>s.dataset.kind==='file');},
@@ -55,7 +66,7 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
       const body=JSON.parse(options.body),op=new URL('http://pico'+url).searchParams.get('op');state.appearancePosts.push({op,body});
       if(op==='font-release')return {status:200,json:async()=>({ok:true})};
       if(op==='font-match')return {status:200,json:async()=>({path:''})};
-      if(op==='preview'){const response={status:200,arrayBuffer:async()=>new Uint8Array(102600).buffer};if(state.holdPreview)return new Promise(resolve=>state.resolvePreview=()=>resolve(response));return response;}
+      if(op==='preview'){const response={status:200,arrayBuffer:async()=>new Uint8Array(684*320/2).buffer};if(state.holdPreview)return new Promise(resolve=>state.resolvePreview=()=>resolve(response));return response;}
       if(op==='wallpaper')state.appearance.wallpaper=body.path;
       else {const {revision,sync_font,font_name,...banner}=body;if(sync_font)banner.font='/sdcard/fonts/'+font_name;state.appearance.banner=banner;}
       state.appearance.revision='rev-'+(state.appearancePosts.length+1);

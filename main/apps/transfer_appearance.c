@@ -213,7 +213,7 @@ static __attribute__((noinline)) esp_err_t appearance_edit(const char *op,const 
     if(!ui_banner_preview_config(&cfg,day,have_date,&pixels,&fits))return response(out,422,"背景图片或字体无法生成预览");
     if(!fits){free(pixels);return response(out,422,"文字超过四行或高度，请缩小字号或缩短内容");}
     if(cancelled&&cancelled(context)){free(pixels);return response(out,503,"操作已取消，请重新读取设置核实");}
-    if(!strcmp(op,"preview")){out->status=200;out->pixels=true;out->data=pixels;out->size=684u*300u/2;return ESP_OK;}
+    if(!strcmp(op,"preview")){out->status=200;out->pixels=true;out->data=pixels;out->size=(size_t)UI_LOCK_WIDTH*UI_HOME_MODULE_HEIGHT/2;return ESP_OK;}
     free(pixels);
     if(strcmp(op,"banner"))return response(out,400,"不支持的操作");
     if(staged_font(cfg.font)){

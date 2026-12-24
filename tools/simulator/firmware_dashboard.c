@@ -13,9 +13,15 @@ static void replay_font_setup(app_ctx_t *ctx) {
 #define SIM_REPLAY_TICK replay_font_setup
 #include "replay.h"
 #include "app_registry.h"
+#include "ui_prepare_splash.h"
 extern int simulator_route;
 void simulator_dashboard(uint8_t *fb,const uint32_t *days,const char *events){
  app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);
+ if(getenv("PICO_SIM_FIRST_SETUP_DEMO")){
+     int64_t deadline=esp_timer_get_time()+UI_PREPARE_SPLASH_BUDGET_MS*1000;
+     app_dashboard_prepare_startup(deadline);
+     app_book_prepare_startup_covers(deadline);
+ }
  for (int i=0;i<3 && s_home_load!=HOME_READY;++i) {ctx.now_ms=s_home_next_ms+1;on_tick(&ctx);}
  on_tick(&ctx);on_tick(&ctx);
  s_reading_days_valid=true;memcpy(s_reading_days,days,30*sizeof(*days));
@@ -27,16 +33,14 @@ void simulator_dashboard(uint8_t *fb,const uint32_t *days,const char *events){
 
 int simulator_home_geometry(int item) {
  home_geometry_t g=home_geometry();
- const int values[]={g.list_y,g.row_height,g.rows,g.grid_y,g.col_x,g.col_step,g.row_step,g.month_x,g.week_y,g.heat_title,g.recent_rule,g.recent_title};
+ const int values[]={g.list_y,g.row_height,g.rows,g.grid_y,g.col_x,g.col_step,g.row_step,g.month_x,g.week_y,HOME_RECORD_TOP,g.recent_rule};
  return item>=0 && item<(int)(sizeof(values)/sizeof(values[0]))?values[item]:0;
 }
 
 int simulator_home_cover_geometry(unsigned part) {
  home_book_t *item=s_current.path[0]?&s_current:&s_recent[0];
  if(!item->path[0])return 0;
- home_geometry_t g=home_geometry();
- recent_title_layout_t title=recent_title_layout(item->title,172);
- EpdRect image=home_cover_rect(item,home_cover_slot(g,title.count*title.line_height,ui_text_line_height(UI_TEXT_CAPTION)));
+ EpdRect image=home_featured_layout(item).cover;
  const int values[]={image.x,image.y,image.width,image.height,(int)item->cover_width,(int)item->cover_height};
  return part<6?values[part]:0;
 }
@@ -50,9 +54,9 @@ unsigned long long simulator_history_seconds(unsigned row){return row<HOME_HISTO
 bool simulator_home_has_documents(void){return s_has_documents;}
 const char *simulator_home_list_path(unsigned row){const char *path=recent_list_path(row);return path?path:"";}
 const char *simulator_home_featured_path(void){return s_current.path[0]?s_current.path:s_recent[0].path;}
+const char *simulator_home_featured_title(void){return s_current.path[0]?s_current.title:s_recent[0].title;}
 
 unsigned simulator_reading_target(void){return content_reading_target_minutes();}
-unsigned simulator_history_bar_width(unsigned row){return row<HOME_HISTORY_MAX_ROWS?history_bar_width(s_history_seconds[row],content_reading_target_minutes()):0;}
 
 // 直接观察实际首页数据，避免测试另算百分比。/ Observe actual Home state rather than recalculating progress in tests.
 int simulator_home_progress(int row){if(row<0){home_book_t *b=s_current.path[0]?&s_current:&s_recent[0];return b->has_progress?b->progress.pct:-1;}if(s_has_documents)return (unsigned)row<s_recent_document_count?s_recent_documents[row].pct:-1;home_book_t *b=recent_book_row((size_t)row);return b&&b->has_progress?b->progress.pct:-1;}

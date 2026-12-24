@@ -85,22 +85,23 @@ void ui_nav_draw_action_row(uint8_t *fb, const char *const *labels, int count) {
 }
 
 EpdRect ui_nav_close_rect(void){return(EpdRect){24,UI_PAGE_Y(73),68,68};}
-static void header_stroke(uint8_t *fb,int x0,int y0,int x1,int y1,uint8_t gray){
+static void nav_stroke(uint8_t *fb,int x0,int y0,int x1,int y1,float radius,uint8_t gray){
     int vx=x1-x0,vy=y1-y0,len=vx*vx+vy*vy;
-    int left=(x0<x1?x0:x1)-2,right=(x0>x1?x0:x1)+2;
-    int top=(y0<y1?y0:y1)-2,bottom=(y0>y1?y0:y1)+2;
+    const int pad = (int)radius+1;
+    int left=(x0<x1?x0:x1)-pad,right=(x0>x1?x0:x1)+pad;
+    int top=(y0<y1?y0:y1)-pad,bottom=(y0>y1?y0:y1)+pad;
     for(int y=top;y<=bottom;y++)for(int x=left;x<=right;x++){
         float t=len?(float)((x-x0)*vx+(y-y0)*vy)/len:0;
         if(t<0)t=0;
         if(t>1)t=1;
         float dx=x-x0-t*vx,dy=y-y0-t*vy;
-        if(dx*dx+dy*dy<=2.25f)epd_draw_pixel(x,y,gray,fb);
+        if(dx*dx+dy*dy<=radius*radius)epd_draw_pixel(x,y,gray,fb);
     }
 }
 void ui_nav_close_in(uint8_t *fb, EpdRect r){
     int x=r.x+r.width/2,y=r.y+r.height/2;
-    header_stroke(fb,x-10,y-10,x+10,y+10,UI_GRAY_BLACK);
-    header_stroke(fb,x-10,y+10,x+10,y-10,UI_GRAY_BLACK);
+    nav_stroke(fb,x-10,y-10,x+10,y+10,1.5f,UI_GRAY_BLACK);
+    nav_stroke(fb,x-10,y+10,x+10,y-10,1.5f,UI_GRAY_BLACK);
 }
 void ui_nav_close(uint8_t *fb){ ui_nav_close_in(fb,ui_nav_close_rect()); }
 EpdRect ui_nav_subpage_close_rect(void) {
@@ -149,9 +150,9 @@ void ui_nav_subpage_header(uint8_t *fb, const char *title, int title_px) {
 
 void ui_nav_parent(uint8_t *fb,EpdRect r,bool enabled){
     int x=r.x+r.width/2,y=r.y+r.height/2;uint8_t gray=enabled?UI_GRAY_BLACK:0xb0;
-    header_stroke(fb,x-13,y,x+13,y,gray);
-    header_stroke(fb,x-13,y,x-3,y-10,gray);
-    header_stroke(fb,x-13,y,x-3,y+10,gray);
+    nav_stroke(fb,x-13,y,x+13,y,1.5f,gray);
+    nav_stroke(fb,x-13,y,x-3,y-10,1.5f,gray);
+    nav_stroke(fb,x-13,y,x-3,y+10,1.5f,gray);
 }
 
 void ui_nav_back(uint8_t *fb, int x, int y) {
@@ -205,6 +206,18 @@ void ui_nav_draw(uint8_t *fb, int active) {
     }
 }
 
+enum { PAGER_ARROW_INSET = 20 };
+
+static void draw_pager_arrow(uint8_t *fb,int x,int y,int size,int direction,uint8_t gray) {
+    x -= direction*PAGER_ARROW_INSET;
+    const int dx = (size+4)/8;
+    const int dy = (size+2)/4;
+    // The 24px chevron has a 2px stroke. Double its nominal stroke at the same size.
+    const float radius = size/12.0f;
+    nav_stroke(fb,x-direction*dx,y-dy,x+direction*dx,y,radius,gray);
+    nav_stroke(fb,x-direction*dx,y+dy,x+direction*dx,y,radius,gray);
+}
+
 EpdRect ui_nav_pager_button(EpdRect band, int direction) {
     return (EpdRect){band.x + (direction < 0 ? 16 : band.width-116),band.y,100,band.height};
 }
@@ -220,8 +233,8 @@ void ui_nav_draw_pager_band(uint8_t *fb, EpdRect band, int count, const char *un
     int y = band.y + band.height/2 + 6;
     int px = ui_text_fit_px(UI_TEXT_CAPTION,label,band.width-240,44);
     ui_text_fixed_vc(fb,band.x+band.width/2,y,px,label,EPD_DRAW_ALIGN_CENTER,false);
-    ui_draw_icon(fb,band.x+58,y,28,UI_ICON_CHEVRON_LEFT,page>0?0:0x90);
-    ui_draw_icon(fb,band.x+band.width-58,y,28,UI_ICON_CHEVRON_RIGHT,page+1<pages?0:0x90);
+    draw_pager_arrow(fb,band.x+58,y,28,-1,page>0?UI_GRAY_BLACK:0x90);
+    draw_pager_arrow(fb,band.x+band.width-58,y,28,1,page+1<pages?UI_GRAY_BLACK:0x90);
 }
 void ui_nav_draw_pager(uint8_t *fb,int count,const char *unit,int page,int pages) {
     ui_nav_draw_pager_band(fb,(EpdRect){0,UI_NAV_PAGER_TOP,UI_LOCK_WIDTH,64},count,unit,page,pages);
@@ -235,9 +248,7 @@ void ui_nav_draw_page_arrows(uint8_t *fb, int center_y, int page, int pages, int
     for (int direction=-1; direction<=1; direction+=2) {
         EpdRect arrow = ui_nav_page_arrow_rect(direction,center_y);
         bool enabled = direction<0 ? page>0 : page+1<pages;
-        ui_draw_icon(fb,arrow.x+arrow.width/2,center_y,30,
-                     direction<0?UI_ICON_CHEVRON_LEFT:UI_ICON_CHEVRON_RIGHT,
-                     enabled?UI_GRAY_BLACK:0x99);
+        draw_pager_arrow(fb,arrow.x+arrow.width/2,center_y,30,direction,enabled?UI_GRAY_BLACK:0x99);
     }
     char label[32];
     ui_snprintf(label,sizeof(label),"%d / %d",page+1,pages);

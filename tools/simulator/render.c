@@ -18,6 +18,8 @@
 #include "ui_kit.h"
 #include "ui_menu.h"
 #include "ui_power_dialog.h"
+#include "ui_prepare_splash.h"
+#include "esp_app_desc.h"
 #include "ui_wallpaper.h"
 #include "app_content_open.h"
 #include "app_font_context.h"
@@ -49,7 +51,6 @@ void simulator_dashboard(uint8_t *fb,const uint32_t *days,const char *events);
 int simulator_home_geometry(int item);
 int simulator_history_state(unsigned part);
 unsigned simulator_reading_target(void);
-unsigned simulator_history_bar_width(unsigned row);
 unsigned long long simulator_history_seconds(unsigned row);
 int simulator_home_cover_geometry(unsigned part);
 int simulator_settings_geometry(int item);
@@ -322,9 +323,14 @@ int main(int argc, char **argv) {
     else if(!strcmp(argv[1],"cloud-0")||!strcmp(argv[1],"onedrive-0"))
         simulator_cloud(fb,argv[2],atoi(argv[3]),argc>=11?argv[10]:"",!strcmp(argv[1],"onedrive-0"));
     else if(!strncmp(argv[1],"settings",8)){simulator_cloud_load(argv[2]);settings_page=simulator_settings(fb,argv[1][8]=='-'?atoi(argv[1]+9):0,atoi(argv[3]),argc>=11?argv[10]:"");}
-    else if(!strcmp(argv[1],"first-setup")){
+    else if(!strcmp(argv[1],"first-setup") || !strcmp(argv[1],"first-setup-demo")){
         extern int simulator_first_setup(uint8_t *, const char *);
-        first_setup_page=simulator_first_setup(fb,argc>=11?argv[10]:"");
+        extern int simulator_first_setup_demo(uint8_t *, const char *);
+        const char *events = argc>=11?argv[10]:"";
+        if (!strcmp(argv[1],"first-setup-demo")) {
+            if (app_settings_first_setup()!=FIRST_SETUP_WELCOME) return 5;
+            first_setup_page=simulator_first_setup_demo(fb,events);
+        } else first_setup_page=simulator_first_setup(fb,events);
         if (first_setup_page<0) simulator_dashboard(fb,(uint32_t[30]){0},"");
     }
     else if(dictionary_app) simulator_dictionary_app(fb,argc>=11?argv[10]:"");
@@ -337,6 +343,7 @@ int main(int argc, char **argv) {
     else if(!strcmp(argv[1],"power")){simulator_system_view=1;FILE *base=fopen("build/simulator/power-background.bin","rb");if(base){if(fread(fb,1,sizeof(fb),base)!=sizeof(fb))memset(fb,255,sizeof(fb));fclose(base);}else simulator_dashboard(fb,(uint32_t[30]){0},"");app_ctx_t ctx={.fb=fb};simulator_replay(&ctx,simulator_system_gesture,simulator_system_key,argc>=11?argv[10]:"");if(simulator_system_view==1)ui_power_dialog_draw(fb);else if(simulator_system_view>=2)ui_power_final_draw(fb,simulator_system_view==3);}
     else if(!strcmp(argv[1],"lock-default"))ui_wallpaper_draw_lock_fallback(fb);
     else if(!strcmp(argv[1],"loading"))ui_draw_full_image(fb,simulator_loading);
+    else if(!strcmp(argv[1],"upgrade-splash"))ui_prepare_splash_draw(fb,esp_app_get_description()->version);
 
     else if(!strcmp(argv[1],"lock-wallpaper")){if(!ui_wallpaper_draw_lock(fb))ui_wallpaper_draw_lock_fallback(fb);}
     else if(!strcmp(argv[1],"lock-reading")){
@@ -359,7 +366,16 @@ int main(int argc, char **argv) {
     const char *probe=getenv("PICO_SIM_SETTINGS_TRACE_PHASE");if(probe)app_settings_trace_storage(probe);
     printf("{\"pages\":%zu,\"width\":684,\"height\":1216,\"settings_page\":%d,\"transfer_view\":%d,\"route\":%d,\"book_view\":%d,\"reader_panel\":%d,\"reader_fullscreen\":%s,\"reader_page\":%d,\"reader_px\":%d,\"files_view\":%d,\"files_folder\":%d,\"image_view\":%d,\"book_path\":", pages,settings_page,transfer_view,simulator_route,simulator_book_view,simulator_reader_panel,simulator_reader_fullscreen?"true":"false",simulator_reader_page,simulator_reader_px,simulator_files_view,simulator_files_folder,simulator_image_view);
     json_string(simulator_book_path());
+    extern const char *simulator_visible_book_title(void);
+    printf(",\"book_display_title\":");json_string(simulator_visible_book_title());
     printf(",\"first_setup_page\":%d",first_setup_page);
+    extern bool simulator_first_setup_demo_wifi(void);
+    extern bool simulator_first_setup_demo_tick(void);
+    extern bool simulator_first_setup_demo_preparing(void);
+    printf(",\"first_setup_wifi\":%s,\"first_setup_tick\":%s,\"first_setup_preparing\":%s",
+           simulator_first_setup_demo_wifi()?"true":"false",
+           simulator_first_setup_demo_tick()?"true":"false",
+           simulator_first_setup_demo_preparing()?"true":"false");
     printf(",\"standard_font_setup\":[%d,%d,%d]",
            ui_standard_font_visible(STANDARD_FONT_HOME),ui_standard_font_visible(STANDARD_FONT_SETTINGS),
            standard_font_status().state);
@@ -495,7 +511,7 @@ int main(int argc, char **argv) {
     printf(",\"font_builtin\":%s,\"font_path\":",active_builtin?"true":"false");json_string(active_font);
     if(font_probe)printf(",\"font_text_covered\":%s,\"builtin_text_covered\":%s",font_text_covered?"true":"false",builtin_text_covered?"true":"false");
     printf(",\"ui_body_px\":%d,\"ui_title_px\":%d,\"ui_caption_px\":%d,\"ui_row_height\":%d,\"ui_detail_height\":%d,\"document_rows\":%d,\"document_row_step\":%d,\"home_geometry\":[",ui_text_effective_px(UI_TEXT_BODY),ui_text_effective_px(UI_TEXT_TITLE),ui_text_effective_px(UI_TEXT_CAPTION),ui_list_row_height(false),ui_list_row_height(true),simulator_document_rows(),simulator_document_row_height());
-    for(int i=0;i<12;++i){if(i)printf(",");printf("%d",simulator_home_geometry(i));}printf("]");
+    for(int i=0;i<11;++i){if(i)printf(",");printf("%d",simulator_home_geometry(i));}printf("]");
     printf(",\"document_row_top\":%d",simulator_document_row_top());
     printf(",\"update_state\":%d,\"update_confirmation\":%s",simulator_settings_update_state(),simulator_settings_update_confirmation()?"true":"false");
     printf(",\"update_channel\":%d",simulator_settings_update_channel());
@@ -539,14 +555,19 @@ int main(int argc, char **argv) {
     printf(",\"banner_items\":[");for(unsigned i=0;i<10;++i){if(i)printf(",");json_string(simulator_banner_item(i));}printf("]");
     printf(",\"banner_text\":");json_string(simulator_banner_text());printf(",\"banner_font\":");json_string(simulator_banner_font());printf(",\"banner_image\":");json_string(simulator_banner_image());
     printf(",\"history_state\":[");for(unsigned p=0;p<11;++p){if(p)printf(",");printf("%d",simulator_history_state(p));}printf("]");
-    printf(",\"reading_target\":%u,\"history_bar_widths\":[",simulator_reading_target());for(unsigned p=0;p<10;++p){if(p)printf(",");printf("%u",simulator_history_bar_width(p));}printf("]");
+    printf(",\"reading_target\":%u",simulator_reading_target());
     printf(",\"history_seconds\":[");for(unsigned p=0;p<10;++p){if(p)printf(",");printf("%llu",simulator_history_seconds(p));}printf("]");
     extern bool simulator_home_has_documents(void);
-    extern const char *simulator_home_list_path(unsigned),*simulator_home_featured_path(void);
+    extern const char *simulator_home_list_path(unsigned),*simulator_home_featured_path(void),*simulator_home_featured_title(void);
     printf(",\"home_has_documents\":%s,\"home_featured_path\":",simulator_home_has_documents()?"true":"false");json_string(simulator_home_featured_path());
+    printf(",\"home_featured_title\":");json_string(simulator_home_featured_title());
     printf(",\"home_list_paths\":[");for(unsigned row=0;row<4;++row){if(row)printf(",");json_string(simulator_home_list_path(row));}printf("]");
     printf(",\"home_cover_geometry\":[");for(unsigned part=0;part<6;++part){if(part)printf(",");printf("%d",simulator_home_cover_geometry(part));}printf("]");
     printf(",\"shelf_geometry\":[");for(int row=0;row<simulator_shelf_geometry_rows();++row){if(row)printf(",");printf("[");for(unsigned part=0;part<14;++part){if(part)printf(",");printf("%d",simulator_shelf_geometry(row,part));}printf("]");}printf("]");
+    extern const char *simulator_shelf_title(unsigned);
+    extern unsigned simulator_shelf_metadata_refreshes(void);
+    printf(",\"shelf_titles\":[");for(int row=0;row<simulator_shelf_geometry_rows();++row){if(row)printf(",");json_string(simulator_shelf_title(row));}printf("]");
+    printf(",\"shelf_metadata_refreshes\":%u",simulator_shelf_metadata_refreshes());
     extern int simulator_files_row_height(void),simulator_files_grid(void),simulator_files_grid_available(void),simulator_files_grid_modes(void),simulator_files_grid_geometry(int),simulator_files_count(void),simulator_files_item_image_folder(int),simulator_files_thumb_ready(int);
     extern const char *simulator_files_item(int),*simulator_files_note(int),*simulator_files_message(void);
     extern int simulator_files_card_geometry(int);extern unsigned simulator_files_notice_serial(void);extern const char *simulator_files_notice(void);

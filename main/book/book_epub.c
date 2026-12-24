@@ -15,6 +15,7 @@
 #include "book_epub.h"
 #include "book_index_cache.h"
 #include "book_image_header.h"
+#include "book_store.h"
 #include "zip_reader.h"
 #include "esp_heap_caps.h"
 #include <stdbool.h>
@@ -23,6 +24,8 @@
 #include <strings.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <pthread.h>
+#include "zlib.h"
 
 #define EPUB_MANIFEST_MAX 8192
 #define EPUB_CHAPTER_MAX 8192
@@ -35,7 +38,8 @@
 #define EPUB_ENTRY_MAX (4u * 1024u * 1024u)
 #define EPUB_COVER_PAGE_MAX (64u * 1024u)
 #define EPUB_CACHE_VERSION 107u
-#define EPUB_META_CACHE_VERSION 1u
+#define EPUB_META_CACHE_VERSION 3u
+#define EPUB_META_CACHE_TAG "epmeta"
 #define EPUB_CSS_MAX (256u * 1024u)
 #define EPUB_CSS_FILE_MAX (128u * 1024u)
 
@@ -106,6 +110,7 @@ typedef struct {
 typedef struct {
     char title[256];
     char author[160];
+    uint32_t checksum;
 } epub_meta_cache_payload_t;
 typedef struct {
     char id[EPUB_ID_CAP]; ///< manifest 标识 / Manifest identifier
@@ -2105,25 +2110,128 @@ esp_err_t book_epub_image(book_epub_t *book, size_t chapter, const char *src,
 uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
 uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
 
+static void copy_metadata_field(char *out, size_t cap, const char *field) {
+    size_t len = strlen(field);
+    if (len >= cap) {
+        len = cap - 1;
+        while (len && ((unsigned char)field[len] & 0xc0) == 0x80) --len;
+    }
+    while (len && field[len - 1] == ' ') --len;
+    memcpy(out, field, len);
+    out[len] = 0;
+}
+
+static uint32_t metadata_checksum(const epub_meta_cache_payload_t *payload) {
+    return (uint32_t)crc32(0, (const Bytef *)payload, offsetof(epub_meta_cache_payload_t, checksum));
+}
+
+static const char *const title_brackets[][2] = {{"(", ")"}, {"（", "）"}, {"【", "】"}, {"[", "]"}};
+
+static char *title_group_start(char *title, char *end, const char *open, const char *close) {
+    const size_t open_len = strlen(open), close_len = strlen(close);
+    if ((size_t)(end-title) <= close_len || strncmp(end-close_len,close,close_len)) return NULL;
+    unsigned depth = 1;
+    for (char *p = end-close_len; p > title;) {
+        --p;
+        if (!strncmp(p,close,close_len)) ++depth;
+        else if (!strncmp(p,open,open_len) && !--depth) return p;
+    }
+    return NULL;
+}
+
+static bool title_blurb(const char *text, size_t len) {
+    return len >= 54 && (strstr(text,"。") || strstr(text,"！") || strstr(text,"？") ||
+                         strchr(text,'!') || strstr(text,"亲自作序") || strstr(text,"重磅") ||
+                         strstr(text,"推荐") || strstr(text,"畅销榜"));
+}
+
+static bool title_imprint(const char *start, const char *end) {
+    static const char *const endings[] = {"出品", "文库", "系列", "丛书"};
+    for (size_t i = 0; i < sizeof(endings)/sizeof(endings[0]); ++i) {
+        size_t len = strlen(endings[i]);
+        if ((size_t)(end-start) >= len && !memcmp(end-len,endings[i],len)) return true;
+    }
+    return false;
+}
+
+static const char *skip_title_separators(const char *p, const char *end) {
+    while (p < end) {
+        if (space(*p) || *p == ':') ++p;
+        else if (end-p >= (ptrdiff_t)strlen("：") && !memcmp(p,"：",strlen("："))) p += strlen("：");
+        else break;
+    }
+    return p;
+}
+
+static bool title_matches_filename(const char *title, const char *path) {
+    const char *stem = strrchr(path,'/');
+    stem = stem ? stem+1 : path;
+    const char *stem_end = strrchr(stem,'.');
+    if (!stem_end || stem_end == stem) stem_end = stem+strlen(stem);
+    const char *title_end = title+strlen(title);
+    for (;;) {
+        title = skip_title_separators(title,title_end);
+        stem = skip_title_separators(stem,stem_end);
+        if (title == title_end || stem == stem_end) return title == title_end && stem == stem_end;
+        if (*title++ != *stem++) return false;
+    }
+}
+
+static void clean_metadata_title(const char *path, char *title) {
+    char *end = title+strlen(title);
+    while (end > title && end[-1] == ' ') *--end = 0;
+    bool removed = false;
+    for (;;) {
+        char *suffix = NULL;
+        for (size_t i = 0; i < sizeof(title_brackets)/sizeof(title_brackets[0]); ++i) {
+            const char *open = title_brackets[i][0], *close = title_brackets[i][1];
+            char *start = title_group_start(title,end,open,close);
+            if (start && start > title &&
+                (title_blurb(start,(size_t)(end-start)) ||
+                 title_imprint(start+strlen(open),end-strlen(close)))) suffix = start;
+        }
+        if (!suffix) break;
+        while (suffix > title && suffix[-1] == ' ') --suffix;
+        *suffix = 0;
+        end = suffix;
+        removed = true;
+    }
+    // Publisher labels can obscure the main title. Let the user's filename decide.
+    static const char publisher_prefix[] = "作家榜经典：";
+    if (!strncmp(title,publisher_prefix,sizeof(publisher_prefix)-1)) {
+        title[0] = 0;
+        return;
+    }
+    // A leftover prose block has no reliable trailing boundary, including a clipped title.
+    for (size_t i = 0; i < sizeof(title_brackets)/sizeof(title_brackets[0]); ++i) {
+        const char *suffix = strstr(title,title_brackets[i][0]);
+        if (suffix && suffix > title && title_blurb(suffix,strlen(suffix))) {
+            title[0] = 0;
+            return;
+        }
+    }
+    if (removed && title_matches_filename(title,path)) title[0] = 0;
+}
+
 esp_err_t book_epub_metadata_cached(const char *path, char *title, size_t title_cap,
                                     char *author, size_t author_cap) {
     if (!path || !title || !title_cap || !author || !author_cap) return ESP_ERR_INVALID_ARG;
     title[0] = author[0] = 0;
     char cache_path[112]; book_index_cache_header_t cache_key;
-    bool cacheable = book_index_cache_prepare(path, "epmeta", EPUB_META_CACHE_VERSION,
+    bool cacheable = book_index_cache_prepare(path, EPUB_META_CACHE_TAG, EPUB_META_CACHE_VERSION,
                                               cache_path, sizeof(cache_path), &cache_key);
     if (cacheable) {
-        FILE* cache = book_index_cache_open_read(cache_path, &cache_key);
+        FILE* cache = book_index_cache_open_persistent_read(cache_path, &cache_key);
         if (cache) {
             epub_meta_cache_payload_t payload;
             bool ok = fread(&payload, 1, sizeof(payload), cache) == sizeof(payload) &&
                 fgetc(cache) == EOF && memchr(payload.title, 0, sizeof(payload.title)) &&
-                memchr(payload.author, 0, sizeof(payload.author));
+                memchr(payload.author, 0, sizeof(payload.author)) &&
+                payload.checksum == metadata_checksum(&payload);
             fclose(cache);
             if (ok) {
-                size_t tn = strlen(payload.title), an = strlen(payload.author);
-                if (tn >= title_cap || an >= author_cap) return ESP_ERR_INVALID_SIZE;
-                memcpy(title, payload.title, tn + 1); memcpy(author, payload.author, an + 1);
+                copy_metadata_field(title, title_cap, payload.title);
+                copy_metadata_field(author, author_cap, payload.author);
                 return ESP_OK;
             }
         }
@@ -2206,7 +2314,7 @@ esp_err_t book_epub_metadata(const char *path, char *title, size_t title_cap, ch
     if (!path || !title || !title_cap || !author || !author_cap) return ESP_ERR_INVALID_ARG;
     if (book_epub_metadata_cached(path, title, title_cap, author, author_cap) == ESP_OK) return ESP_OK;
     char cache_path[112]; book_index_cache_header_t cache_key;
-    bool cacheable = book_index_cache_prepare(path, "epmeta", EPUB_META_CACHE_VERSION,
+    bool cacheable = book_index_cache_prepare(path, EPUB_META_CACHE_TAG, EPUB_META_CACHE_VERSION,
                                               cache_path, sizeof(cache_path), &cache_key);
     book_epub_t *book = psram(sizeof(*book));
     if (!book) return ESP_ERR_NO_MEM;
@@ -2221,34 +2329,112 @@ esp_err_t book_epub_metadata(const char *path, char *title, size_t title_cap, ch
     if (err == ESP_OK) err = load_entry(book, zip_find(book->zip, scratch->opf), &text, &len);
     if (err == ESP_OK) {
         token_t t; xml_reader(&scratch->xml, text, len);
-        size_t title_depth = 0, creator_depth = 0;
+        bool package = false, metadata = false;
+        char *field = NULL;
+        size_t field_cap = 0;
+        epub_meta_cache_payload_t *payload = &scratch->payload;
         while (xml_next(&scratch->xml, &t)) {
-            if (t.kind == XML_OPEN && !title[0] && local_name(t.name, "title")) title_depth = t.depth;
-            else if (t.kind == XML_OPEN && !author[0] && local_name(t.name, "creator")) creator_depth = t.depth;
-            else if (t.kind == XML_TEXT && title_depth && t.depth == title_depth) {
-                if (!decode(t.text, title, title_cap, true, t.cdata)) title[0] = 0;
-                title_depth = 0;
-            } else if (t.kind == XML_TEXT && creator_depth && t.depth == creator_depth) {
-                if (!decode(t.text, author, author_cap, true, t.cdata)) author[0] = 0;
-                creator_depth = 0;
+            if (t.kind == XML_OPEN && t.depth == 1) package = local_name(t.name, "package");
+            if (t.depth == 2 && t.kind != XML_TEXT && local_name(t.name, "metadata")) {
+                if (t.kind == XML_CLOSE) break;
+                metadata = !t.empty;
             }
-            if (title[0] && author[0]) break;
+            if (!package || !metadata || t.depth != 3) continue;
+            if (t.kind == XML_OPEN && !t.empty) {
+                if (!payload->title[0] && local_name(t.name, "title")) {
+                    field = payload->title;
+                    field_cap = sizeof(payload->title);
+                } else if (!payload->author[0] && local_name(t.name, "creator")) {
+                    field = payload->author;
+                    field_cap = sizeof(payload->author);
+                }
+            } else if (t.kind == XML_TEXT && field && !decode(t.text, field, field_cap, true, t.cdata)) {
+                field[0] = 0;
+                field = NULL;
+            } else if (t.kind == XML_CLOSE) {
+                field = NULL;
+            }
         }
-        if (!title[0]) err = ESP_ERR_NOT_FOUND;
-        else if (cacheable) {
-            epub_meta_cache_payload_t *payload = &scratch->payload;
-            snprintf(payload->title, sizeof(payload->title), "%s", title);
-            snprintf(payload->author, sizeof(payload->author), "%s", author);
-            char temp[120];
-            FILE* cache = book_index_cache_open_write(cache_path, &cache_key, temp, sizeof(temp));
-            if (cache) {
-                bool ok = fwrite(payload, 1, sizeof(*payload), cache) == sizeof(*payload);
-                (void)book_index_cache_finish_write(cache, temp, cache_path, ok);
+        if (!package || scratch->xml.failed) err = ESP_ERR_INVALID_RESPONSE;
+        else {
+            clean_metadata_title(path,payload->title);
+            copy_metadata_field(title, title_cap, payload->title);
+            copy_metadata_field(author, author_cap, payload->author);
+            if (cacheable && cache_key.media_epoch != book_index_cache_file_epoch(cache_key.source_size,cache_key.modified))
+                cacheable = false;
+            if (cacheable) {
+                payload->checksum = metadata_checksum(payload);
+                char temp[120];
+                FILE* cache = book_index_cache_open_write(cache_path, &cache_key, temp, sizeof(temp));
+                if (cache) {
+                    bool ok = fwrite(payload, 1, sizeof(*payload), cache) == sizeof(*payload);
+                    (void)book_index_cache_finish_write(cache, temp, cache_path, ok);
+                }
             }
         }
     }
     free(scratch); free(text); book_epub_close(book);
     return err;
+}
+
+void book_epub_metadata_forget(const char *path) {
+    const char *ext = path ? strrchr(path, '.') : NULL;
+    if (!ext || strcasecmp(ext, ".epub")) return;
+    char cache[112];
+    book_index_cache_header_t key;
+    if (book_index_cache_prepare(path, EPUB_META_CACHE_TAG, EPUB_META_CACHE_VERSION,
+                                 cache, sizeof(cache), &key))
+        book_index_cache_invalidate_file(key.source_size,key.modified);
+    book_index_cache_remove(path, EPUB_META_CACHE_TAG);
+}
+
+enum { METADATA_JOBS = 24, METADATA_IDLE_MS = 180 };
+typedef struct {
+    uint32_t media;
+    char path[BOOK_STORE_PATH_MAX];
+} metadata_job_t;
+static metadata_job_t *s_metadata_jobs;
+static unsigned s_metadata_job_count;
+static pthread_mutex_t s_metadata_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+void book_epub_metadata_schedule(const char *path, uint32_t media) {
+    if (!path || strncmp(path, "/sdcard/", 8) || strlen(path) >= BOOK_STORE_PATH_MAX) return;
+    const char *ext = strrchr(path, '.');
+    if (!ext || strcasecmp(ext, ".epub")) return;
+    pthread_mutex_lock(&s_metadata_mutex);
+    if (!s_metadata_jobs) s_metadata_jobs = psram(METADATA_JOBS * sizeof(*s_metadata_jobs));
+    if (s_metadata_jobs && s_metadata_job_count < METADATA_JOBS) {
+        unsigned i = 0;
+        while (i < s_metadata_job_count &&
+               (s_metadata_jobs[i].media != media || strcmp(s_metadata_jobs[i].path,path))) ++i;
+        if (i == s_metadata_job_count) {
+            s_metadata_jobs[i].media = media;
+            strcpy(s_metadata_jobs[i].path,path);
+            ++s_metadata_job_count;
+        }
+    }
+    pthread_mutex_unlock(&s_metadata_mutex);
+}
+
+bool book_epub_metadata_warm_tick(int64_t now_ms, uint32_t media) {
+    static int64_t next;
+    if (now_ms < next) return false;
+    next = now_ms + METADATA_IDLE_MS;
+    metadata_job_t job = {0};
+    pthread_mutex_lock(&s_metadata_mutex);
+    unsigned i = 0;
+    while (i < s_metadata_job_count && s_metadata_jobs[i].media != media) ++i;
+    if (i < s_metadata_job_count) job = s_metadata_jobs[i++];
+    if (i) {
+        s_metadata_job_count -= i;
+        memmove(s_metadata_jobs,s_metadata_jobs+i,s_metadata_job_count*sizeof(*s_metadata_jobs));
+    }
+    pthread_mutex_unlock(&s_metadata_mutex);
+    if (!job.path[0]) return false;
+    char title[1], author[1];
+    if (book_epub_metadata_cached(job.path,title,sizeof(title),author,sizeof(author)) == ESP_OK) return false;
+    (void)book_epub_metadata(job.path,title,sizeof(title),author,sizeof(author));
+    return true;
 }
 
 esp_err_t book_epub_cover(const char *path, uint8_t **data, size_t *size, bool *is_png) {

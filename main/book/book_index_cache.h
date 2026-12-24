@@ -34,6 +34,9 @@ bool book_index_cache_prepare(const char* source, const char* tag, uint32_t vers
                               char* path, size_t cap, book_index_cache_header_t* header);
 /// 校验文件头并返回已定位到载荷的只读文件。/ Validate the header and return a stream positioned at the payload.
 FILE* book_index_cache_open_read(const char* path, const book_index_cache_header_t* expected);
+/// Use only for display metadata with an independent format and source checks.
+FILE* book_index_cache_open_persistent_read(const char* path, const book_index_cache_header_t* expected);
+void book_index_cache_remove(const char* source, const char* tag);
 /// 创建临时文件并写入文件头。/ Create a temporary file and write its header.
 FILE* book_index_cache_open_write(const char* path, const book_index_cache_header_t* header,
                                   char* temp, size_t temp_cap);

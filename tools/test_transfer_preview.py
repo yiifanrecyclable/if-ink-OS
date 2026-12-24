@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix='web-http-',dir=ROOT/'build') as tmp:
   assert request('/file?path=banner%20pic/old.png')[1]==old_banner.read_bytes()
   assert not (card/'banner pic/test.png').exists() and (card/'pictures/banner pic/test.png').read_bytes()==image
   draft={**settings['banner'],'revision':settings['revision'],'background':True,'image':'/sdcard/pictures/banner pic/test.png','font':'','text':'HTTP native preview','size':48,'text_y':100,'date_y':16}
-  code,pixels,_=request('/appearance?op=preview',json.dumps(draft).encode(),'POST');assert code==200 and len(pixels)==102600
+  code,pixels,_=request('/appearance?op=preview',json.dumps(draft).encode(),'POST');assert code==200 and len(pixels)==684*320//2
   code,body,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==200 and json.loads(body)['banner']['text']==draft['text']
   assert request('/files',legacy_delete,'POST')[0]==200 and not old_banner.parent.exists()
   assert (card/'pictures/banner pic/test.png').is_file()

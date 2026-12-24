@@ -5,6 +5,7 @@ def add(key, label, group, native, aux=0, mask=0):
     VIEWS[key] = dict(id=key, label=label, group=group, native=native, aux=aux, mask=mask)
 
 add('baseline-home','首页','主界面','baseline-home')
+add('upgrade-splash','在线升级启动页','启动与锁屏','upgrade-splash')
 add('settings-31','Banner 背景','设置子页','settings-31')
 add('documents','内容 · 文档','主界面','book-8')
 add('book-0','内容 · 图书','主界面','book-0')

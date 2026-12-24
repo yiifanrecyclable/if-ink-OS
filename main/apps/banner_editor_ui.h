@@ -26,7 +26,7 @@ static int s_banner_thumb_next;
 static int64_t s_banner_thumb_next_ms;
 static bool s_banner_thumb_row_changed;
 static EpdRect s_banner_thumb_area;
-static const char *const banner_image_notes[]={UI_MSG("支持 PNG、JPG/JPEG 格式。"),UI_MSG("推荐尺寸：684×300 像素。"),
+static const char *const banner_image_notes[]={UI_MSG("支持 PNG、JPG/JPEG 格式。"),UI_MSG("推荐尺寸：684×320 像素。"),
     UI_MSG("其他尺寸将等比例缩放、居中裁切。"),UI_MSG("设置背景图会减慢首页加载速度")};
 
 static bool banner_picker_page(void){return s_page==SETTINGS_BANNER_IMAGE||s_page==SETTINGS_BANNER_BROWSER;}
@@ -145,10 +145,10 @@ static void banner_footer_draw(uint8_t *fb,int i){
     ui_text_fixed_vc(fb,x+advance+BANNER_FOOTER_TRACKING,y,px,last,EPD_DRAW_ALIGN_LEFT,false);
 }
 static void banner_editor_draw(uint8_t *fb){
-    if(s_quote_preview)ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},s_quote_preview);
-    else ui_text_vc(fb,342,206,UI_TEXT_BODY,UI_MSG("预览暂不可用"),EPD_DRAW_ALIGN_CENTER,false);
-    epd_fill_rect((EpdRect){s_banner_draft.mode?0:36,356,s_banner_draft.mode?UI_LOCK_WIDTH:612,2},UI_GRAY_SECTION_LINE,fb);
-    banner_heading(fb,404,UI_MSG("横幅编辑"));
+    if(s_quote_preview)ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,UI_HOME_MODULE_HEIGHT},s_quote_preview);
+    else ui_text_vc(fb,UI_LOCK_WIDTH/2,UI_STATUS_HEIGHT+UI_HOME_MODULE_HEIGHT/2,UI_TEXT_BODY,UI_MSG("预览暂不可用"),EPD_DRAW_ALIGN_CENTER,false);
+    epd_fill_rect((EpdRect){s_banner_draft.mode?0:36,UI_STATUS_HEIGHT+UI_HOME_MODULE_HEIGHT,s_banner_draft.mode?UI_LOCK_WIDTH:612,2},UI_GRAY_SECTION_LINE,fb);
+    banner_heading(fb,414,UI_MSG("横幅编辑"));
     banner_heading(fb,476,UI_MSG("背景"));
     const char *name=strrchr(s_banner_draft.image,'/');name=name?name+1:s_banner_draft.image;
     char shown[sizeof(s_banner_draft.image)+8];ui_snprintf(shown,sizeof(shown),"%s  ›",s_banner_draft.mode?name:UI_MSG("无背景图"));fit_value(shown,360);

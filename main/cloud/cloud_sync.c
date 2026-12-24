@@ -8,6 +8,7 @@
 #include "ui/ui_i18n.h"
 
 #include "cloud_sync.h"
+#include "book_epub.h"
 #include "book_store.h"
 #include "book_index_cache.h"
 #include "cloud_dav.h"
@@ -22,6 +23,7 @@
 #include "nvs.h"
 #include "read_pico_sd.h"
 #include "read_pico_transfer.h"
+#include "record_store_media.h"
 #include "time_service.h"
 #include "settings.h"
 #include "../font/font_path_policy.h"
@@ -825,6 +827,8 @@ static esp_err_t download_one(const cloud_entry_t *entry) {
             bool missing = kind == SYNC_FILE_BOOK && previous != 0 && errno == ENOENT;
             e = document_store_sync_commit(path, body_sha, body_bytes, assets, count, &unchanged);
             if (kind == SYNC_FILE_BOOK && e == ESP_OK && !unchanged) {
+                book_epub_metadata_forget(path);
+                book_epub_metadata_schedule(path,record_store_media_epoch());
                 if ((previous == 0 || missing) && stat(path, &after) == 0) {
                     if (previous == 0)
                         book_index_cache_invalidate_file(before.st_size, before.st_mtime);

@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from zipfile import ZipFile
+from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("PICO_SIM_RENDER", ROOT / "build/simulator/render")).resolve()
@@ -22,10 +23,10 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     for i in range(25):
         (card / f"books/sub/B{i:02}.txt").write_text("Sample book text. Many words.\n" * 48)
 
-    def render(events=""):
-        args = [str(BINARY), "book-0", "", "0", "48", "build/simulator/frame.bin",
+    def render(events="", view="book-0", path="", **fixtures):
+        args = [str(BINARY), view, path, "0", "48", "build/simulator/frame.bin",
                 "build/simulator/titles.txt", "0", "0", "builtin", events]
-        env = {**os.environ, "PICO_SIM_CARD_ROOT": str(card), "PICO_SIM_SHELF_INDEX": "1"}
+        env = {**os.environ, "PICO_SIM_CARD_ROOT": str(card), "PICO_SIM_SHELF_INDEX": "1", **fixtures}
         checked = subprocess.run(args, cwd=work, env=env, capture_output=True, text=True, check=True)
         return json.loads(checked.stdout)
 
@@ -42,7 +43,15 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     assert seeded["book_sort_mode"] == 3
     first = render()
     assert first["pages"] == 3 and first["shelf_indexed"] and first["book_items"][0].endswith("B00.txt")
-    for event in ("k,2,0,0,0", "t,628,1087,628,1087"):
+    ready_frame = (work / "build/simulator/frame.bin").read_bytes()
+    prepared = render(PICO_SIM_SHELF_STARTUP="1")
+    assert prepared["shelf_indexed"] and prepared["book_items"] == first["book_items"]
+    assert (work / "build/simulator/frame.bin").read_bytes()[56*342:] == ready_frame[56*342:]
+    assert pixels(48,1074,68,1098) == b"\xff" * 240
+    assert pixels(74,1086,76,1087) == b"\x99"
+    stroke = pixels(606,1086,614,1087)
+    assert sum(nibble == 0 for byte in stroke for nibble in (byte & 15, byte >> 4)) >= 5
+    for event in ("k,2,0,0,0", "t,628,1087,628,1087", "t,610,1086,610,1086"):
         second = render(event)
         assert second["shelf_indexed"] and second["pages"] == 3 and second["reader_page"] == 1, second
     third = render("k,2,0,0,0;k,2,0,0,0")
@@ -84,8 +93,14 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     assert list_icon != grid_icon
     center = first_row[1] + first_row[3] // 2
     top, bottom = center - 22, center + 22
-    title, date, ring = (pixels(a,top,b,bottom) for a,b in ((36,470),(480,600),(608,638)))
-    assert set(date) == {255} and set(ring) != {255}
+    title, file_format, ring = (pixels(a,top,b,bottom) for a,b in ((36,470),(480,600),(608,638)))
+    assert min(min(byte & 15, byte >> 4) for byte in file_format) == 8
+    assert set(ring) != {255}
+    divider = first_row[1]+first_row[3]-1
+    assert pixels(36,divider,648,divider+1) == bytes([0xbb])*306
+    last_row = rows[-1]
+    bottom_rule = last_row[1]+last_row[3]-1
+    assert pixels(36,bottom_rule,648,bottom_rule+1) == bytes([0xff])*306
     assert render()["shelf_geometry"][0] == first_row
     doc_view = render(f"{documents};{toggle}")
     assert doc_view["book_view"] == 8
@@ -96,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     doc_center = doc_view["document_row_top"] + (doc_view["document_row_step"] - 10) // 2
     doc_top, doc_bottom = doc_center - 22, doc_center + 22
     assert pixels(36,doc_top,470,doc_bottom) == title and pixels(608,doc_top,638,doc_bottom) == ring
-    assert pixels(480,doc_top,600,doc_bottom) != date
+    assert pixels(480,doc_top,600,doc_bottom) != file_format
     unchanged = render(f"{documents};{toggle};{books}")
     assert unchanged["shelf_geometry"][0] == first_row, unchanged
     row_x, row_y, row_w, row_h = first_row[:4]
@@ -104,6 +119,7 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     assert render(f"l,{x},{y},{x},{y}")["book_view"] == 3
     opened_from_list = render(f"t,{x},{y},{x},{y}")
     assert opened_from_list["book_view"] == 10 and opened_from_list["book_path"].endswith("A00.txt")
+    assert opened_from_list["book_display_title"] == "A00"
     assert render("k,2,0,0,0")["reader_page"] == 1
     grid_again = render(toggle)
     assert 0 < grid_again["shelf_geometry"][0][2] < 612 and grid_again["shelf_geometry"][0][6] > 0
@@ -111,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
 
     with ZipFile(card / "books/Z-author.epub", "w") as epub:
         epub.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
-        epub.writestr("book.opf", '<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Z-author</dc:title><dc:creator>Test Author</dc:creator></metadata><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>')
+        epub.writestr("book.opf", '<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>  Z embedded &amp; <![CDATA[real]]> title  </dc:title><dc:creator>Test Author</dc:creator></metadata><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>')
         epub.writestr("chapter.xhtml", "<html><body><p>A book with an author.</p></body></html>")
     stat = (card / "books").stat()
     os.utime(card / "books", (stat.st_atime, stat.st_mtime + 2))
@@ -121,8 +137,53 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     author_row = last["shelf_geometry"][4]
     author_center = author_row[1] + author_row[3] // 2
     assert set(pixels(52,author_center+8,320,author_row[1]+author_row[3])) != {255}
+    assert last["shelf_titles"][4] == "Z embedded & real title"
+    epub_format = pixels(480,author_center-22,600,author_center+22)
+    assert min(min(byte & 15, byte >> 4) for byte in epub_format) == 8
+    assert epub_format != file_format
+    path = "/sdcard/books/Z-author.epub"
+    assert render(view="book-10", path=path)["book_display_title"] == "Z embedded & real title"
+    assert render(view="book-10", path=path, PICO_TEST_FOPEN_READ_FAIL=path)["book_display_title"] == "Z embedded & real title"
+    assert render(f"t,342,1105,342,1105",view="book-10",path=path)["book_display_title"] == "Z embedded & real title"
+    assert render(view="baseline-home")["home_featured_title"] == "Z embedded & real title"
+
+    titles = work/"build/simulator/nvs/rp_titles"
+    titles.mkdir(parents=True,exist_ok=True)
+    title_key = 2166136261
+    for byte in path.encode():
+        title_key = ((title_key ^ byte)*16777619) & 0xffffffff
+    (titles/f"t_{title_key:08x}").write_bytes(path.encode()+b"\0My own title\0")
+    assert render(view="book-10",path=path)["book_display_title"] == "My own title"
+    assert render(view="baseline-home")["home_featured_title"] == "My own title"
 
     (work / "build/simulator/nvs/read_pico/sys_size").write_bytes(bytes([160]))
     large = render()
     assert large["shelf_indexed"] and len(large["shelf_geometry"]) == 9
-    print("PASS native shelf: indexed pagination, adaptive list density, EPUB authors, layout persistence, sorting and direct reading")
+
+    previous_root_time = (card/"books").stat().st_mtime_ns
+    metadata = {}
+    for i, (embedded, expected) in enumerate((
+        ("投资与中国(查理亲自作序！从文明现代化角度，解析中国未来的价值投资宝典)", "投资与中国"),
+        ("生活札记【写尽世间的幽默，沉淀4年重磅长篇。既写生活，也写生活的道理】", "生活札记"),
+        ("生活札记（修订版）", "生活札记（修订版）"),
+        ("乡野纪事（黄昏返乡的人翻开旧日记。走过村道才明白，当年错过了多少值得记下的事。）", "乡野纪事"),
+        ("作家榜经典：局外人（一个人在烈日下做出的选择。故事追问自由和孤独。） (经典文库)", "00-Metadata-4"),
+        ("边城（这是一段过长的宣传文字。原始文件把括号截断了，已经无法确认后缀的结束位置。", "00-Metadata-5"),
+    )):
+        name = f"00-Metadata-{i}.epub"
+        with ZipFile(card/"books"/name,"w") as epub:
+            epub.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+            epub.writestr("book.opf", f'<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>{escape(embedded)}</dc:title></metadata></package>')
+        metadata[f"/sdcard/books/{name}"] = expected
+    stat = (card/"books").stat()
+    os.utime(card/"books", ns=(stat.st_atime_ns,max(previous_root_time,stat.st_mtime_ns)+2_000_000_000))
+    cold = render()
+    assert cold["shelf_titles"][:len(metadata)] == list(metadata.values())
+    assert cold["shelf_metadata_refreshes"] == 1
+    warm = render()
+    assert warm["shelf_titles"][:len(metadata)] == list(metadata.values())
+    assert warm["shelf_metadata_refreshes"] == 0
+    for path, expected in metadata.items():
+        assert render(view="book-10",path=path)["book_display_title"] == expected
+        assert render(view="book-10",path=path,PICO_TEST_FOPEN_READ_FAIL=path)["book_display_title"] == expected
+    print("PASS native shelf: paging, layout, EPUB metadata, grouped refresh, cross-boot cache, title cleanup and overrides")

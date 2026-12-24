@@ -89,6 +89,9 @@ with tempfile.TemporaryDirectory(prefix='shelf-fit-',dir=R/'build') as tmp:
         assert sw>0 and sh>0,(name,home['home_cover_geometry'])
         assert abs(w*source_h-h*source_w)<=max(source_w,source_h),(name,w,h)
         assert 28<=x and x+w<=216 and 0<h<=246,(name,x,y,w,h)
+        ink_rows=[row for row in range(698,1136) if any(tone(pixels,col,row)<15 for col in range(28,216))]
+        assert ink_rows[0]==y and ink_rows[-1]>=y+h+24,(name,ink_rows[0],ink_rows[-1],y,h)
+        assert abs((ink_rows[0]-696)-(1136-ink_rows[-1]-1))<=2,(name,ink_rows[0],ink_rows[-1])
         assert_corner_outline(pixels,x,y,w,h)
         assert tone(pixels,x+w//2,y+h//2)<15
     assert len(list(cache.glob('*-284x300-fit.bin')))==4

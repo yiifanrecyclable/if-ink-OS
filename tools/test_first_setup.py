@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,9 +123,65 @@ def exercise(language, install_resources, no_card=False):
         assert after["standard_font_setup"][0] == 0 and after["dictionary_setup"][0] == 0
 
 
+def exercise_preview(language, online):
+    # 走网页所用的回放入口，检查跨应用跳转和演练存储。/ Cover web replay routing and private storage.
+    sys.path.insert(0,str(ROOT/"tools/simulator"))
+    from first_setup_preview import FirstSetupPreview
+    demo = FirstSetupPreview(ROOT,ROOT/"build/simulator")
+    try:
+        assert demo.info["first_setup_page"] == 0
+        for page in (0,1):
+            demo.due = 0
+            demo.poll()
+            assert demo.info["first_setup_page"] == page
+        if language:
+            demo.input(tap(501,691))
+        for event,page in ((tap(342,822),5),(tap(501,822),8),(finish,2)):
+            demo.input(event)
+            assert demo.info["first_setup_page"] == page
+        demo.input(start)
+        assert demo.info["first_setup_wifi"]
+        if online:
+            demo.input(tap(342,469))
+            assert not demo.info["first_setup_wifi"] and demo.info["first_setup_page"] == 3
+            demo.input(start)
+            assert demo.due is not None
+            for _ in range(3):
+                if demo.due is not None:
+                    demo.due = 0
+                    demo.poll()
+            assert demo.due is None
+        else:
+            demo.input(tap(342,1133))
+        if online:
+            demo.input(finish)
+        assert demo.info["first_setup_preparing"] and demo.info["first_setup_page"] >= 0
+        assert demo.due is not None
+        preparing_frame = demo.frame.read_bytes()
+        subprocess.run([str(demo.render_tool),"upgrade-splash","","0","48",
+                        "build/simulator/upgrade.bin","build/simulator/titles.txt","0","0","builtin"],
+                       cwd=demo.work,env=demo.env,check=True,capture_output=True,timeout=30)
+        assert preparing_frame == (demo.work/"build/simulator/upgrade.bin").read_bytes()
+        demo.input(finish)
+        assert demo.frame.read_bytes() == preparing_frame
+        for elapsed in range(1,5):
+            demo.due = 0
+            demo.poll()
+            assert demo.info["first_setup_preparing"] == (elapsed < 4)
+        assert demo.info["first_setup_page"] == -1 and demo.state()["screen"] == "baseline-home"
+        assert (demo.work/"card/fonts"/FONT).is_file() == online
+        assert (demo.work/"card/system/ime/pinyin.ifdict").is_file() == (online and language == 0)
+    finally:
+        demo.close()
+    assert not demo.work.exists()
+
+
 if __name__ == "__main__":
     exercise(0,False)
     exercise(0,False,no_card=True)
     exercise(0,True)
     exercise(1,True)
+    exercise_preview(0,True)
+    exercise_preview(1,True)
+    exercise_preview(0,False)
     print("PASS: upgrade bypass, welcome, language, timezone, resumable TF folder guide, WiFi entry/skip, no-card exit, Chinese downloads and English font only, completion without repeated offers")

@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='home-recent-') as dire
     for i in range(4):
         render('settings-5',tap(108+156*i,300))
         info,frame=render();top,step,rows=info['home_geometry'][:3];counts.append(rows)
-        assert top==712 and top<info['home_geometry'][11] and 4<=rows<=6
+        assert top==info['home_geometry'][10]+16==712 and 4<=rows<=6
         assert top+step*rows<=1120
         paths=[]
         for row in range(rows):

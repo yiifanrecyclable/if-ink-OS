@@ -67,6 +67,18 @@ static uint64_t cache_hash(const char* source, const char* tag) {
     return hash;
 }
 
+static bool cache_path(uint64_t hash, const char *tag, char *path, size_t cap) {
+    int n = snprintf(path, cap, "/sdcard/.readpico/index/%016llx-%s.bin",
+                     (unsigned long long)hash, tag);
+    return n > 0 && (size_t)n < cap;
+}
+
+void book_index_cache_remove(const char *source, const char *tag) {
+    if (!source || strncmp(source, "/sdcard/", 8)) return;
+    char path[112];
+    if (cache_path(cache_hash(source, tag), tag, path, sizeof(path))) (void)remove(path);
+}
+
 bool book_index_cache_prepare(const char* source, const char* tag, uint32_t version,
                               char* path, size_t cap, book_index_cache_header_t* header) {
     if (!source || strncmp(source, "/sdcard/", 8) || !tag || !*tag || !path || !cap || !header)
@@ -80,12 +92,10 @@ bool book_index_cache_prepare(const char* source, const char* tag, uint32_t vers
         .modified = (int64_t)st.st_mtime, .path_hash = hash,
         .media_epoch = book_index_cache_file_epoch(st.st_size, st.st_mtime),
     };
-    int n = snprintf(path, cap, "/sdcard/.readpico/index/%016llx-%s.bin",
-                     (unsigned long long)hash, tag);
-    return n > 0 && (size_t)n < cap;
+    return cache_path(hash, tag, path, cap);
 }
 
-FILE* book_index_cache_open_read(const char* path, const book_index_cache_header_t* expected) {
+static FILE* cache_open_read(const char* path, const book_index_cache_header_t* expected, bool persistent) {
     SHELF_PERF_SCOPE(perf,SP_INDEX_PROBE,0,0);
     if (!path || !expected) return NULL;
     FILE* file = fopen(path, "rb");
@@ -94,10 +104,18 @@ FILE* book_index_cache_open_read(const char* path, const book_index_cache_header
     bool ok = fread(&found, 1, sizeof(found), file) == sizeof(found) &&
         found.magic == expected->magic && found.version == expected->version &&
         found.source_size == expected->source_size && found.modified == expected->modified &&
-        found.path_hash == expected->path_hash && found.media_epoch == expected->media_epoch &&
+        found.path_hash == expected->path_hash && (persistent || found.media_epoch == expected->media_epoch) &&
         expected->media_epoch == book_index_cache_file_epoch(expected->source_size, expected->modified);
     if (!ok) { fclose(file); return NULL; }
     perf.b=1;return file;
+}
+
+FILE* book_index_cache_open_read(const char* path, const book_index_cache_header_t* expected) {
+    return cache_open_read(path, expected, false);
+}
+
+FILE* book_index_cache_open_persistent_read(const char* path, const book_index_cache_header_t* expected) {
+    return cache_open_read(path, expected, true);
 }
 
 FILE* book_index_cache_open_write(const char* path, const book_index_cache_header_t* header,

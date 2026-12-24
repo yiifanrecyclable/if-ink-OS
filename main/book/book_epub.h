@@ -66,12 +66,16 @@ content_language_t book_epub_language_for_text(const book_epub_t *book, size_t c
 void book_epub_remember_language(book_epub_t *book, content_language_t language);
 /// 从 OPF 封面声明读取 JPEG/PNG 原始数据；调用方 free。/ Read declared EPUB cover bytes; caller frees data.
 esp_err_t book_epub_cover(const char *path, uint8_t **data, size_t *size, bool *is_png);
-/// 只读 OPF 的书名和作者；供书架显示。/ Read OPF title and creator for the shelf.
+/// Read OPF title and creator. A readable package can return empty fields.
 esp_err_t book_epub_metadata(const char *path, char *title, size_t title_cap, char *author, size_t author_cap);
 /// 只读取已有元数据缓存，锁屏路径不打开和解析 EPUB。
 /// Read an existing metadata cache only; the lock path must not open or parse an EPUB.
 esp_err_t book_epub_metadata_cached(const char *path, char *title, size_t title_cap,
                                     char *author, size_t author_cap);
+void book_epub_metadata_forget(const char *path);
+void book_epub_metadata_schedule(const char *path, uint32_t media);
+/// Run one queued metadata job after the foreground UI has had a chance to draw.
+bool book_epub_metadata_warm_tick(int64_t now_ms, uint32_t media);
 
 bool book_epub_excerpt_heading(book_epub_t *book, size_t chapter, unsigned target,
                                char parent[BOOK_SUBTOC_TITLE_BYTES],

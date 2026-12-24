@@ -41,6 +41,7 @@
 #include "app_font_context.h"
 #include "ui_font.h"
 #include "ui_kit.h"
+#include "ui_prepare_splash.h"
 #include "vcom_setup.h"
 #ifdef IFINK_WAKE_TIMING_TEST
 #define WAKE_SCOPE SHELF_PERF_SCOPE
@@ -210,7 +211,9 @@ void app_main(void) {
 
     sleep_resume_target_t resume={0};
     bool restored=false;
-    const bool resume_pending = vcom_status == ESP_OK && sleep_resume_pending();
+    const bool show_upgrade = pico_ota_take_update_startup() && hw.touch_ready &&
+                              vcom_status == ESP_OK && !app_settings_first_setup_pending();
+    const bool resume_pending = !show_upgrade && vcom_status == ESP_OK && sleep_resume_pending();
     if(resume_pending){
         read_pico_sd_info_t card={0};
         {
@@ -228,6 +231,7 @@ void app_main(void) {
                      boot_pmu && boot_pmu->status_ok ? boot_pmu->wake_reason : -1);
 #endif
     int64_t home_wake_deadline_us = 0;
+    int64_t upgrade_splash_shown_us = 0;
     if (restored) {
         enum { HOME_WAKE_PREPARE_US = 2500000 };
         if (hw.touch_ready && present_wake_notice(&hl, framebuffer))
@@ -239,8 +243,12 @@ void app_main(void) {
         read_pico_i2c_census_take();
         if (epd_clear()) {
             epd_hl_set_all_white(&hl);
-            draw_boot_splash(&hl,framebuffer);
-            guard_draw_result(&hl, update_display_from_white(&hl));
+            if (show_upgrade) ui_prepare_splash_draw(framebuffer, esp_app_get_description()->version);
+            else draw_boot_splash(&hl,framebuffer);
+            enum EpdDrawError draw = update_display_from_white(&hl);
+            guard_draw_result(&hl, draw);
+            if (show_upgrade && draw == EPD_DRAW_SUCCESS)
+                upgrade_splash_shown_us = esp_timer_get_time();
         } else {
             display_resume_clean_next();
         }
@@ -284,5 +292,6 @@ void app_main(void) {
         .first_app = first,
         .reader_resume = reader_resume,
         .home_wake_deadline_us = home_wake_deadline_us,
+        .upgrade_splash_shown_us = upgrade_splash_shown_us,
     });
 }

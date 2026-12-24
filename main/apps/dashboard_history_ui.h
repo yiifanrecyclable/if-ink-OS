@@ -10,7 +10,11 @@ static int s_history_page,s_history_count;
 static uint64_t s_history_seconds[HOME_HISTORY_MAX_ROWS];
 static bool s_history_has_card,s_history_save_failed;
 
-static EpdRect history_more_rect(void){return (EpdRect){504,home_geometry().heat_title-40,160,80};}
+static EpdRect history_more_rect(home_geometry_t g) {
+    EpdRect last = home_heatmap_cell(g, HOME_HEAT_COLS-1, 0);
+    int x = last.x+last.width+8;
+    return (EpdRect){x,g.week_y-24,UI_LOCK_WIDTH-20-x,48};
+}
 static EpdRect history_target_rect(void){
     EpdRect close = ui_nav_subpage_close_rect();
     return (EpdRect){468,close.y,196,close.height};
@@ -72,14 +76,6 @@ static void history_date(char *out,size_t cap,uint32_t day) {
     static const char *weekdays[]={UI_MSG("周一"),UI_MSG("周二"),UI_MSG("周三"),UI_MSG("周四"),UI_MSG("周五"),UI_MSG("周六"),UI_MSG("周日")};
     ui_snprintf(out,cap,"%04d-%02d-%02d %s",date.tm_year+1900,date.tm_mon+1,date.tm_mday,weekdays[(day+3)%7]);
 }
-// 达标后只截满图形，实际分钟仍完整显示；各页与首页共用同一个目标。
-// Saturate the graphic at the shared Home/list target while retaining the full measured duration.
-static int history_bar_width(uint64_t seconds,unsigned minutes) {
-    uint64_t target=(uint64_t)minutes*60;
-    if(!target||!seconds)return 0;
-    if(seconds>=target)return 612;
-    return (int)((seconds*612+target-1)/target);
-}
 static int history_target_row_height(void){int h=ui_text_line_height(UI_TEXT_BODY)+36;return h<104?104:h;}
 static EpdRect history_target_row(int index){return (EpdRect){36,history_list_top()+index*history_target_row_height(),612,history_target_row_height()};}
 static void history_render(uint8_t *fb) {
@@ -112,8 +108,8 @@ static void history_render(uint8_t *fb) {
         int date_px=ui_text_fit_px(UI_TEXT_BODY,date,612-duration_w-24,ui_text_line_height(UI_TEXT_BODY));
         ui_text_fixed_vc(fb,36,top+ui_text_line_height(UI_TEXT_BODY)/2,date_px,date,EPD_DRAW_ALIGN_LEFT,false);
         ui_text_fixed_vc(fb,648,top+ui_text_line_height(UI_TEXT_BODY)/2,duration_px,duration,EPD_DRAW_ALIGN_RIGHT,false);
-        EpdRect bar={36,top+ui_text_line_height(UI_TEXT_BODY)+12,612,12};ui_fill_round_rect(fb,bar,6,0xee);
-        bar.width=history_bar_width(s_history_seconds[row],target);if(bar.width)ui_fill_round_rect(fb,bar,6,0x44);
+        ui_draw_progress_ticks(fb,38,top+ui_text_line_height(UI_TEXT_BODY)+12,UI_LOCK_WIDTH-76,
+                               s_history_seconds[row],(uint64_t)target*60);
         epd_fill_rect((EpdRect){36,top+history_row_height()-12,612,1},UI_GRAY_ITEM_LINE,fb);
     }
     if(!s_history_today)ui_text_vc(fb,342,440,UI_TEXT_BODY,UI_MSG("请先设置日期与时间"),EPD_DRAW_ALIGN_CENTER,false);

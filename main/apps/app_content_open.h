@@ -21,6 +21,8 @@ bool app_device_settings_bluetooth_visible(void);
 bool app_book_request_open(const char *path);
 bool app_book_request_open_from_home(const char *path);
 void app_book_request_shelf_from_home(void);
+/// 利用现有索引和时间预算预热书架第一页。/ Preload the first shelf page using the existing index and a time budget.
+void app_book_prepare_startup_covers(int64_t deadline_us);
 void app_book_request_excerpts(void);
 bool app_image_request_open(const char *path);
 void app_files_request_folder(int folder);

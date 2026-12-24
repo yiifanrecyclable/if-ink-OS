@@ -4,6 +4,10 @@
  */
 #include "app_loop.h"
 #include "bundled_assets.h"
+#include "esp_app_desc.h"
+#include "settings.h"
+#include "app_registry.h"
+#include "esp_timer.h"
 esp_err_t bundled_assets_install(void){return ESP_OK;}
 #include "ui_gesture.h"
 #include "ui_menu.h"
@@ -18,6 +22,34 @@ const app_desc_t app_transfer = {.title="transfer"};
 static int pending_error;
 static bool reader_active;
 static unsigned home_prewarms;
+static unsigned prepare_splash_draws, startup_home_prepares, startup_shelf_prepares;
+static bool setup_completed;
+static app_redraw_t finish_setup(app_ctx_t *ctx) {
+    ctx->request_app = app_home_page();
+    return APP_REDRAW_NONE;
+}
+const app_desc_t app_first_setup = {.title="setup", .on_tick=finish_setup};
+const esp_app_desc_t *esp_app_get_description(void) {
+    static const esp_app_desc_t desc = {.version="0.2.10-beta.3"};
+    return &desc;
+}
+first_setup_state_t app_settings_first_setup(void) {
+    return setup_completed ? FIRST_SETUP_DONE : FIRST_SETUP_NETWORK;
+}
+void ui_prepare_splash_draw(uint8_t *fb, const char *version) {
+    (void)fb;
+    assert(!strcmp(version,"0.2.10-beta.3"));
+    ++prepare_splash_draws;
+}
+void app_dashboard_prepare_startup(int64_t deadline_us) {
+    assert(deadline_us == esp_timer_get_time()+5000000);
+    ++startup_home_prepares;
+}
+void app_book_prepare_startup_covers(int64_t deadline_us) {
+    assert(deadline_us == esp_timer_get_time()+5000000);
+    assert(startup_home_prepares==1);
+    ++startup_shelf_prepares;
+}
 static unsigned power_dialog_draws, power_dialog_taps, poweroffs;
 esp_err_t app_book_flush_pending(void){return pending_error;}
 bool app_book_reader_active(void){return reader_active;}
@@ -250,6 +282,18 @@ int main(void) {
     reset();idle_minutes=1;pmu_sample.status_ok=false;time_step=60000000;first.on_before_lock=before_lock;
     add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();assert(!idle_locks&&!before_locks);
 
+    for (unsigned finished=0; finished<2; ++finished) {
+        reset();
+        setup_completed=finished;
+        prepare_splash_draws=startup_home_prepares=startup_shelf_prepares=0;
+        for (int i=0;i<6;++i) add(0,0,0,0);
+        app_loop_config_t config={.first_app=&app_first_setup};
+        run_config(&config);
+        assert(prepare_splash_draws==finished && startup_home_prepares==finished &&
+               startup_shelf_prepares==finished && enters==1);
+    }
+    setup_completed=false;
+
     // 切页只输出一次，取消回调不吞掉请求，重复点当前页不额外绘制。/ Present a transition once, retain its request across cancellation and avoid extra same-page rendering.
     reset();request_on_touch=true;second.present=navigation_present;
     add(100,400,1,0);add(0,0,0,0);run();assert(navigation_presents==1);
@@ -458,4 +502,6 @@ void ui_power_dialog_set_unsaved(bool unsaved,bool restart){(void)unsaved;(void)
 static bool records_media_ready;
 void record_store_media(bool ready){records_media_ready=ready;}
 bool record_store_ready(void){return records_media_ready;}
+uint32_t record_store_media_epoch(void){return 1;}
+bool book_epub_metadata_warm_tick(int64_t now_ms,uint32_t media){(void)now_ms;(void)media;return false;}
 esp_err_t storage_maintenance_run(storage_maintenance_result_t *result){*result=(storage_maintenance_result_t){0};return ESP_OK;}

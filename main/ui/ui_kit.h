@@ -85,6 +85,7 @@ extern "C" {
 // Share a 56px status band; raise legacy body anchors by 24px while keeping bottom controls anchored.
 #define UI_STATUS_HEIGHT 56
 #define UI_STATUS_CENTER_Y 30
+#define UI_HOME_MODULE_HEIGHT 320
 #define UI_PAGE_Y(legacy_y) ((legacy_y) - (80 - UI_STATUS_HEIGHT))
 
 #define UI_HEADER_TITLE_Y 32

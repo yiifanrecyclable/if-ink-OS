@@ -99,7 +99,8 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='book-intro-') as di
                       '<manifest><item id="c" href="cover.png" media-type="image/png"/></manifest></package>')
         book.writestr('cover.png', png)
 
-    assert frame('book-10', path='/sdcard/books/Sharp.epub')['book_view'] == 10
+    sharp = frame('book-10', path='/sdcard/books/Sharp.epub')
+    assert sharp['book_view'] == 10 and sharp['book_display_title'] == 'Sharp'
     raw = (out / 'frame.bin').read_bytes()
     start = 340 * 342 + 160 // 2
     assert raw[start:start + 64] == b'\xf0' * 64

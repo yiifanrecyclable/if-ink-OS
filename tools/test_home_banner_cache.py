@@ -46,11 +46,11 @@ static int fake_stat(const char *p,struct stat *st){assert(*p);if(missing)return
 static bool ui_banner_preview_config(const content_banner_config_t *cfg,uint32_t day,bool valid,uint8_t **out,bool *fits){
  (void)cfg;(void)day;(void)valid;++renders;*out=NULL;*fits=true;
  if(failures){--failures;return false;}
- *out=malloc(684*300/2);assert(*out);memset(*out,frame_value,684*300/2);return true;
+ *out=malloc(684*320/2);assert(*out);memset(*out,frame_value,684*320/2);return true;
 }
 '''+block+r'''
 static void rebuild(void){int before=renders;prepare_quote_bitmap();assert(renders==before+1&&s_quote_key_valid);}
-static void reuse(void){int before=renders;uint8_t *p=s_quote_bitmap;prepare_quote_bitmap();assert(renders==before&&p==s_quote_bitmap&&s_quote_key_valid);for(unsigned i=0;i<684*300/2;++i)assert(p[i]==frame_value);}
+static void reuse(void){int before=renders;uint8_t *p=s_quote_bitmap;prepare_quote_bitmap();assert(renders==before&&p==s_quote_bitmap&&s_quote_key_valid);for(unsigned i=0;i<684*320/2;++i)assert(p[i]==frame_value);}
 int main(void){
  memset(&config,0,sizeof(config));config.version=3;config.show_date=config.show_text=1;config.quote_px=96;strcpy(config.text,"quote");
  rebuild();reuse();home_exit(NULL);assert(s_home_load==HOME_RECENTS);reuse();

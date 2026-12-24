@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from views import VIEWS
 from fixtures import prepare
+from first_setup_preview import FirstSetupPreview
 from cloud_client import CloudController,CloudError,PRIVATE as CLOUD_PRIVATE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,6 +73,7 @@ class Preview:
         self.file_notice_due=0
         self.excerpt_notice_due=0
         self.ble_pager_due=0
+        self.first_setup = None
         self.render()
 
     def documents(self, cloud=False):
@@ -391,6 +393,14 @@ class Preview:
         self.state_path.write_text(json.dumps(self.state, ensure_ascii=False), encoding='utf-8')
 
     def snapshot(self):
+        if self.first_setup:
+            try:
+                self.first_setup.poll()
+            except (subprocess.SubprocessError, ValueError, OSError) as exc:
+                self.first_setup.due = None
+                print(f"first setup preview failed: {exc}", flush=True)
+                return {**self.snapshot_state(), "message": "引导演练暂时失败，请退出后重新开始"}
+            return self.snapshot_state()
         # 页面轮询时检查源文件与预览资源，代码更新后自动重新生成帧。
         # Polls rebuild changed native sources and refresh the frame.
         current=None
@@ -424,11 +434,15 @@ class Preview:
             self.state["message"] = "预览编译或渲染暂时失败；保留上一帧"
             self.failed_signature=current
             print(f"preview refresh failed: {exc}", flush=True)
+        return self.snapshot_state()
+
+    def snapshot_state(self):
+        setup = self.first_setup.state() if self.first_setup else {"first_setup_active": False}
         return {**self.state, 'cloud_state':self.cloud.snapshot(), "books": self.documents(), "cloud": self.documents(True),
                 'views':list(VIEWS.values()),'view_label':VIEWS.get(self.state['screen'],{}).get('label','Markdown阅读'),
                 'web_version':hashlib.sha256(WEB_SESSION + (HERE/'index.html').read_bytes()).hexdigest()[:12],
                 "baseline": "0.3.3-rc58", "width": 684, "height": 1216,
-                "cloud_mode": "readonly-webdav"}
+                "cloud_mode": "readonly-webdav", **setup}
 
     def open_book(self, name):
         allowed = {d["id"] for d in self.documents()}
@@ -438,7 +452,26 @@ class Preview:
 
     def action(self, data):
         action = data.get("action")
-        self.state["message"] = ""
+        if action == "first-setup":
+            if self.cloud.snapshot()["busy"]:
+                raise CloudError("同步进行中，请先取消同步。")
+            setup = FirstSetupPreview(ROOT, BUILD)
+            if self.first_setup:
+                self.first_setup.close()
+            self.first_setup = setup
+            return self.snapshot()
+        if self.first_setup:
+            if action in ("exit-first-setup", "home"):
+                self.first_setup.close()
+                self.first_setup = None
+                return self.snapshot()
+            if action in ("next", "previous"):
+                data = {"action": "key", "key": 2 if action == "next" else 0}
+                action = "key"
+            if action not in ("gesture", "key"):
+                raise ValueError("请先退出首次装机演练")
+        if not self.first_setup:
+            self.state["message"] = ""
         if self.cloud.snapshot()['busy'] and action not in ('gesture','key','view','cloud-cancel','home','cloud','shelf','settings','files','contents'):
             raise CloudError('同步进行中，请先取消同步。')
         if action=='cloud-cancel':self.cloud.request_cancel();self.render();return self.snapshot()
@@ -487,6 +520,9 @@ class Preview:
                 coords=[data.get(k) for k in ('x','y','xx','yy')]
                 if kind not in ('p','m','c','t','l','u','d','r','a','q') or any(type(n) is not int or not 0<=n<(684 if i%2==0 else 1216) for i,n in enumerate(coords)):raise ValueError('手势无效')
                 event=kind+','+','.join(map(str,coords))
+            if self.first_setup:
+                self.first_setup.input(event)
+                return self.snapshot()
             native = VIEWS.get(screen, {}).get('native', '')
             if native=='cloud-0':
                 self.state.update(events=[event],root_view=None)
@@ -689,7 +725,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 return self.reply(200, PREVIEW.snapshot())
             if path == "/api/frame":
-                return self.reply(200, (BUILD / "frame.bin").read_bytes(), "application/octet-stream")
+                frame = PREVIEW.first_setup.frame if PREVIEW.first_setup else BUILD / "frame.bin"
+                return self.reply(200, frame.read_bytes(), "application/octet-stream")
         self.reply(404, {"error": "not found"})
 
     def do_POST(self):
@@ -708,6 +745,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if path == "/api/input":
                         result = PREVIEW.action(data)
+                    elif PREVIEW.first_setup:
+                        raise ValueError("请先退出首次装机演练")
                     elif path=="/api/cloud/config":
                         PREVIEW.cloud.configure(data);PREVIEW.state.update(events=[],root_view=None,screen='cloud-sync');PREVIEW.replay_origin=None;PREVIEW.cloud.start();PREVIEW.render();result=PREVIEW.snapshot()
                     elif path=="/api/cloud/forget":

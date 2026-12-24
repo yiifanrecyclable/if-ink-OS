@@ -33,6 +33,7 @@
 #include "app.h"
 #include "app_content_open.h"
 #include "app_first_setup.h"
+#include "book_epub.h"
 #include "book_store.h"
 #include "book_progress.h"
 #include "document_store.h"
@@ -44,6 +45,7 @@
 #include "esp_log.h"
 #include "read_pico_transfer.h"
 #include "read_pico_sd.h"
+#include "record_store_media.h"
 #include "settings.h"
 #include "file_references.h"
 #include "shelf_perf.h"
@@ -116,7 +118,13 @@ static void transfer_directory_moved(const char *old_path, const char *new_path)
     }
 }
 
+static esp_err_t transfer_book_changed(const char *path) {
+    book_epub_metadata_forget(path);
+    book_epub_metadata_schedule(path,record_store_media_epoch());
+    return book_progress_forget(path);
+}
 static esp_err_t transfer_file_deleted(const char *path){
+    book_epub_metadata_forget(path);
     if(transfer_book_file(path)){esp_err_t err=book_progress_forget(path);if(err!=ESP_OK)return err;(void)book_title_clear(path);}
     return ESP_OK;
 }
@@ -128,6 +136,9 @@ static esp_err_t transfer_file_moved(const char *old_path,const char *new_path,u
         err=book_progress_forget(old_path);if(err!=ESP_OK)return err;
         if(was_last){err=book_progress_set_last_path(new_path);if(err!=ESP_OK)return err;}
         (void)book_title_clear(old_path);
+        book_epub_metadata_forget(old_path);
+        book_epub_metadata_forget(new_path);
+        book_epub_metadata_schedule(new_path,record_store_media_epoch());
     }
     return ESP_OK;
 }
@@ -1055,7 +1066,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
             s_free = book_store_free_bytes(&s_root);
             read_pico_transfer_cfg_t cfg = {.mode = s_mode,.use_selected_wifi=s_use_selected_wifi, .root_dir = s_root.path, .is_flash = s_root.is_flash,
                 .file_limit = book_store_file_limit(&s_root), .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_root,
-                .file_changed_cb = book_progress_forget, .document_import_cb = document_store_import_local, .file_deleted_cb = transfer_file_deleted,
+                .file_changed_cb = transfer_book_changed, .document_import_cb = document_store_import_local, .file_deleted_cb = transfer_file_deleted,
                 .file_moved_cb = transfer_file_moved,
                 .directory_deleted_cb = transfer_directory_deleted,
                 .directory_moved_cb = transfer_directory_moved,

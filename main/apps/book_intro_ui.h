@@ -12,7 +12,7 @@ static struct {
     unsigned width, height, bookmarks, excerpts;
     uint8_t *cover;
     book_progress_t progress;
-    bool has_position, from_home, confirm, cover_pending, details_pending, counts_known, time_known;
+    bool has_position, from_home, confirm, cover_pending, details_pending, metadata_pending, counts_known, time_known;
 } s_intro;
 
 static int64_t s_book_time_retry_ms;
@@ -183,9 +183,13 @@ static bool book_intro_begin(const char *path, const shelf_entry_t *entry, bool 
     }
     const char *ext = strrchr(path, '.');
     const bool epub = ext && !strcasecmp(ext, ".epub");
-    if (epub && !s_intro.author[0]) {
+    if (epub) {
         char title[sizeof(s_intro.title)];
-        (void)book_epub_metadata_cached(path, title, sizeof(title), s_intro.author, sizeof(s_intro.author));
+        char author[sizeof(s_intro.author)];
+        if (book_epub_metadata_cached(path, title, sizeof(title), author, sizeof(author)) == ESP_OK) {
+            (void)book_title_resolve(path, title, s_intro.title, sizeof(s_intro.title));
+            copy_text(s_intro.author, sizeof(s_intro.author), author);
+        } else s_intro.metadata_pending = true;
     }
     // 首帧只查已有缩略图；解包和解码留到界面显示后。
     // Probe only existing thumbnails for the first frame; extract and decode after the page appears.
@@ -215,10 +219,11 @@ static app_redraw_t book_intro_tick(app_ctx_t *ctx) {
         }
     }
     s_intro.details_pending = false;
-    const char *ext = strrchr(s_intro.path, '.');
-    if (!s_intro.author[0] && ext && !strcasecmp(ext, ".epub")) {
+    if (s_intro.metadata_pending) {
+        s_intro.metadata_pending = false;
         char title[sizeof(s_intro.title)];
-        (void)book_epub_metadata(s_intro.path, title, sizeof(title), s_intro.author, sizeof(s_intro.author));
+        if (book_epub_metadata(s_intro.path, title, sizeof(title), s_intro.author, sizeof(s_intro.author)) == ESP_OK)
+            (void)book_title_resolve(s_intro.path, title, s_intro.title, sizeof(s_intro.title));
     }
     s_intro.time_known = book_time_load(s_intro.path, s_intro.size, &s_intro.seconds) == ESP_OK;
     records_handle_t h;

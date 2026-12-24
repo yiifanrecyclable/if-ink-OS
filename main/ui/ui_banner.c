@@ -3,7 +3,6 @@
  * English: Use adjustable type with a 96px default, wrap by real advances, and validate on save/font/size selection, without opening fonts during paint.
  */
 #include "ui_banner.h"
-#include "ui_kit.h"
 #include "ui_bitmap.h"
 #include "ui_wallpaper.h"
 #include "ttf_font.h"
@@ -29,6 +28,8 @@
 #endif
 #endif
 #define BANNER_TEXT_WIDTH (UI_LOCK_WIDTH-2*UI_BANNER_QUOTE_INSET)
+enum { BANNER_BITMAP_BYTES = UI_LOCK_WIDTH * UI_HOME_MODULE_HEIGHT / 2 };
+static const EpdRect banner_area = {0, UI_STATUS_HEIGHT, UI_LOCK_WIDTH, UI_HOME_MODULE_HEIGHT};
 static const char *const longest_date="2088年12月30日 · 星期三 · 癸亥猪年闰腊月三十";
 static int width(const char *text,bool custom,int px){return custom?ttf_text_width_px(px,text):ui_text_fixed_width_px(px,text);}
 static int ink_height(int px,const char *text,bool custom){if(!text[0])text="国Ag";int a=0,b=0;if(custom)ttf_measure_line_px(px,text,&a,&b);else ui_text_fixed_measure_px(px,text,&a,&b);return a+b;}
@@ -145,15 +146,16 @@ static void banner_date_draw(uint8_t *page,const char *date,ui_banner_positions_
 }
 // 先从白底文字层生成描边，再叠到日期与背景之上；复用输出缓存避免额外整屏分配。
 // Outline a white text layer, then composite above date/background, reusing the output cache.
-static int layer_gray(const uint8_t *layer,int x,int y){return (layer[y*342+x/2]>>(x%2?4:0))&15;}
+static int layer_gray(const uint8_t *layer,int x,int y){return (layer[y*(UI_LOCK_WIDTH/2)+x/2]>>(x%2?4:0))&15;}
 static void banner_text_overlay(uint8_t *page,const uint8_t *layer){
-    for(int y=0;y<300;++y)for(int x=0;x<684;){
+    for(int y=0;y<UI_HOME_MODULE_HEIGHT;++y)for(int x=0;x<UI_LOCK_WIDTH;){
         if(layer_gray(layer,x,y)==15){++x;continue;}
-        int start=x;while(x<684&&layer_gray(layer,x,y)<15)++x;
-        int left=start<2?0:start-2,right=x+2>684?684:x+2,top=y<2?0:y-2,bottom=y+3>300?300:y+3;
+        int start=x;while(x<UI_LOCK_WIDTH&&layer_gray(layer,x,y)<15)++x;
+        int left=start<2?0:start-2,right=x+2>UI_LOCK_WIDTH?UI_LOCK_WIDTH:x+2;
+        int top=y<2?0:y-2,bottom=y+3>UI_HOME_MODULE_HEIGHT?UI_HOME_MODULE_HEIGHT:y+3;
         epd_fill_rect((EpdRect){left,UI_STATUS_HEIGHT+top,right-left,bottom-top},UI_GRAY_WHITE,page);
     }
-    for(int y=0;y<300;++y)for(int x=0;x<684;++x){int shade=layer_gray(layer,x,y);
+    for(int y=0;y<UI_HOME_MODULE_HEIGHT;++y)for(int x=0;x<UI_LOCK_WIDTH;++x){int shade=layer_gray(layer,x,y);
         if(shade<15)epd_draw_pixel(x,UI_STATUS_HEIGHT+y,(uint8_t)(shade*17),page);
     }
 }
@@ -206,16 +208,13 @@ static bool banner_draw_quote_layer(uint8_t *page, const content_banner_config_t
 
 #ifdef IFINK_BANNER_LAYER_TEST
 enum {
-    BANNER_HEIGHT = 300,
-    BANNER_BITMAP_BYTES = UI_LOCK_WIDTH * BANNER_HEIGHT / 2,
-    BANNER_MASK_BYTES = UI_LOCK_WIDTH * BANNER_HEIGHT / 8,
+    BANNER_MASK_BYTES = UI_LOCK_WIDTH * UI_HOME_MODULE_HEIGHT / 8,
     BANNER_PAGE_BYTES = UI_LOCK_WIDTH * UI_LOCK_HEIGHT / 2,
     BANNER_BACKGROUND = 1,
     BANNER_TEXT = 2,
     BANNER_IMAGE_HASH_LIMIT = 2 * 1024 * 1024,
     BANNER_FONT_HASH_LIMIT = 16 * 1024 * 1024,
 };
-static const EpdRect banner_area = {0, UI_STATUS_HEIGHT, UI_LOCK_WIDTH, BANNER_HEIGHT};
 static const char banner_background_cache[] = "/sdcard/.readpico/banner-background-v1.bin";
 static const char banner_text_cache[] = "/sdcard/.readpico/banner-text-v1.bin";
 
@@ -323,7 +322,7 @@ static void banner_layer_write(int kind, const char *path, const char key[65],
 static void banner_text_mask(const uint8_t *glyph, uint8_t *mask) {
     memset(mask, 0, BANNER_MASK_BYTES);
     // 掩码包含原有两像素描边，覆盖处保留文字或纯白。/ The mask includes the original two-pixel white outline.
-    for (int y = 0; y < BANNER_HEIGHT; ++y) {
+    for (int y = 0; y < UI_HOME_MODULE_HEIGHT; ++y) {
         for (int x = 0; x < UI_LOCK_WIDTH;) {
             if (layer_gray(glyph, x, y) == 15) {
                 ++x;
@@ -334,7 +333,7 @@ static void banner_text_mask(const uint8_t *glyph, uint8_t *mask) {
             int left = start < 2 ? 0 : start - 2;
             int right = x + 2 > UI_LOCK_WIDTH ? UI_LOCK_WIDTH : x + 2;
             for (int row = y - 2; row <= y + 2; ++row) {
-                if (row < 0 || row >= BANNER_HEIGHT) continue;
+                if (row < 0 || row >= UI_HOME_MODULE_HEIGHT) continue;
                 for (int col = left; col < right; ++col) {
                     size_t pixel = (size_t)row * UI_LOCK_WIDTH + col;
                     mask[pixel / 8] |= 1u << (pixel % 8);
@@ -448,7 +447,7 @@ bool ui_banner_home_layers(const content_banner_config_t *cfg, uint32_t day, boo
 bool ui_banner_preview_config(const content_banner_config_t *cfg,uint32_t day,bool valid,uint8_t **out,bool *fits){
     *out=NULL;*fits=false;if(!content_banner_valid(cfg)||cfg->version!=3)return false;
     uint8_t *page=heap_caps_malloc(UI_LOCK_WIDTH*UI_LOCK_HEIGHT/2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    uint8_t *image=heap_caps_malloc(UI_LOCK_WIDTH*300/2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    uint8_t *image=heap_caps_malloc(BANNER_BITMAP_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!page||!image){free(page);free(image);return false;}
     memset(page,255,UI_LOCK_WIDTH*UI_LOCK_HEIGHT/2);
     char date[160];ui_banner_date_line(day,valid,date,sizeof(date));
@@ -456,13 +455,13 @@ bool ui_banner_preview_config(const content_banner_config_t *cfg,uint32_t day,bo
     *fits=true;
     if(cfg->show_text){
         (void)banner_draw_quote_layer(page,cfg,p,fits);
-        ui_bitmap_capture(page,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},image);
+        ui_bitmap_capture(page,banner_area,image);
     }
     memset(page,255,UI_LOCK_WIDTH*UI_LOCK_HEIGHT/2);
-    if(cfg->mode&&!ui_wallpaper_draw(page,cfg->image,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300})){free(page);free(image);return false;}
+    if(cfg->mode&&!ui_wallpaper_draw(page,cfg->image,banner_area)){free(page);free(image);return false;}
     if(cfg->show_date)banner_date_draw(page,date,p,true);
     if(cfg->show_text)banner_text_overlay(page,image);
-    ui_bitmap_capture(page,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,300},image);
+    ui_bitmap_capture(page,banner_area,image);
     free(page);*out=image;return true;
 }
 bool ui_banner_preview(const char *text,const char *path,int px,content_quote_align_t align,content_quote_valign_t valign,uint32_t day,bool valid,uint8_t **out,bool *fits){

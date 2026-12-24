@@ -24,6 +24,8 @@ int app_index_of(const app_desc_t* app);
 const app_desc_t* app_home_page(void);
 /// 深睡唤醒期间预热首页，截止时间采用 esp_timer 微秒时钟。/ Prepare Home during deep wake, using an esp_timer deadline in microseconds.
 void app_dashboard_prepare_wake(int64_t deadline_us);
+/// 在启动准备页显示期间预热首页摘要和最近阅读封面。/ Preload Home summaries and the featured cover while the preparation screen is visible.
+void app_dashboard_prepare_startup(int64_t deadline_us);
 
 #ifdef __cplusplus
 }
