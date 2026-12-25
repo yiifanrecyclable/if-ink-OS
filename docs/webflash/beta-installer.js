@@ -5,9 +5,9 @@
 const button = document.getElementById('flash-installer');
 const status = document.getElementById('flash-status');
 const expectedRelease = Object.freeze({
-  version: '0.2.10-beta.1',
-  size: 3994272,
-  sha256: '3e2e42788a46ed9de3c0c45055ce2d39930284de1aab3682a5782a06f164ebe4',
+  version: '0.2.10-beta.4',
+  size: 4030320,
+  sha256: 'eb99f77a5fe7a8ea2c69f1719bef4334838428bf35a0ef7b8f6072b4cea73320',
 });
 const expectedParts = new Map([
   ['bootloader.bin', 0], ['partition-table.bin', 0x8000],
