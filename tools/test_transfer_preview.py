@@ -37,16 +37,19 @@ with tempfile.TemporaryDirectory(prefix='web-http-',dir=ROOT/'build') as tmp:
   assert request('/pindou/save',b'bad','POST')[0]==400
   code,body,_=request('/appearance');assert code==200;settings=json.loads(body)
   legacy_delete=json.dumps({'action':'delete','path':'banner pic'}).encode()
-  used_legacy={**settings['banner'],'revision':settings['revision'],'background':True,'image':'/sdcard/banner pic/old.png'}
+  change={'revision':settings['revision'],'slot':1,'setting':'kind','value':0}
+  code,body,_=request('/appearance?op=widget',json.dumps(change).encode(),'POST');assert code==200
+  settings=json.loads(body);assert [widget['kind'] for widget in settings['widgets']]==[0,0]
+  used_legacy={**settings['widgets'][1]['banner'],'revision':settings['revision'],'slot':1,'background':True,'image':'/sdcard/banner pic/old.png'}
   code,body,_=request('/appearance?op=banner',json.dumps(used_legacy).encode(),'POST');assert code==200
   settings=json.loads(body)
   assert request('/files',legacy_delete,'POST')[0]==409 and old_banner.is_file()
   image=png(684,300);code,_,_=request('/banner-upload?name=test.png',image,'PUT');assert code==200
   assert request('/file?path=banner%20pic/old.png')[1]==old_banner.read_bytes()
   assert not (card/'banner pic/test.png').exists() and (card/'pictures/banner pic/test.png').read_bytes()==image
-  draft={**settings['banner'],'revision':settings['revision'],'background':True,'image':'/sdcard/pictures/banner pic/test.png','font':'','text':'HTTP native preview','size':48,'text_y':100,'date_y':16}
+  draft={**settings['widgets'][1]['banner'],'revision':settings['revision'],'slot':1,'background':True,'image':'/sdcard/pictures/banner pic/test.png','font':'','text':'HTTP native preview','size':48,'text_y':100,'date_y':16}
   code,pixels,_=request('/appearance?op=preview',json.dumps(draft).encode(),'POST');assert code==200 and len(pixels)==684*320//2
-  code,body,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==200 and json.loads(body)['banner']['text']==draft['text']
+  code,body,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==200 and json.loads(body)['widgets'][1]['banner']['text']==draft['text']
   assert request('/files',legacy_delete,'POST')[0]==200 and not old_banner.parent.exists()
   assert (card/'pictures/banner pic/test.png').is_file()
   code,_,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==409
@@ -72,12 +75,12 @@ with tempfile.TemporaryDirectory(prefix='web-http-',dir=ROOT/'build') as tmp:
   staged='/sdcard/.web-fonts/'+token+'.ttf'
   assert request('/file?path=.web-fonts/'+token+'.ttf')[0]==400
   code,body,_=request('/appearance');current=json.loads(body)
-  draft={**current['banner'],'revision':current['revision'],'font':staged,'text':'native font','size':48,'text_y':100}
+  draft={**current['widgets'][1]['banner'],'revision':current['revision'],'slot':1,'font':staged,'text':'native font','size':48,'text_y':100}
   assert request('/appearance?op=preview',json.dumps(draft).encode(),'POST')[0]==200
   assert request('/appearance?op=banner',json.dumps(draft).encode(),'POST')[0]==422
   draft.update(sync_font=True,font_name='Computer.ttf')
   code,body,_=request('/appearance?op=banner',json.dumps(draft).encode(),'POST');assert code==200
-  result=json.loads(body);assert result['banner']['font'].startswith('/sdcard/fonts/Computer-')
+  result=json.loads(body);assert result['widgets'][1]['banner']['font'].startswith('/sdcard/fonts/Computer-')
   assert request('/appearance?op=font-release',json.dumps({'path':staged}).encode(),'POST')[0]==200
   assert not (card/'.web-fonts'/f'{token}.ttf').exists()
   print('PASS: actual embedded page HTTP/native integration, new image upload, native preview, commit/readback/conflict, protected resources/MD, safe binary download, document import and wallpaper validation')

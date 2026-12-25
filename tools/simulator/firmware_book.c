@@ -28,8 +28,12 @@ static void simulator_reader_present(app_ctx_t *ctx,app_redraw_t redraw){
     }
 }
 static void simulator_settle_documents(app_ctx_t *ctx){
-    if(s_document_scan_pending&&!getenv("PICO_SIM_PAUSE_DOCUMENT_LOADING"))
+    if (s_view != DOCUMENTS || getenv("PICO_SIM_PAUSE_DOCUMENT_LOADING")) return;
+    if (document_preview_visible(ctx) && ctx->now_ms < s_document_reconcile_ms)
+        ctx->now_ms = s_document_reconcile_ms;
+    for (int i=0; i<512 && s_document_scan_pending; ++i)
         simulator_reader_present(ctx,on_tick(ctx));
+    document_preview_save();
 }
 static void simulator_settle_toc(app_ctx_t *ctx){
     int rows=reader_landscape()?WIDE_TOC_ROWS:BOOK_TOC_ROWS;
@@ -168,10 +172,17 @@ bool simulator_reader_image_slot(unsigned i,int *x,int *y,int *w,int *h){
 bool simulator_document_zoom(void){return false;}
 unsigned simulator_document_image_top(void){return 0;}
 size_t simulator_document_count(void){return document_visible_count();}
+int simulator_document_preview_rows(void){
+    app_ctx_t ctx={.leaf=0};
+    return s_view==DOCUMENTS && document_preview_visible(&ctx) ? s_document_preview->count : 0;
+}
 bool simulator_document_starred_only(void){return s_document_starred_only;}
 bool simulator_document_menu(void){return s_document_menu;}
 bool simulator_document_delete_confirm(void){return s_document_delete_confirm;}
-const char *simulator_document_item(unsigned i){const document_entry_t *d=document_visible_at(i);return d?d->path:"";}
+const char *simulator_document_item(unsigned i){
+    if(i < (unsigned)simulator_document_preview_rows())return s_document_preview->entries[i].path;
+    const document_entry_t *d=document_visible_at(i);return d?d->path:"";
+}
 const char *simulator_document_first(void){return simulator_document_item(0);}
 const char *simulator_shelf_item(unsigned i) {
     const shelf_entry_t *row = i <= INT_MAX ? shelf_entry_at((int)i) : NULL;
@@ -272,7 +283,7 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
  if(panel==10)panel=READER_PANEL_SHORTCUTS;
  shelf_perf_init();
  s_reader_landscape_reverse = getenv("PICO_SIM_READER_REVERSE") != NULL;
- if(getenv("PICO_SIM_SHELF_STARTUP"))app_book_prepare_startup_covers(esp_timer_get_time()+3500000);
+ if(getenv("PICO_SIM_SHELF_STARTUP"))app_book_prepare_startup_content(esp_timer_get_time()+3500000);
  app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);
  if(!excerpts&&(!getenv("PICO_SIM_SHELF_INDEX") || s_scan_pending))scan_shelf(&ctx);
  s_scan_pending=false;

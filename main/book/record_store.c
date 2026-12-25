@@ -520,7 +520,9 @@ static bool bounded_known(const char *space,const char *key){
     if(strcmp(space,"if_content"))return false;
     if(hexkey(key,'w',15))return true;
     const char *keys[]={
-        "read_target","banner_v1","md_font","book_font_en","md_font_en","sys_font_en","book_font_vi","md_sizes","md_layout_v1","ex_sizes","ex_layout_v1","ex_font","en_hyphen","reader_weight","quote_valign","quote_align","quote_px","quote_font","home_quote","books","docs"};
+        "read_target","banner_v1","banner_b","home_mod_a","home_mod_b","home_week_a","home_week_b","home_goal_a","home_goal_b",
+        "home_lunar_a","home_lunar_b",
+        "md_font","book_font_en","md_font_en","sys_font_en","book_font_vi","md_sizes","md_layout_v1","ex_sizes","ex_layout_v1","ex_font","en_hyphen","reader_weight","quote_valign","quote_align","quote_px","quote_font","home_quote","books","docs"};
     for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);++i)if(!strcmp(key,keys[i]))return true;
     return false;
 }

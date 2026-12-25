@@ -84,14 +84,20 @@
     function point(e){const box=canvas.getBoundingClientRect();return{x:Math.max(0,Math.min(683,Math.floor((e.clientX-box.left)*684/box.width))),y:Math.max(0,Math.min(1215,Math.floor((e.clientY-box.top)*1216/box.height)))}}
     function gesture(type,start,end=start){return send({action:'gesture',type,x:start.x,y:start.y,xx:end.x,yy:end.y})}
     function clearContact(){const old=contact;if(!old)return null;clearTimeout(old.timer);contact=null;if(canvas.hasPointerCapture(old.id))canvas.releasePointerCapture(old.id);return old}
-    function cancelContact(){const old=clearContact();if(old?.zoom)gesture('c',old)}
-    canvas.onpointerdown=e=>{if(e.button!==0||e.isPrimary===false||contact)return;e.preventDefault();contact={...point(e),id:e.pointerId,zoom:!!state?.document_zoom,moved:false,longFired:false};canvas.setPointerCapture(e.pointerId);lastMove=0;
-      if(contact.zoom){gesture('p',contact);return}
+    function cancelContact(){const old=clearContact();if(old?.zoom||old?.slider)gesture('c',old)}
+    canvas.onpointerdown=e=>{if(e.button!==0||e.isPrimary===false||contact)return;e.preventDefault();
+      const start=point(e),[x,y,w,h]=state?.history_target_slider||[0,0,0,0];
+      const slider=start.x>=x&&start.x<x+w&&start.y>=y&&start.y<y+h;
+      contact={...start,id:e.pointerId,zoom:!!state?.document_zoom,slider,moved:false,longFired:false};canvas.setPointerCapture(e.pointerId);lastMove=0;
+      if(contact.zoom||contact.slider){gesture('p',contact);return}
       const held=contact;held.timer=setTimeout(()=>{if(contact!==held||held.moved||held.longFired)return;held.longFired=true;gesture('l',held)},LONG_PRESS_MS)};
     canvas.onpointermove=e=>{if(!contact||e.pointerId!==contact.id||contact.longFired)return;const end=point(e),dx=end.x-contact.x,dy=end.y-contact.y;
       if(dx*dx+dy*dy>TOUCH_SLOP_PX*TOUCH_SLOP_PX){contact.moved=true;clearTimeout(contact.timer)}
-      if(!contact.zoom||busy||polling||Date.now()-lastMove<100||Math.abs(dy)<8)return;lastMove=Date.now();contact.zoomMoved=true;gesture('m',contact,end)};
+      if(busy||polling||Date.now()-lastMove<100)return;
+      if(contact.slider){lastMove=Date.now();gesture('m',contact,end)}
+      else if(contact.zoom&&Math.abs(dy)>=8){lastMove=Date.now();contact.zoomMoved=true;gesture('m',contact,end)}};
     canvas.onpointerup=async e=>{if(!contact||e.pointerId!==contact.id||e.button!==0)return;const end=point(e),old=clearContact(),dx=end.x-old.x,dy=end.y-old.y;if(old.longFired)return;
+      if(old.slider){gesture('t',old,end);return}
       if(old.zoom&&(old.zoomMoved||Math.abs(dy)>8)){await gesture('m',old,end);await gesture('c',old,end);return}
       const ax=Math.abs(dx),ay=Math.abs(dy);const type=ax>=SWIPE_MIN_PX&&ax>ay?dx>0?'r':'a':ay>=SWIPE_MIN_PX&&ay>ax?dy>0?'d':'u':old.moved||dx*dx+dy*dy>TOUCH_SLOP_PX*TOUCH_SLOP_PX?'c':'t';gesture(type,old,end)};
     canvas.onpointercancel=e=>{if(contact?.id===e.pointerId)cancelContact()};

@@ -297,29 +297,67 @@ static esp_err_t copy_marks(const char *source,const char *target){
     return err;
 }
 typedef esp_err_t (*local_doc_visit_t)(const char *,const struct stat *,void *);
-static esp_err_t walk_documents(char path[LOCAL_PATH_MAX],unsigned depth,bool strict,local_doc_visit_t visit,void *ctx){
-    DIR *dir=opendir(path);
-    if(!dir)return !strict&&errno==ENOENT?ESP_OK:ESP_FAIL;
-    size_t len=strlen(path);
-    esp_err_t err=ESP_OK;
-    while(err==ESP_OK){
+typedef struct {
+    DIR *dir;
+    size_t length;
+} document_walk_frame_t;
+typedef struct {
+    char path[LOCAL_PATH_MAX];
+    document_walk_frame_t frames[LOCAL_DEPTH_MAX+1];
+    unsigned depth;
+    bool strict;
+} document_walk_t;
+
+static esp_err_t walk_open(document_walk_t *walk, unsigned depth) {
+    DIR *dir = opendir(walk->path);
+    if (!dir) return !walk->strict && errno == ENOENT ? ESP_OK : ESP_FAIL;
+    walk->depth = depth;
+    walk->frames[depth] = (document_walk_frame_t){dir, strlen(walk->path)};
+    return ESP_OK;
+}
+static void walk_close(document_walk_t *walk) {
+    for (unsigned i=0; i<=walk->depth; ++i)
+        if (walk->frames[i].dir) closedir(walk->frames[i].dir);
+}
+static esp_err_t walk_step(document_walk_t *walk, local_doc_visit_t visit, void *ctx,
+                           int64_t deadline_us) {
+    char *path = walk->path;
+    while(walk->frames[0].dir){
+        if(deadline_us && esp_timer_get_time()>=deadline_us)return ESP_ERR_NOT_FINISHED;
+        document_walk_frame_t *frame = &walk->frames[walk->depth];
+        const size_t len = frame->length;
+        path[len] = 0;
         errno=0;
-        struct dirent *de=readdir(dir);
-        if(!de){if(errno)err=ESP_FAIL;break;}
-        if(de->d_name[0]=='.'||(!depth&&!strcasecmp(de->d_name,"attachments")))continue;
+        struct dirent *de=readdir(frame->dir);
+        if(!de){
+            if(errno) return ESP_FAIL;
+            closedir(frame->dir);
+            frame->dir = NULL;
+            if (walk->depth) --walk->depth;
+            continue;
+        }
+        if(de->d_name[0]=='.'||(!walk->depth&&!strcasecmp(de->d_name,"attachments")))continue;
         int n=snprintf(path+len,LOCAL_PATH_MAX-len,"/%s",de->d_name);
-        if(n<0||(size_t)n>=LOCAL_PATH_MAX-len){if(strict)err=ESP_ERR_INVALID_SIZE;continue;}
+        if(n<0||(size_t)n>=LOCAL_PATH_MAX-len){if(walk->strict)return ESP_ERR_INVALID_SIZE;continue;}
         struct stat st;
-        if(lstat(path,&st)){if(strict||errno!=ENOENT)err=ESP_FAIL;continue;}
+        if(lstat(path,&st)){if(walk->strict||errno!=ENOENT)return ESP_FAIL;continue;}
+        esp_err_t err = ESP_OK;
         if(S_ISDIR(st.st_mode)){
-            if(document_store_local_directory(path))err=walk_documents(path,depth+1,strict,visit,ctx);
-            else if(strict)err=ESP_ERR_INVALID_SIZE;
+            if (walk->depth < LOCAL_DEPTH_MAX && document_store_local_directory(path))
+                err = walk_open(walk, walk->depth+1);
+            else if(walk->strict)err=ESP_ERR_INVALID_SIZE;
         }else if(S_ISREG(st.st_mode)&&(allowed(path)||document_store_local_path(path))){
             err=visit(path,&st,ctx);
         }
+        if (err != ESP_OK) return err;
     }
-    path[len]=0;
-    closedir(dir);
+    return ESP_OK;
+}
+static esp_err_t walk_documents(bool strict,local_doc_visit_t visit,void *ctx,int64_t deadline_us) {
+    document_walk_t walk = {.path=DOCUMENT_ROOT, .strict=strict};
+    esp_err_t err = walk_open(&walk, 0);
+    if (err == ESP_OK) err = walk_step(&walk, visit, ctx, deadline_us);
+    walk_close(&walk);
     return err;
 }
 
@@ -341,9 +379,8 @@ static esp_err_t check_reference(const char *path,const struct stat *st,void *co
     return err;
 }
 static bool referenced(const char *asset,const char *except){
-    char path[LOCAL_PATH_MAX]=DOCUMENT_ROOT;
     reference_search_t search={asset,except};
-    return walk_documents(path,0,true,check_reference,&search)!=ESP_OK;
+    return walk_documents(true,check_reference,&search,0)!=ESP_OK;
 }
 static bool clean_old(const char *meta, const char *document, const html_text_t *current) {
     FILE *f = fopen(meta, "rb");
@@ -602,30 +639,68 @@ static esp_err_t any_local_document(const char *path,const struct stat *st,void 
     return *found?ESP_ERR_INVALID_STATE:ESP_OK;
 }
 bool document_store_has_local(void){
-    char root[LOCAL_PATH_MAX]=DOCUMENT_ROOT;
     bool found=false;
-    (void)walk_documents(root,0,false,any_local_document,&found);
+    (void)walk_documents(false,any_local_document,&found,0);
     return found;
 }
-esp_err_t document_store_scan(document_entry_t **entries, size_t *count) {
+esp_err_t document_store_scan_until(document_entry_t **entries, size_t *count, int64_t deadline_us) {
     if (!entries || !count)
         return ESP_ERR_INVALID_ARG;
     *entries = NULL;
     *count = 0;
     SHELF_PERF_SCOPE(store,SP_DOC_STORE,0,0);
-    esp_err_t recovery = document_store_sync_recover();
+    esp_err_t recovery = deadline_us
+        ? (document_store_prepare_ready() ? ESP_OK : ESP_ERR_INVALID_STATE)
+        : document_store_sync_recover();
     if (recovery != ESP_OK) {
         store.b=recovery;
         return recovery;
     }
-    char root[LOCAL_PATH_MAX]=DOCUMENT_ROOT;
     document_scan_t scan={entries,count,0};
-    esp_err_t result=walk_documents(root,0,false,scan_document,&scan);
-    if (*count > 1)
+    esp_err_t result=walk_documents(false,scan_document,&scan,deadline_us);
+    if (result == ESP_OK && *count > 1)
         qsort(*entries, *count, sizeof(**entries), by_name);
     store.a=(int)*count;
     store.b=result;
     return result;
+}
+esp_err_t document_store_scan(document_entry_t **entries, size_t *count) {
+    return document_store_scan_until(entries, count, 0);
+}
+
+struct document_store_cursor {
+    document_walk_t walk;
+};
+static esp_err_t cursor_visit(const char *path, const struct stat *st, void *ctx) {
+    document_entry_t entry;
+    if(st->st_size<0 || (uint64_t)st->st_size>UINT32_MAX) return ESP_OK;
+    read_entry(path, st, &entry);
+    document_catalog_visitor_t *visitor = ctx;
+    return visitor->append(&entry, visitor->context);
+}
+
+esp_err_t document_store_cursor_open(document_store_cursor_t **cursor) {
+    *cursor = NULL;
+    esp_err_t err = document_store_sync_recover();
+    if (err != ESP_OK) return err;
+    document_store_cursor_t *work = calloc(1, sizeof(*work));
+    if (!work) return ESP_ERR_NO_MEM;
+    memcpy(work->walk.path, DOCUMENT_ROOT, sizeof(DOCUMENT_ROOT));
+    err = walk_open(&work->walk, 0);
+    if (err == ESP_OK) *cursor = work;
+    else free(work);
+    return err;
+}
+
+esp_err_t document_store_cursor_step(document_store_cursor_t *cursor, document_catalog_visitor_t *visitor,
+                                    int64_t deadline_us) {
+    return walk_step(&cursor->walk, cursor_visit, visitor, deadline_us);
+}
+
+void document_store_cursor_close(document_store_cursor_t *cursor) {
+    if (!cursor) return;
+    walk_close(&cursor->walk);
+    free(cursor);
 }
 
 /* 同步事务：PREPARED可回滚；正文安装持久化后只向前恢复元数据。
@@ -1538,6 +1613,17 @@ esp_err_t document_store_sync_recover(void) {
     if(e==ESP_OK)e=recover_local_move();
     atomic_flag_clear(&s_sync_lock);
     return e;
+}
+bool document_store_prepare_ready(void) {
+    if (atomic_flag_test_and_set(&s_sync_lock)) return false;
+    static const char *const pending[] = {SYNC_JOURNAL, SYNC_JOURNAL ".part", SYNC_BACKUP, LOCAL_MOVE_FILE};
+    bool ready = true;
+    for (size_t i = 0; ready && i < sizeof(pending)/sizeof(*pending); ++i) {
+        struct stat st;
+        ready = lstat(pending[i], &st) && errno == ENOENT;
+    }
+    atomic_flag_clear(&s_sync_lock);
+    return ready;
 }
 esp_err_t document_store_sync_prepare(void) {
     if (atomic_flag_test_and_set(&s_sync_lock))

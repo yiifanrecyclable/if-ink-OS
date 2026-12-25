@@ -34,8 +34,15 @@ def main():
         if staging:return meta['status'],json.dumps({'ok':meta['status']==200,'error':'文档验证或入库失败' if meta['status']!=200 else ''}).encode(),'application/json'
         return meta['status'],body,'application/octet-stream' if meta['pixels'] else 'application/json; charset=utf-8'
     def writable(path):
-        status,body,_=native();current=json.loads(body);cfg=current['banner'];absolute='/sdcard/'+str(path.relative_to(card));assets=[cfg['image'] if cfg['background'] else '',cfg['font'] if cfg['show_text'] else '']
-        return not any(a and (a.casefold()==absolute.casefold() or a.casefold().startswith(absolute.casefold()+'/')) for a in assets)
+        status,body,_=native()
+        if status!=200:return False
+        absolute=('/sdcard/'+str(path.relative_to(card))).casefold()
+        for widget in json.loads(body)['widgets']:
+            cfg=widget['banner']
+            assets=[cfg['image'] if cfg['background'] else '',cfg['font'] if cfg['show_text'] else '']
+            if any(a and (a.casefold()==absolute or a.casefold().startswith(absolute+'/')) for a in assets):
+                return False
+        return True
     def managed(relative):return relative.split('/')[0].lower() in ('markdown','.pico-sync','.pico-cloud','.index')
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*a):pass

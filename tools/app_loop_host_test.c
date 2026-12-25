@@ -42,10 +42,10 @@ void ui_prepare_splash_draw(uint8_t *fb, const char *version) {
     ++prepare_splash_draws;
 }
 void app_dashboard_prepare_startup(int64_t deadline_us) {
-    assert(deadline_us == esp_timer_get_time()+5000000);
+    assert(deadline_us == esp_timer_get_time()+2500000);
     ++startup_home_prepares;
 }
-void app_book_prepare_startup_covers(int64_t deadline_us) {
+void app_book_prepare_startup_content(int64_t deadline_us) {
     assert(deadline_us == esp_timer_get_time()+5000000);
     assert(startup_home_prepares==1);
     ++startup_shelf_prepares;

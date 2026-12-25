@@ -65,28 +65,7 @@ static esp_err_t esp_ota_mark_app_valid_cancel_rollback(void){
 }
 static bool esp_ota_check_rollback_is_possible(void){return can_rollback;}
 static esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void){++reject_calls;return ESP_FAIL;}
-typedef int nvs_handle_t;
-#define NVS_READONLY 0
-#define ESP_ERR_NVS_NOT_FOUND 0x1102
-static uint8_t marker_bytes[36];
 static size_t marker_size;
-static esp_err_t esp_ota_get_partition_description(const esp_partition_t *p,esp_app_desc_t *d){
- if(p!=&target)return ESP_ERR_INVALID_STATE;
- *d=current;return ESP_OK;
-}
-static esp_err_t nvs_open(const char *space,int mode,nvs_handle_t *h){
- assert(!strcmp(space,"if_install")&&mode==NVS_READONLY);*h=1;return ESP_OK;
-}
-static esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *n){
- assert(h==1&&!strcmp(key,"ota_local_v1"));
- if(!marker_size)return ESP_ERR_NVS_NOT_FOUND;
- assert(*n>=marker_size);memcpy(out,marker_bytes,marker_size);*n=marker_size;return ESP_OK;
-}
-static void nvs_close(nvs_handle_t h){assert(h==1);}
-static esp_err_t settings_storage_put_blob(const char *space,const char *key,const void *p,size_t n){
- assert(!strcmp(space,"if_install")&&!strcmp(key,"ota_local_v1")&&n<=sizeof(marker_bytes));
- memcpy(marker_bytes,p,n);marker_size=n;return ESP_OK;
-}
 static esp_err_t settings_storage_erase(const char *space,const char *key){
  assert(!strcmp(space,"if_install")&&!strcmp(key,"ota_local_v1"));
  marker_size=0;return ESP_OK;
@@ -97,8 +76,7 @@ static esp_err_t settings_storage_erase(const char *space,const char *key){
 unit+='\n'.join(function(n) for n in ('set_message','copy_field','read_candidate','pico_ota_inspect',
     'running_slot_state','pico_ota_needs_boot_check','pico_ota_confirm_running',
     'pico_ota_reject_running','pico_ota_boot_unconfirmed'))
-marker=source[source.index('#define UPDATE_STARTUP_NS'):source.index('static esp_err_t note_local_install(const esp_partition_t *target) {')]
-unit+='\n'+marker+'\n'+function('note_local_install')+'\n'+function('pico_ota_take_update_startup')
+unit+='\n'+function('pico_ota_take_update_startup')
 unit+=r'''
 static void candidate(const char *path,const char *project,const char *version){
  esp_image_header_t h={.magic=ESP_IMAGE_HEADER_MAGIC};
@@ -182,19 +160,13 @@ int main(int argc,char **argv){
  can_rollback=true;
  assert(pico_ota_reject_running()==ESP_FAIL&&pico_ota_boot_unconfirmed()&&reject_calls==1);
  assert(pico_ota_take_update_startup());
- assert(note_local_install(&target)==ESP_OK&&marker_size);
- assert(!pico_ota_take_update_startup()&&!marker_size);
- assert(note_local_install(&target)==ESP_OK);
- ++target.address;
- assert(pico_ota_take_update_startup()&&!marker_size);
- assert(note_local_install(&target)==ESP_OK);
- ++current.app_elf_sha256[0];
+ marker_size=36; /* Local marker left by beta 3. */
  assert(pico_ota_take_update_startup()&&!marker_size);
  boot_state=ESP_OTA_IMG_VALID;
  assert(!pico_ota_take_update_startup());
  boot_state=ESP_OTA_IMG_PENDING_VERIFY;read_state_error=ESP_FAIL;
  assert(!pico_ota_take_update_startup());
- puts("PASS startup splash for unconfirmed online or legacy OTA, local opt-out, mismatched builds and slots, and confirmed reboot exclusion");
+ puts("PASS startup splash for unconfirmed online and local OTA, legacy marker cleanup, and confirmed reboot exclusion");
  puts("PASS OTA state readback, failed confirmation retry, and unavailable or failed rollback");
  puts("PASS IF local upgrade identity, beta3-to-r2, same-version rejection, missing slot, capacity, malformed header and truncation");
 }

@@ -35,6 +35,8 @@ typedef struct {int unused;} read_pico_sd_info_t;
 static int s_view,s_reader_panel,shelves,documents,opens,saves,probes,returns,clears;
 static int64_t s_poll_ms,s_cover_next_ms;
 static bool s_document_scan_pending,s_document_cache_valid,media_ready=true;
+static bool s_document_snapshot_dirty;
+static int64_t s_document_reconcile_ms;
 static unsigned s_document_revision,source_revision,s_document_import_revision,import_revision;
 static uint32_t s_document_media_epoch,media_epoch;
 static unsigned progress_reads,document_sorts;
@@ -79,6 +81,12 @@ static void scan_documents(app_ctx_t *c){
   s_documents[0]=(document_entry_t){.path="/sdcard/markdown/direct.md",.size=13};s_document_count=1;
  }
 }
+static void stop_document_reconcile(void){}
+static void discard_document_preview(void){}
+static void document_preview_save(void){s_document_snapshot_dirty=false;}
+static bool document_preview_visible(const app_ctx_t *c){(void)c;return false;}
+static int64_t esp_timer_get_time(void){return 1000000;}
+static app_redraw_t reconcile_documents(app_ctx_t *c){scan_documents(c);return APP_REDRAW_PAGE;}
 static bool open_book(app_ctx_t *c,const char *p){(void)c;assert(p[0]);++opens;if(open_ok)s_view=READING;return open_ok;}
 static bool book_intro_eligible(const char *path) {
  const char *ext=strrchr(path,'.');
@@ -117,7 +125,7 @@ for name in ('static void discard_document_cache(void) {',
              'static void refresh_finished_document(void) {'):
  unit+=block(name)+'\n'
 unit+=block('static bool open_requested_book(app_ctx_t* ctx) {')+'\n'
-unit+='static app_redraw_t tick_scan(app_ctx_t *ctx){const cst836u_touch_t *touch=ctx->touch;'+block('if (s_document_scan_pending &&')+block('if (s_scan_pending && s_view == SHELF &&')+'return APP_REDRAW_NONE;}\n'
+unit+='static app_redraw_t tick_scan(app_ctx_t *ctx){const cst836u_touch_t *touch=ctx->touch;const bool cover_idle=!ctx->released&&!(touch&&touch->touched);'+block('if (s_document_scan_pending &&')+block('if (s_scan_pending && s_view == SHELF &&')+'return APP_REDRAW_NONE;}\n'
 unit+=block('static app_redraw_t content_tab_action(app_ctx_t *ctx, bool documents) {')+'\n'
 unit+=block('static app_redraw_t reader_return(app_ctx_t *ctx, bool home) {')+'\n'
 unit+=r'''

@@ -12,3 +12,5 @@
 /// 等比缩小JPG/PNG，输出紧密高半字节优先的4bpp；仅在UI推屏前调用，非render内。
 /// Contain JPG/PNG as tightly packed high-nibble-first 4bpp; call before presentation, outside render.
 bool file_thumbnail_load(const char *path,uint8_t out[FILE_THUMB_BYTES],unsigned *width,unsigned *height);
+/// 缩略图使用与首页横幅相同的居中裁切。/ Cache a centered crop at the Home banner aspect ratio.
+bool file_thumbnail_load_banner(const char *path,uint8_t out[FILE_THUMB_BYTES],unsigned *width,unsigned *height);

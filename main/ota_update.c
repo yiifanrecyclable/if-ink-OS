@@ -120,7 +120,6 @@ esp_err_t pico_ota_inspect(const char *path, pico_ota_info_t *info) {
     return ESP_OK;
 }
 
-static esp_err_t note_local_install(const esp_partition_t *target);
 
 esp_err_t pico_ota_install(const char *path, char *message, size_t message_size) {
     pico_ota_info_t info = {0};
@@ -186,8 +185,6 @@ esp_err_t pico_ota_install(const char *path, char *message, size_t message_size)
         set_message(message, message_size, ui_message(UI_MSG("无法切换到新固件")));
         return err;
     }
-    esp_err_t note = note_local_install(target);
-    if (note != ESP_OK) ESP_LOGW(TAG,"Local startup marker unavailable: %s",esp_err_to_name(note));
     set_message(message, message_size, ui_message(UI_MSG("安装完成，即将重新启动")));
     ESP_LOGI(TAG, "OTA image %s (%u bytes) written to %s", info.candidate_version,
              (unsigned)info.image_size, target->label);
@@ -259,39 +256,10 @@ bool pico_ota_boot_unconfirmed(void) {
     return s_boot_unconfirmed;
 }
 
-#define UPDATE_STARTUP_NS "if_install"
-#define LOCAL_STARTUP_KEY "ota_local_v1"
-typedef struct {
-    uint32_t address;
-    uint8_t build[32];
-} local_startup_marker_t;
-
-static esp_err_t note_local_install(const esp_partition_t *target) {
-    esp_app_desc_t desc;
-    esp_err_t err = esp_ota_get_partition_description(target, &desc);
-    if (err != ESP_OK) return err;
-    local_startup_marker_t marker = {.address = target->address};
-    memcpy(marker.build, desc.app_elf_sha256, sizeof(marker.build));
-    return settings_storage_put_blob(UPDATE_STARTUP_NS, LOCAL_STARTUP_KEY, &marker, sizeof(marker));
-}
-
 bool pico_ota_take_update_startup(void) {
     esp_ota_img_states_t state;
     if (running_slot_state(&state) != ESP_OK || state != ESP_OTA_IMG_PENDING_VERIFY) return false;
-
-    // 旧版发起在线升级时没有来源标记；新版本只标记本地安装。
-    // Older online installers leave no source marker. Only local installs opt out on new builds.
-    nvs_handle_t nvs;
-    if (nvs_open(UPDATE_STARTUP_NS, NVS_READONLY, &nvs) != ESP_OK) return true;
-    local_startup_marker_t marker;
-    size_t bytes = sizeof(marker);
-    esp_err_t err = nvs_get_blob(nvs, LOCAL_STARTUP_KEY, &marker, &bytes);
-    nvs_close(nvs);
-    if (err == ESP_ERR_NVS_NOT_FOUND) return true;
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    const bool local = err == ESP_OK && bytes == sizeof(marker) && running &&
-                       running->address == marker.address &&
-                       !memcmp(esp_app_get_description()->app_elf_sha256, marker.build, sizeof(marker.build));
-    (void)settings_storage_erase(UPDATE_STARTUP_NS, LOCAL_STARTUP_KEY);
-    return !local;
+    // 清理旧版的本地升级标记；两种 OTA 共用准备页。/ Retire the old local marker and prepare both OTA paths.
+    (void)settings_storage_erase("if_install", "ota_local_v1");
+    return true;
 }

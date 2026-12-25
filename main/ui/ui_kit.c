@@ -33,8 +33,10 @@ int ui_text_effective_px(int px) {
     // 阅读字体不归档；系统旧字级映射到统一的三级文字体系。
     // Preserve reading typography; normalize legacy system sizes to three shared roles.
     if (!s_system_text_scale) return px + 2;
-    int role = px <= 22 ? UI_TEXT_CAPTION : px <= 28 ? UI_TEXT_BODY : UI_TEXT_TITLE;
-    return (role * app_settings_system_font_size() + 50) / 100;
+    const int small_px = px <= UI_TEXT_CAPTION ? 27 : px <= UI_TEXT_BODY ? 33 : 39;
+    // 沿用已存储的四档编号，每升一档加 4 px。/ Keep the stored preset IDs and add 4 px per step.
+    const int preset = (app_settings_system_font_size() - 100) / 20;
+    return small_px + 4 * preset;
 }
 
 int ui_text_fit_px(int px, const char *text, int width, int height) {

@@ -24,18 +24,18 @@ with tempfile.TemporaryDirectory(prefix='appearance-',dir=ROOT/'build') as tmp:
   assert p.returncode==0,p.stderr
   meta=json.loads(p.stdout);reply=(out/'reply.bin').read_bytes()
   return meta['status'],reply if meta['pixels'] else json.loads(reply)
- code,first=call();assert code==200 and first['banner']['size']==96
- payload={**first['banner'],'revision':first['revision'],'text':'自由阅读','font':'/sdcard/fonts/PicoSans-Medium.ttf','background':True,'image':'/sdcard/banner pic/test.png','date_y':20,'text_y':90,'valign':0}
+ code,first=call();assert code==200 and first['widgets'][0]['banner']['size']==66 and 'show_date' not in first['widgets'][0]['banner']
+ payload={**first['widgets'][0]['banner'],'revision':first['revision'],'slot':0,'text':'自由阅读','font':'/sdcard/fonts/PicoSans-Medium.ttf','background':True,'image':'/sdcard/banner pic/test.png','date_y':20,'text_y':90,'valign':0}
  code,preview=call('preview',payload);assert code==200 and len(preview)==684*320//2
- # 中文：日期和格言移动必须改变真实输出，而不是只改滑块数值。/ English: moving date/text must change native pixels.
+ # Legacy date fields have no effect; moving the quote changes native pixels.
  moved_date={**payload,'date_y':120};moved_text={**payload,'text_y':170}
- assert call('preview',moved_date)[1]!=preview
+ assert call('preview',{**moved_date,'show_date':True})[1]==preview
  assert call('preview',moved_text)[1]!=preview
  assert call()[1]['revision']==first['revision']
- code,saved=call('banner',payload);assert code==200 and saved['banner']['text']=='自由阅读' and saved['revision']!=first['revision']
+ code,saved=call('banner',payload);assert code==200 and saved['widgets'][0]['banner']['text']=='自由阅读' and saved['revision']!=first['revision']
  assert call('banner',payload)[0]==409
  baseline=call()[1];payload.update(revision=baseline['revision'])
- for changes,status in [({'size':121},400),({'text_y':297},400),({'date_y':3},400),({'align':4},400),({'valign':3},400),({'text':'一\n二\n三\n四\n五'},400),({'text':'好'*64},400),({'font':'/sdcard/fonts/missing.ttf'},422),({'font':'/sdcard/fonts/bad.ttf'},422),({'image':'/sdcard/banner pic/bad.png'},422),({'image':'/sdcard/../outside.png'},400)]:
+ for changes,status in [({'size':121},400),({'text_y':297},400),({'align':4},400),({'valign':3},400),({'text':'一\n二\n三\n四\n五'},400),({'text':'好'*64},400),({'font':'/sdcard/fonts/missing.ttf'},422),({'font':'/sdcard/fonts/bad.ttf'},422),({'image':'/sdcard/banner pic/bad.png'},422),({'image':'/sdcard/../outside.png'},400)]:
   (card/'fonts/bad.ttf').write_bytes(b'not a font');body={**payload,**changes};assert call('banner',body)[0]==status,(changes,call('banner',body));assert call()[1]['revision']==baseline['revision']
  assert call('banner',raw=json.dumps(payload)[:-1]+',"size":96}')[0]==400
  assert call('banner',raw=json.dumps(payload)[:-1]+',"text":"bad\\u0000text"}')[0]==400
@@ -57,12 +57,12 @@ with tempfile.TemporaryDirectory(prefix='appearance-',dir=ROOT/'build') as tmp:
  # New fonts remain hidden until explicit Save; compare actual file contents, not filenames.
  temp=card/'.web-fonts';temp.mkdir();token='a'*32;stage=temp/(token+'.ttf');staged='/sdcard/.web-fonts/'+stage.name
  shutil.copyfile(ROOT/'main/assets/builtin.ttf',stage)
- current=call()[1];body={**current['banner'],'revision':current['revision'],'font':staged,'text':'自由阅读','size':48,'text_y':90}
+ current=call()[1];body={**current['widgets'][0]['banner'],'revision':current['revision'],'slot':0,'font':staged,'text':'自由阅读','size':48,'text_y':90}
  assert call('preview',body)[0]==200
  assert call()[1]['revision']==current['revision']
  assert call('banner',body)[0]==422
  code,installed=call('banner',{**body,'sync_font':True,'font_name':'本地字体.ttf'});assert code==200,installed
- final=installed['banner']['font'];assert final.startswith('/sdcard/fonts/') and '.web-fonts' not in final
+ final=installed['widgets'][0]['banner']['font'];assert final.startswith('/sdcard/fonts/') and '.web-fonts' not in final
  assert (card/final.removeprefix('/sdcard/')).read_bytes()==stage.read_bytes()
  assert call('font-match',{'path':staged})[1]['path']==final
  assert call('font-release',{'path':staged})[0]==200 and not stage.exists()
@@ -76,10 +76,43 @@ with tempfile.TemporaryDirectory(prefix='appearance-',dir=ROOT/'build') as tmp:
  # 中文：读取坏快照不导出默认设置，也不允许网页覆盖。/ English: corrupted snapshots neither export defaults nor permit web overwrite.
  config=out/'nvs/if_content/banner_v1';good=config.read_bytes();config.write_bytes(b'broken snapshot')
  assert call()[0]==500
- assert call('banner',{**installed['banner'],'revision':installed['revision']})[0]==500
+ assert call('banner',{**installed['widgets'][0]['banner'],'revision':installed['revision'],'slot':0})[0]==500
  assert config.read_bytes()==b'broken snapshot';config.write_bytes(good)
  # 中文：set已落盘而commit报错是未确认，不盲目覆盖回旧值。/ English: committed-set/failed-commit is unconfirmed, not permission to overwrite the old value again.
- uncertain={**installed['banner'],'revision':installed['revision'],'text':'已写入但确认失败'}
+ uncertain={**installed['widgets'][0]['banner'],'revision':installed['revision'],'slot':0,'text':'已写入但确认失败'}
  assert call('banner',uncertain,commit_fault=True)[0]==500
- assert call()[1]['banner']['text']==uncertain['text']
- print('PASS: real native appearance roundtrip, stable no-write preview/4bpp, font identity/coverage, damaged images, bounds/UTF8/duplicate keys, stale revision, wallpaper validation and old-setting preservation')
+ assert call()[1]['widgets'][0]['banner']['text']==uncertain['text']
+ # Changing one preference or banner on B must preserve all of A.
+ before=call()[1]
+ assert [widget['kind'] for widget in before['widgets']]==[0,1]
+ current=before
+ for setting,value in [('kind',2),('sunday',True),('show_lunar',False),('target',130),('kind',0)]:
+  body={'revision':current['revision'],'slot':1,'setting':setting,'value':value}
+  status,current=call('widget',body)
+  assert status==200 and current['widgets'][1][setting]==value
+  assert current['widgets'][0]==before['widgets'][0]
+  assert call('widget',body)[0]==409
+ assert current['widgets'][1]['sunday'] and not current['widgets'][1]['show_lunar'] and current['widgets'][1]['target']==130
+ assert call('widget',{'revision':current['revision'],'slot':1,'setting':'target','value':125})[0]==400
+ assert call('widget',{'revision':current['revision'],'slot':2,'setting':'kind','value':1})[0]==400
+ assert call('widget',{'revision':current['revision'],'slot':1,'setting':'kind','value':1},cancel=True)[0]==503
+ banner_b={**current['widgets'][1]['banner'],'revision':current['revision'],'slot':1}
+ assert call('preview',banner_b)[0]==200
+ banner_b.update(text='第二处横幅',image='/sdcard/banner pic/test.png')
+ status,after=call('banner',banner_b)
+ assert status==200 and after['widgets'][1]['banner']['text']=='第二处横幅'
+ assert after['widgets'][0]==before['widgets'][0] and call()[1]==after
+ (card/'banner pic/too-wide.png').write_bytes(png(301,100))
+ too_wide={**banner_b,'revision':after['revision'],'image':'/sdcard/banner pic/too-wide.png'}
+ assert call('preview',too_wide)[0]==422 and call('banner',too_wide)[0]==422
+ assert call()[1]==after
+ home_env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'PICO_SIM_HOME_DAY':'20733'}
+ result=subprocess.run([str(ROOT/'build/simulator/render'),'baseline-home','','0','48','build/simulator/home.bin',
+                        'build/simulator/titles.txt','0',','.join(['60']*30),'builtin',''],
+                       cwd=work,env=home_env,capture_output=True,text=True,check=True)
+ assert json.loads(result.stdout)['home_widgets']==[0,0]
+ home=(out/'home.bin').read_bytes()[376*342:696*342]
+ preview=call('preview',{**banner_b,'revision':after['revision']})[1]
+ differing_rows=[i for i in range(320) if home[i*342:(i+1)*342]!=preview[i*342:(i+1)*342]]
+ assert set(differing_rows)<= {0,1},differing_rows[:35]
+ print('PASS: native A/B appearance persistence and Home parity, date-free 4bpp preview, font and wallpaper validation, stale revision and write failure recovery')

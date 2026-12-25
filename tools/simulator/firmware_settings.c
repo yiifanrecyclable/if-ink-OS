@@ -41,14 +41,17 @@ extern int simulator_cloud_page;
 bool simulator_restore_nutstore_picker(cloud_folder_picker_t *picker, unsigned page);
 
 int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
- if(page==SETTINGS_BANNER_BROWSER)page=SETTINGS_BANNER_IMAGE;
+ if(page==SETTINGS_BANNER_BROWSER||page==SETTINGS_BANNER_IMAGE)page=SETTINGS_HOME_QUOTE;
  if(page==6)page=5;if(page==8)page=9;
  // 已退役的手动日志页面返回设置首页。/ Retired manual-log links return to Settings.
  if(page==33)page=SETTINGS_MAIN;
  if(page==SETTINGS_RETIRED_25)page=SETTINGS_TIME;
- bool quote=page==23;if(quote)app_device_settings_request_home_quote();
- app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);if(quote)home_quote_editor_open();
- if(page==SETTINGS_BANNER_IMAGE||page==SETTINGS_BANNER_BROWSER)banner_picker_open();
+ bool quote=page==23;
+ if(quote||page==SETTINGS_QUOTE_FONT||page==SETTINGS_HOME_QUOTE||page==47)app_device_settings_request_home_quote(page==47?1:0);
+ if(page==47)page=SETTINGS_HOME_QUOTE;
+ app_ctx_t ctx={.fb=fb,.now_ms=1000};on_enter(&ctx);
+ s_banner_text_tab=quote||page==SETTINGS_QUOTE_FONT;
+ if(quote)home_quote_editor_open();
  if(page==SETTINGS_SYSTEM_FONT)system_font_picker_open();
  if(page==SETTINGS_DICTIONARY){s_main_group=SETTINGS_DEVICE;ui_dictionary_catalog_open();}
  if(page==SETTINGS_INPUT){s_main_group=SETTINGS_DEVICE;ui_standard_font_open(STANDARD_INPUT_SETTINGS);}
@@ -60,6 +63,7 @@ int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
 
  if(page==SETTINGS_TEXT_EDIT)profile_editor_open(true);
  s_page=quote?SETTINGS_TEXT_EDIT:(page==SETTINGS_RETIRED_4||page==SETTINGS_RETIRED_7||page==SETTINGS_RETIRED_15||page==SETTINGS_RETIRED_16||page==SETTINGS_RETIRED_17||page==SETTINGS_RETIRED_18)?SETTINGS_MAIN:(settings_page_t)page;
+ if(home_widget_picker_page())home_widget_picker_open(s_page==SETTINGS_HOME_WIDGET_B);
  if (s_page == SETTINGS_NUTSTORE_FOLDERS) {
      cloud_use_service(CLOUD_NUTSTORE);
      if (!simulator_restore_nutstore_picker(&s_settings_nutstore_picker, folder_page < 0 ? 0 : (unsigned)folder_page))
@@ -68,7 +72,6 @@ int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
      cloud_use_service(CLOUD_ONEDRIVE);
      if (s_page == SETTINGS_ONEDRIVE_FOLDERS) cloud_settings_browse();
  }
- if(s_page==SETTINGS_HOME_QUOTE)quote_preview_prepare(s_quote_px,false);
  if(s_page==SETTINGS_TIME_ZONE_FIXED)
      s_time_zone_draft=app_zone_offset(app_settings_time_zone(),time(NULL));
  s_year=2026;s_month=10;s_day=5;s_hour=12;s_minute=0;
@@ -114,7 +117,12 @@ int simulator_settings_update_offer(unsigned channel){
     return channel<IF_UPDATE_CHANNEL_COUNT?status.offers[channel].state:IF_UPDATE_IDLE;
 }
 
-int simulator_banner_draft(unsigned part){if(part==12)return ui_banner_text_y(&s_banner_draft);const int values[]={s_banner_draft.mode,s_banner_draft.show_date,s_quote_px,s_banner_draft.align,s_banner_draft.valign,banner_date_y(),s_banner_image_count,s_banner_image_total,banner_image_cell(0).height,s_banner_image_page,BANNER_PICK_ITEMS,s_banner_draft.show_text};return part<12?values[part]:0;}
+int simulator_banner_draft(unsigned part){
+ if(part==12)return ui_banner_text_y(&s_banner_draft);
+ const int values[]={s_banner_draft.mode,s_banner_draft.show_date,s_banner_draft.quote_px,s_banner_draft.align,s_banner_draft.valign,s_banner_text_tab,s_banner_image_count,s_banner_image_total,banner_image_cell(0).height,s_banner_image_page,BANNER_PICK_ITEMS,s_banner_draft.show_text};
+ return part<12?values[part]:0;
+}
+unsigned simulator_banner_slot(void){return s_banner_slot;}
 const char *simulator_banner_text(void){return s_banner_draft.text;}
 const char *simulator_banner_font(void){return s_banner_draft.font;}
 const char *simulator_banner_image(void){return s_banner_draft.image;}

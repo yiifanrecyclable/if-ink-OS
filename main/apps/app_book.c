@@ -185,6 +185,7 @@ static content_options_t s_book_options, s_document_options, s_sort_options;
 static content_options_t s_excerpt_options = {.mode=CONTENT_RECENT};
 static bool s_sort_open, s_sort_documents;
 static bool s_excerpt_catalog, s_excerpt_catalog_requested;
+static bool s_document_snapshot_dirty;
 static void content_sort_open(bool documents);
 static void draw_content_sort(uint8_t *fb);
 static document_image_t s_document_image;
@@ -247,6 +248,7 @@ static void document_search_memory_notice(void) {
     ui_nav_notice_show(UI_MSG("内存不足，请稍后重试"), esp_timer_get_time()/1000);
 }
 static void sort_documents(void) {
+    if (!s_excerpt_catalog) s_document_snapshot_dirty = true;
     if (s_document_count > 1)
         qsort(s_documents, s_document_count, sizeof(*s_documents), compare_documents);
     if (s_document_query[0] && !filter_documents(s_document_query)) {
@@ -260,7 +262,22 @@ static bool s_document_scan_pending;
 static bool s_document_cache_valid;
 static unsigned s_document_revision,s_document_import_revision;
 static uint32_t s_document_media_epoch;
+static void discard_document_preview(void);
+static struct {
+    document_store_cursor_t *cursor;
+    document_entry_t *entries;
+    size_t count, capacity;
+    uint32_t media;
+    unsigned books, imports, progress, titles;
+} s_document_reconcile;
+static void stop_document_reconcile(void) {
+    document_store_cursor_close(s_document_reconcile.cursor);
+    free(s_document_reconcile.entries);
+    memset(&s_document_reconcile,0,sizeof(s_document_reconcile));
+}
 static void discard_document_cache(void) {
+    stop_document_reconcile();
+    discard_document_preview();
     filter_documents("");
     free(s_documents);
     s_documents=NULL;
@@ -285,6 +302,7 @@ static bool load_document_progress(document_entry_t *entry) {
     entry->has_progress=has_progress;
     return changed;
 }
+#include "document_startup_ui.h"
 static bool update_cached_document_progress(const char *path,uint32_t size) {
     if(!document_cache_current())return false;
     for(size_t i=0;i<s_document_count;++i){
@@ -344,9 +362,47 @@ static bool refresh_document_imports(unsigned limit) {
     free(updates);
     s_document_import_revision=revision;
     sort_documents();
+    s_document_snapshot_dirty=true;
     return true;
 }
-static void scan_documents(app_ctx_t *ctx) {
+static bool publish_document_catalog(app_ctx_t *ctx, document_entry_t *next, size_t count,
+                                     uint32_t media_epoch, unsigned revision, unsigned import_revision) {
+    if(media_epoch!=record_store_media_epoch() || !record_store_ready() ||
+       revision!=book_store_revision() || import_revision!=document_store_revision()) {
+        free(next);
+        return false;
+    }
+    size_t pending=0;
+    for(size_t i=0;i<s_document_count;++i)if(s_documents[i].cleanup_pending)++pending;
+    if(pending){
+        if(count+pending>SIZE_MAX/sizeof(*next)){free(next);return false;}
+        document_entry_t *grown=realloc(next,(count+pending)*sizeof(*next));
+        if(!grown){free(next);if(ctx)ui_nav_notice_show(UI_MSG("内存不足，请稍后重试"),ctx->now_ms);return false;}
+        next=grown;
+    }
+    // 同名文件重新出现时，旧删除请求作废。/ Drop old cleanup requests when a file reappears.
+    for(size_t j=0;j<s_document_count;++j){
+        const document_entry_t *old=&s_documents[j];
+        if(old->cleanup_pending && find_document(next,count,old->path)==count) next[count++]=*old;
+    }
+    free(s_documents);s_documents=next;s_document_count=count;
+    s_document_media_epoch=media_epoch;
+    s_document_revision=revision;
+    s_document_import_revision=import_revision;
+    s_document_cache_valid=true;
+    s_document_starred_only=false;
+    {
+        SHELF_PERF_SCOPE(order,SP_DOC_ORDER,(int)count,0);
+        sort_documents();
+    }
+    if(ctx) {
+        int rows=document_rows();
+        if(ctx->leaf<0||(size_t)ctx->leaf*rows>=document_visible_count())ctx->leaf=0;
+    }
+    return true;
+}
+
+static void scan_documents_until(app_ctx_t *ctx, int64_t deadline_us) {
     s_document_scan_pending = false;
     uint32_t media_epoch=record_store_media_epoch();
     if(s_document_media_epoch!=media_epoch)discard_document_cache();
@@ -356,51 +412,106 @@ static void scan_documents(app_ctx_t *ctx) {
     unsigned revision=book_store_revision(),import_revision=document_store_revision();
     SHELF_PERF_SCOPE(perf,SP_DOCUMENTS,0,0);
     document_entry_t *next=NULL;size_t count=0;
-    esp_err_t scan_error=document_store_scan(&next,&count);perf.b=scan_error;
-    if(scan_error!=ESP_OK){free(next);ui_nav_notice_show(UI_MSG("文档读取失败，请重试"),ctx->now_ms);return;}
-    size_t pending=0;
-    for(size_t i=0;i<s_document_count;++i)if(s_documents[i].cleanup_pending)++pending;
-    if(pending){
-        if(count+pending>SIZE_MAX/sizeof(*next)){free(next);return;}
-        document_entry_t *grown=realloc(next,(count+pending)*sizeof(*next));
-        if(!grown){free(next);ui_nav_notice_show(UI_MSG("内存不足，请稍后重试"),ctx->now_ms);return;}next=grown;
-    }
+    esp_err_t scan_error=document_store_scan_until(&next,&count,deadline_us);perf.b=scan_error;
+    if(scan_error!=ESP_OK){free(next);if(ctx)ui_nav_notice_show(UI_MSG("文档读取失败，请重试"),ctx->now_ms);return;}
+    const unsigned progress_before=progress_kv_revision(), titles_before=book_title_revision();
     {
         SHELF_PERF_SCOPE(titles,SP_DOC_TITLES,(int)count,0);
-        for(size_t i=0;i<count;++i)
+        for(size_t i=0;i<count;++i) {
+            if(deadline_us && esp_timer_get_time()>=deadline_us){free(next);return;}
             book_title_display(next[i].path, next[i].name, sizeof(next[i].name));
+        }
     }
     {
         SHELF_PERF_SCOPE(progress,SP_DOC_PROGRESS,(int)count,0);
-        for(size_t i=0;i<count;++i)load_document_progress(&next[i]);
+        for(size_t i=0;i<count;++i){
+            if(deadline_us && esp_timer_get_time()>=deadline_us){free(next);return;}
+            load_document_progress(&next[i]);
+        }
     }
-    // 同名文件重新出现时，旧删除请求作废。/ Drop old cleanup requests when a file reappears.
-    for(size_t j=0;j<s_document_count;++j){
-        const document_entry_t *old=&s_documents[j];
-        if(!old->cleanup_pending)continue;
-        size_t i=find_document(next,count,old->path);
-        if(i==count)next[count++]=*old;
+    if ((deadline_us && esp_timer_get_time()>=deadline_us) ||
+        progress_before!=progress_kv_revision() || titles_before!=book_title_revision()) {
+        free(next);
+        return;
     }
-    if(media_epoch!=record_store_media_epoch()){free(next);discard_document_cache();return;}
-    if(revision!=book_store_revision()||import_revision!=document_store_revision()){free(next);return;}
-    free(s_documents);s_documents=next;s_document_count=count;
-    s_document_revision=revision;
-    s_document_import_revision=import_revision;
-    s_document_cache_valid=true;
-    s_document_starred_only=false;
-    {
-        SHELF_PERF_SCOPE(order,SP_DOC_ORDER,(int)count,0);
-        sort_documents();
+    if (publish_document_catalog(ctx,next,count,media_epoch,revision,import_revision)) {
+        discard_document_preview();
+        perf.a=(int)s_document_count;
     }
-    int rows=document_rows();
-    if(ctx->leaf<0||(size_t)ctx->leaf*rows>=document_visible_count())ctx->leaf=0;
-    perf.a=(int)s_document_count;
+}
+static void scan_documents(app_ctx_t *ctx) {
+    scan_documents_until(ctx,0);
 }
 static void ensure_documents(void) {
-    if(s_document_media_epoch!=record_store_media_epoch()||!record_store_ready())discard_document_cache();
+    if(s_document_media_epoch!=record_store_media_epoch()||!record_store_ready()) {
+        discard_document_cache();
+        s_document_media_epoch=record_store_media_epoch();
+    }
     bool reuse=document_cache_current()||refresh_document_imports(1);
     shelf_perf_event(SP_DOC_REUSE,reuse,(int)s_document_count,0,0);
     s_document_scan_pending=!reuse&&record_store_ready();
+    s_document_reconcile_ms=esp_timer_get_time()/1000+250;
+}
+
+static esp_err_t reconcile_document_entry(document_entry_t *entry, void *unused) {
+    (void)unused;
+    if (s_document_reconcile.count == s_document_reconcile.capacity) {
+        size_t capacity = s_document_reconcile.capacity;
+        if (capacity > SIZE_MAX/sizeof(*entry)/2) return ESP_ERR_NO_MEM;
+        capacity = capacity ? capacity*2 : 16;
+        document_entry_t *grown = realloc(s_document_reconcile.entries, capacity*sizeof(*grown));
+        if (!grown) return ESP_ERR_NO_MEM;
+        s_document_reconcile.entries=grown;
+        s_document_reconcile.capacity=capacity;
+    }
+    book_title_display(entry->path,entry->name,sizeof(entry->name));
+    load_document_progress(entry);
+    s_document_reconcile.entries[s_document_reconcile.count++]=*entry;
+    return ESP_OK;
+}
+
+static bool document_reconcile_current(void) {
+    return record_store_ready() && s_document_reconcile.media==record_store_media_epoch() &&
+           s_document_reconcile.books==book_store_revision() && s_document_reconcile.imports==document_store_revision() &&
+           s_document_reconcile.progress==progress_kv_revision() && s_document_reconcile.titles==book_title_revision();
+}
+
+static app_redraw_t reconcile_documents(app_ctx_t *ctx) {
+    if (s_document_reconcile.cursor && !document_reconcile_current()) stop_document_reconcile();
+    esp_err_t err=ESP_OK;
+    if (!s_document_reconcile.cursor) {
+        s_document_reconcile.media=record_store_media_epoch();
+        s_document_reconcile.books=book_store_revision();
+        s_document_reconcile.imports=document_store_revision();
+        s_document_reconcile.progress=progress_kv_revision();
+        s_document_reconcile.titles=book_title_revision();
+        err=document_store_cursor_open(&s_document_reconcile.cursor);
+    }
+    if (err == ESP_OK) {
+        document_catalog_visitor_t visitor={.append=reconcile_document_entry};
+        err=document_store_cursor_step(s_document_reconcile.cursor,&visitor,esp_timer_get_time()+18000);
+    }
+    if (err == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
+    if (err == ESP_OK && !document_reconcile_current()) {
+        stop_document_reconcile();
+        return APP_REDRAW_NONE;
+    }
+    const bool preview_visible=document_preview_visible(ctx);
+    s_document_scan_pending=false;
+    s_document_cache_valid=false;
+    bool page_changed=true;
+    if (err == ESP_OK) {
+        document_entry_t *entries=s_document_reconcile.entries;
+        s_document_reconcile.entries=NULL;
+        bool published=publish_document_catalog(ctx,entries,s_document_reconcile.count,s_document_reconcile.media,
+                                                s_document_reconcile.books,s_document_reconcile.imports);
+        if (published && preview_visible) page_changed=!document_preview_matches_catalog(document_rows());
+    } else {
+        ui_nav_notice_show(UI_MSG("文档读取失败，请重试"),ctx->now_ms);
+    }
+    discard_document_preview();
+    stop_document_reconcile();
+    return page_changed ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
 }
 // 内容页共用标准标题栏基线，保留图书与文档的双段切换。
 // Contents shares the standard header baseline and keeps the Books/Documents switch.
@@ -536,7 +647,8 @@ static void draw_documents(app_ctx_t *ctx,uint8_t *fb){
     } else {
         draw_content_header(fb, true);
     }
-    if(s_document_scan_pending||!s_document_cache_valid){
+    const bool preview = document_preview_visible(ctx);
+    if(!preview && (s_document_scan_pending||!s_document_cache_valid)){
         const char *label=s_document_scan_pending?UI_MSG("加载中"):
             record_store_ready()?UI_MSG("文档读取失败，请重试"):UI_MSG("TF 卡尚未挂载");
         int y=s_document_scan_pending?UI_LOCK_HEIGHT/2:408;
@@ -545,10 +657,12 @@ static void draw_documents(app_ctx_t *ctx,uint8_t *fb){
         return;
     }
     draw_content_actions(fb, s_document_query);
-    size_t count = document_visible_count();
+    size_t count = preview ? s_document_preview->total : document_visible_count();
     if(!count)ui_text_vc(fb,342,408,27,s_document_query[0]?UI_MSG("没有匹配的文档"):(s_excerpt_catalog ? UI_MSG("还没有阅读摘录") : UI_MSG("还没有 Markdown 文档")),EPD_DRAW_ALIGN_CENTER,false);
     for(int row=0;row<document_rows();row++){
-        document_entry_t *d = document_visible_at((size_t)ctx->leaf*document_rows()+row);
+        const document_entry_t *d = preview
+            ? (row < s_document_preview->count ? &s_document_preview->entries[row] : NULL)
+            : document_visible_at((size_t)ctx->leaf*document_rows()+row);
         if (!d) break;
         const char *date_label=d->cleanup_pending?UI_MSG("清理待重试"):
                                d->date[0]?d->date:s_excerpt_catalog?"—":UI_MSG("未导入");
@@ -1080,9 +1194,8 @@ static bool trim_reader_covers(reader_cover_check_t check) {
     return discard;
 }
 static uint8_t* load_cover_gray(const char* source, const char* title, const char* author,
-                                bool decode, bool* pending, unsigned *width,unsigned *height) {
-    SHELF_PERF_SCOPE(perf,SP_COVER_LOAD,decode,0);
-    *pending = false;
+                                bool startup_preview, unsigned *width,unsigned *height) {
+    SHELF_PERF_SCOPE(perf,SP_COVER_LOAD,!startup_preview,0);
     const book_cover_size_t size = shelf_grid_side() == 2 ? BOOK_COVER_LARGE : BOOK_COVER_SMALL;
     const size_t capacity = book_cover_capacity(size);
     uint8_t* gray = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1091,16 +1204,30 @@ static uint8_t* load_cover_gray(const char* source, const char* title, const cha
         gray = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!gray) return NULL;
     }
-    if (!book_cover_load_fitted_gray(source, title, author, size, gray, decode, pending,width,height)) {
+    bool ok = startup_preview
+        ? book_cover_load_startup_thumbnail(source,title,author,size,gray,width,height)
+        : book_cover_load_fitted_gray(source,title,author,size,gray,true,NULL,width,height);
+    if (!ok) {
         free(gray); return NULL;
     }
     perf.b=1;return gray;
 }
-static void load_shelf_cover(shelf_cover_t *slot, const shelf_entry_t *item) {
-    if (!item || slot->file_epoch != book_index_cache_file_epoch(item->size, item->modified)) return;
-    bool unused;
-    slot->gray = load_cover_gray(item->path, item->name, item->author, true,
-                                 &unused, &slot->width, &slot->height);
+static bool load_shelf_cover(shelf_cover_t *slot, const shelf_entry_t *item, bool startup_preview) {
+    unsigned width=0, height=0;
+    uint8_t *gray=NULL;
+    if (item && slot->file_epoch == book_index_cache_file_epoch(item->size,item->modified))
+        gray=load_cover_gray(item->path,item->name,item->author,startup_preview,&width,&height);
+    if (startup_preview && !gray) return false;
+    if (gray && slot->gray && width==slot->width && height==slot->height &&
+        !memcmp(gray,slot->gray,(size_t)width*height)) {
+        free(gray);
+        return false;
+    }
+    bool changed=gray || slot->gray;
+    free(slot->gray);
+    slot->gray=gray;
+    if (gray) { slot->width=width;slot->height=height; }
+    return changed;
 }
 
 static uint64_t shelf_cover_identity(const shelf_entry_t *item) {
@@ -4468,7 +4595,7 @@ static bool shelf_try_index(void) {
     return ok;
 }
 
-void app_book_prepare_startup_covers(int64_t deadline_us) {
+static void prepare_startup_covers(int64_t deadline_us) {
     if (s_view != SHELF || !record_store_ready() || app_settings_shelf_list() ||
         esp_timer_get_time() >= deadline_us) return;
     s_book_options = content_options_load(false, app_settings_shelf_recent_sort());
@@ -4478,21 +4605,71 @@ void app_book_prepare_startup_covers(int64_t deadline_us) {
     prepare_covers(&ctx);
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     const book_cover_size_t size = shelf_grid_side() == 2 ? BOOK_COVER_LARGE : BOOK_COVER_SMALL;
-    // 按书架首页顺序填缓存，超时或内存不足时交回普通刷新流程。
-    // Fill the visible page in order and defer remaining covers when out of time or memory.
+    // 先读已有缩略图，剩余预算再补缺图。/ Read existing thumbnails first, then fill misses if time remains.
+    unsigned fitted = 0, previewed = 0;
     for (int row = 0; row < shelf_rows(); ++row) {
-        if (!(s_cover_pending_mask & (1u << row))) continue;
-        if (deadline_us-esp_timer_get_time() < 150000 ||
-            heap_caps_get_free_size(caps) < SHELF_SPARE_RESERVE+book_cover_capacity(size) ||
-            !record_store_ready() || s_shelf_disk_media != record_store_media_epoch()) break;
-        shelf_cover_t *slot = &s_covers[row];
-        load_shelf_cover(slot, shelf_entry_at(row));
-        if (slot->gray) {
-            s_cover_pending_mask &= ~(1u << row);
-            slot->pending = false;
+        if (deadline_us-esp_timer_get_time() < 100000 ||
+            !record_store_ready() || s_shelf_disk_media != record_store_media_epoch() ||
+            heap_caps_get_free_size(caps) < SHELF_SPARE_RESERVE+book_cover_capacity(size)) return;
+        const shelf_entry_t *entry = shelf_entry_at(row);
+        if ((s_cover_pending_mask & (1u << row)) && entry && book_cover_fitted_file_exists(entry->path,size)) {
+            fitted |= 1u << row;
+            if(load_shelf_cover(&s_covers[row],entry,true))previewed |= 1u << row;
         }
-        vTaskDelay(1);
     }
+    for (int pass = 0; pass < 2; ++pass) {
+        unsigned remaining = s_cover_pending_mask & ~previewed & (pass == 0 ? fitted : ~fitted);
+        while (remaining) {
+            if (deadline_us-esp_timer_get_time() < (pass == 0 ? 300000 : 600000) ||
+                heap_caps_get_free_size(caps) < SHELF_SPARE_RESERVE+book_cover_capacity(size) ||
+                !record_store_ready() || s_shelf_disk_media != record_store_media_epoch()) return;
+            const int row = __builtin_ctz(remaining);
+            remaining &= ~(1u << row);
+            shelf_cover_t *slot = &s_covers[row];
+            (void)load_shelf_cover(slot,shelf_entry_at(row),false);
+            if (slot->gray) {
+                s_cover_pending_mask &= ~(1u << row);
+                slot->pending = false;
+            }
+            vTaskDelay(1);
+        }
+    }
+}
+
+void app_book_prepare_startup_content(int64_t deadline_us) {
+    if (!record_store_ready()) return;
+    const int64_t now = esp_timer_get_time();
+    int64_t documents_until = now + 1100000;
+    if (documents_until > deadline_us - 1100000) documents_until = deadline_us - 1100000;
+    if (documents_until > now && !s_excerpt_catalog && !document_cache_current()) {
+        s_document_options = content_options_load(true, false);
+        if (s_document_media_epoch != record_store_media_epoch()) discard_document_cache();
+        s_document_media_epoch = record_store_media_epoch();
+        if (!document_preview_load(documents_until))
+            scan_documents_until(NULL, documents_until);
+    }
+    prepare_startup_covers(deadline_us);
+    s_cover_next_ms = esp_timer_get_time()/1000+450;
+}
+
+bool app_book_finish_startup_cover(int64_t now_ms) {
+    if (s_view != SHELF || !s_shelf_paged || !s_shelf_disk_valid || s_shelf_page_first ||
+        !s_cover_pending_mask || app_settings_shelf_list() || now_ms < s_cover_next_ms ||
+        !record_store_ready() || s_shelf_disk_media != record_store_media_epoch() ||
+        s_store_revision != book_store_revision() || s_shelf_titles != book_title_revision() ||
+        !s_shelf_progress_valid || s_shelf_progress_revision != progress_kv_revision()) return false;
+    const int row = __builtin_ctz(s_cover_pending_mask);
+    const shelf_entry_t *entry = shelf_entry_at(row);
+    shelf_cover_t *slot = &s_covers[row];
+    if (!entry || slot->identity != shelf_cover_identity(entry)) return false;
+    const book_cover_size_t size = shelf_grid_side() == 2 ? BOOK_COVER_LARGE : BOOK_COVER_SMALL;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < SHELF_SPARE_RESERVE+book_cover_capacity(size))
+        return false;
+    s_cover_pending_mask &= ~(1u << row);
+    slot->pending = false;
+    (void)load_shelf_cover(slot,entry,false);
+    s_cover_next_ms = esp_timer_get_time()/1000+300;
+    return true;
 }
 
 static bool shelf_materialize(void) {
@@ -4955,8 +5132,10 @@ static app_redraw_t apply_reader_option(app_ctx_t* ctx, int kind) {
 }
 
 static void refresh_finished_document(void) {
-    if(s_text&&s_document_mode&&!s_excerpt_catalog&&update_cached_document_progress(s_path,s_file_size))
+    if(s_text&&s_document_mode&&!s_excerpt_catalog&&update_cached_document_progress(s_path,s_file_size)) {
         sort_documents();
+        s_document_snapshot_dirty=true;
+    }
 }
 static app_redraw_t reader_return(app_ctx_t *ctx, bool home) {
     track_reading_stats(ctx);
@@ -6192,6 +6371,7 @@ static void book_on_exit(app_ctx_t* ctx) {
     reader_stop_landscape_sensor(ctx);
     ttf_name_preview_pause();
     track_reading_stats(ctx);
+    stop_document_reconcile();
     s_document_scan_pending=false;
     clear_content_search(ctx);
     if (s_view == SEARCH) ui_text_input_clear(&s_search_input);
@@ -6206,6 +6386,7 @@ static void book_on_exit(app_ctx_t* ctx) {
     if (s_shelf_titles_need_sort && !s_shelf_paged) sort_shelf(ctx);
     shelf_index_publish();
     refresh_finished_document();
+    document_preview_save();
     s_reader_return_home = false;
     free_book();
     if (s_prep_task) { vTaskDelete(s_prep_task); s_prep_task = NULL; }
@@ -6304,6 +6485,8 @@ static app_redraw_t content_tab_action(app_ctx_t *ctx, bool documents) {
         s_document_delete_confirm = s_document_clear_confirm = s_document_menu = false;
         ensure_documents();
     } else {
+        document_preview_save();
+        stop_document_reconcile();
         s_document_scan_pending=false;
         if (!shelf_load_page(0)) {
             s_scan_pending = true;
@@ -6352,6 +6535,16 @@ static app_redraw_t gesture_event_local(app_ctx_t* ctx, const ui_gesture_event_t
         if (documents_loading && !s_excerpt_catalog) {
             int tab=ui_nav_hit(ev->x0,ev->y0);
             if(tab>=0)ui_nav_request(ctx,tab);
+            else if(document_preview_visible(ctx)) {
+                for(int row=0;row<document_rows()&&row<s_document_preview->count;++row) {
+                    if(!content_tapped(document_row(row),ev))continue;
+                    char path[BOOK_STORE_PATH_MAX];
+                    copy_text(path,sizeof(path),s_document_preview->entries[row].path);
+                    stop_document_reconcile();
+                    if(!open_book(ctx,path))ui_nav_notice_show(s_message,ctx->now_ms);
+                    return APP_REDRAW_PAGE;
+                }
+            }
             return APP_REDRAW_NONE;
         }
         if (!documents_loading && (documents ? s_document_query[0] : s_query[0]) &&
@@ -6769,8 +6962,7 @@ static app_redraw_t shelf_cover_tick(app_ctx_t *ctx) {
             slot->pending = false;
             const int index = ctx->leaf * side * side + row;
             if (index < s_visible_count && slot->index == index) {
-                load_shelf_cover(slot, shelf_entry_at(index));
-                slot->ready = slot->gray != NULL;
+                slot->ready = load_shelf_cover(slot,shelf_entry_at(index),false);
             }
             s_cover_next_ms = esp_timer_get_time() / 1000 + 120;
             return APP_REDRAW_NONE;
@@ -6868,15 +7060,18 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     // 卡片打开时暂停后台扫描和封面补绘，避免覆盖淡显区域。/ Pause background scans and cover painting while the sort card owns the display.
     if (s_sort_open) return APP_REDRAW_NONE;
-    if (s_document_scan_pending && (s_view == DOCUMENTS) &&
-        !(touch && touch->touched) && !ctx->released) {
+    if (s_document_scan_pending && s_view == DOCUMENTS && cover_idle) {
+        if (document_preview_visible(ctx) && ctx->now_ms < s_document_reconcile_ms) return APP_REDRAW_NONE;
         s_document_message[0] = 0;
         if (s_excerpt_catalog) scan_excerpt_catalog(ctx);
-        else if(document_cache_current()||refresh_document_imports(DOCUMENT_STORE_CHANGE_LIMIT))
+        else if(document_cache_current()||refresh_document_imports(DOCUMENT_STORE_CHANGE_LIMIT)) {
+            stop_document_reconcile();
             s_document_scan_pending=false;
-        else scan_documents(ctx);
+        }
+        else return reconcile_documents(ctx);
         return APP_REDRAW_PAGE;
     }
+    if (s_view == DOCUMENTS && cover_idle && !s_document_menu) document_preview_save();
     if (s_scan_pending && s_view == SHELF &&
         ctx->now_ms >= s_cover_next_ms && !(touch && touch->touched) &&
         !ctx->released && ctx->now_ms - s_poll_ms >= 500) {
@@ -6971,6 +7166,7 @@ static void before_lock(app_ctx_t* ctx) {
     s_stats_last_ms = 0;
 }
 static esp_err_t prepare_sleep(app_ctx_t *ctx){
+    stop_document_reconcile();
     before_lock(ctx);
     return app_book_flush_pending();
 }

@@ -334,8 +334,8 @@ static void prepare_startup_home(app_ctx_t *ctx, int64_t shown_us, bool *mounted
         poll_media(ctx, app_home_page(), mounted, invalidated);
         if (*mounted) try_load_saved_sd_font(false);
     }
-    app_dashboard_prepare_startup(deadline);
-    app_book_prepare_startup_covers(deadline);
+    app_dashboard_prepare_startup(shown_us + UI_PREPARE_SPLASH_BUDGET_MS * 500);
+    app_book_prepare_startup_content(deadline);
     const int64_t remaining = shown_us + UI_PREPARE_SPLASH_MIN_MS * 1000 - esp_timer_get_time();
     if (remaining > 0) vTaskDelay(pdMS_TO_TICKS((remaining+999)/1000));
     read_pico_pmu_suppress_key_until_release();

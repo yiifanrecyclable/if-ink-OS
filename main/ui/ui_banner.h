@@ -10,8 +10,15 @@
 #define UI_BANNER_QUOTE_INSET 18
 #define UI_BANNER_GAP 14
 #define UI_BANNER_BOTTOM (UI_STATUS_HEIGHT + UI_HOME_MODULE_HEIGHT - 2)
+enum { UI_BANNER_IMAGE_MAX_BYTES = 2 * 1024 * 1024 };
+static inline bool ui_banner_image_ratio_valid(unsigned width, unsigned height) {
+    return width && height && (uint64_t)width * 2 >= (uint64_t)height * 3 &&
+           (uint64_t)width <= (uint64_t)height * 3;
+}
+/// 检查图片头与比例，仅供新选图。/ Probe the image header and aspect ratio for new selections.
+bool ui_banner_image_candidate(const char *path);
 typedef struct {char lines[UI_BANNER_QUOTE_LINES][CONTENT_HOME_QUOTE_BYTES];int count;bool overflow;} ui_banner_quote_t;
-typedef struct {int date_px,date_top,quote_top,quote_height,quote_px;content_quote_align_t quote_align;content_quote_valign_t quote_valign;bool free_y;} ui_banner_positions_t;
+typedef struct {int date_px,date_top,quote_top,quote_height,quote_px,offset_y;content_quote_align_t quote_align;content_quote_valign_t quote_valign;bool free_y;} ui_banner_positions_t;
 /// 在当前系统字库中计算默认锚点，格言换行不移动日期。/ Compute default system-face anchors without moving the date on quote wrapping.
 ui_banner_positions_t ui_banner_positions(const char *date);
 ui_banner_positions_t ui_banner_positions_size(const char *date,int px);
@@ -34,3 +41,4 @@ void ui_banner_date_line(uint32_t day,bool valid,char *line,size_t cap);
 bool ui_banner_quote_layout(const char *text,bool custom,ui_banner_quote_t *out);
 bool ui_banner_quote_fits_font(const char *text,const char *path);
 void ui_banner_quote_draw(uint8_t *fb,const char *text,bool custom,ui_banner_positions_t positions);
+void ui_banner_widget_text(uint8_t *fb,const content_banner_config_t *config,int top);

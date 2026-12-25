@@ -19,9 +19,8 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
         assert p.returncode==0,p.stderr[-1500:]
         return json.loads(p.stdout)
     tap=lambda x,y:f't,{x},{y},{x},{y}'
-    # Legacy page 32 is normalized to the same Banner browser page 31 on entry.
-    pages=(1,2,3,5,9,11,12,13,14,20,22,24,26,27,28,31,35,39)
-    destinations={3:2,12:27,22:21,26:14,28:27,31:21,32:21,39:27}
+    pages=(1,2,3,5,9,11,12,13,14,20,22,24,26,27,28,35,39)
+    destinations={3:2,12:27,22:21,26:14,28:27,39:27}
     for page in pages:
         view=f'settings-{page}'
         for x,y in ((342,83),(115,83),(30,30),(580,135)):
@@ -36,6 +35,9 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
         for key in (0,2):
             state=frame(view,f'k,{key},0,0,0')
             assert state['settings_page']==page and state['route']==-1,(page,key,state['route'])
+    for retired in (31,32):
+        state=frame(f'settings-{retired}')
+        assert state['settings_page']==21 and state['banner_draft'][5]==0
     assert frame('settings-0','k,1,0,0,0')['route']==0
     assert frame('settings-19','k,1,0,0,0')['settings_page']==0
     for x,y in ((342,83),(115,83),(30,30)):
@@ -123,10 +125,12 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
         assert root(interaction)['settings_page']==page,(index,page)
         returned=root(interaction+';k,1,0,0,0')
         assert returned['settings_page']==0 and returned['settings_geometry'][14:]==[1,page_index]
-    wifi_y=top+step*5+step//2
-    wifi=root(tap(340,wifi_y))
+    wifi_page,wifi_row=divmod(6,rows)
+    wifi_prefix=(tap(620,pager_y)+';')*wifi_page
+    wifi_y=top+step*wifi_row+step//2
+    wifi=root(wifi_prefix+tap(340,wifi_y))
     assert wifi['route']==5
-    assert root(f't,340,{wifi_y},670,{wifi_y}')['route']==-1
+    assert root(wifi_prefix+f't,340,{wifi_y},670,{wifi_y}')['route']==-1
     root()
     personal=raw.read_bytes()
     root(choose_device)

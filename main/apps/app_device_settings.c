@@ -100,7 +100,8 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_TIME,
                , SETTINGS_BLE_PAGER
 #endif
                , SETTINGS_FIRMWARE_SUPPORT = 39, SETTINGS_NUTSTORE_FOLDERS, SETTINGS_READING_COVER,
-                 SETTINGS_TIME_ZONE, SETTINGS_TIME_ZONE_CITY, SETTINGS_TIME_ZONE_FIXED
+                 SETTINGS_TIME_ZONE, SETTINGS_TIME_ZONE_CITY, SETTINGS_TIME_ZONE_FIXED,
+                 SETTINGS_HOME_WIDGET_A, SETTINGS_HOME_WIDGET_B
 } settings_page_t;
 static settings_page_t s_page;
 static int s_font_page, s_cloud_scroll;
@@ -127,7 +128,10 @@ static int system_size_index(void) {
 }
 static EpdRect system_size_rect(int i) { return (EpdRect){58 + 156 * i,UI_PAGE_Y(250), 100, 100}; }
 static bool font_picker_page(void){return s_page==SETTINGS_SYSTEM_FONT||s_page==SETTINGS_QUOTE_FONT;}
-static int font_list_top(void) { return font_picker_page() ? UI_PAGE_Y(446) : UI_PAGE_Y(292); }
+static int font_list_top(void) {
+    if (s_page == SETTINGS_QUOTE_FONT) return 200;
+    return font_picker_page() ? UI_PAGE_Y(446) : UI_PAGE_Y(292);
+}
 static int font_list_step(void) { return ui_list_row_height(false)+12; }
 enum { SYSTEM_FONT_PAGER_Y = UI_NAV_TOP - 44 };
 static EpdRect standard_font_entry_rect(void) {
@@ -210,9 +214,14 @@ static settings_group_t s_main_group;
 static int s_main_page;
 static char s_editor[257], s_editor_notice[80];
 static ui_text_input_t s_text_input;
-static bool s_home_quote_editor, s_home_quote_requested, s_banner_from_home;
-void app_device_settings_request_home_quote(void){s_home_quote_requested=true;}
-bool app_device_settings_home_quote_requested(void){return s_home_quote_requested;}
+static bool s_home_quote_editor, s_banner_from_home;
+static int s_home_quote_slot_requested=-1;
+static unsigned s_banner_slot;
+void app_device_settings_request_home_quote(unsigned slot){
+    if(slot<HOME_WIDGET_SLOT_COUNT)s_home_quote_slot_requested=(int)slot;
+}
+bool app_device_settings_home_quote_requested(void){return s_home_quote_slot_requested>=0;}
+int app_device_settings_home_quote_slot(void){return s_home_quote_slot_requested;}
 static int s_cloud_editor;
 static bool s_cloud_requested, s_onedrive_requested;
 static unsigned s_cloud_settings_seen;
@@ -228,72 +237,21 @@ bool app_device_settings_cloud_requested(void){return s_cloud_requested;}
 static uint8_t *s_quote_preview;
 static content_banner_config_t s_banner_draft;
 static bool s_banner_draft_ready;
-static int s_quote_px;
-static bool s_quote_dragging,s_quote_preview_attempted,s_quote_committed;
-static int s_banner_height_drag,s_banner_height_value,s_banner_height_row;
+static bool s_quote_preview_attempted,s_quote_committed;
 bool app_device_settings_quote_committed(void){return s_quote_committed;}
-int app_device_settings_quote_size(void){return s_quote_px?s_quote_px:content_home_quote_size();}
+int app_device_settings_quote_size(void){return s_banner_draft_ready?s_banner_draft.quote_px:content_home_quote_size();}
 static void quote_preview_clear(void){free(s_quote_preview);s_quote_preview=NULL;s_quote_preview_attempted=false;}
 // 草稿只在最终保存时写NVS；字体栅格化和图片解码只在进入/松手/确认时执行。/ Only final Save writes NVS; rasterize/decode on entry, release or confirmation.
 static bool banner_preview_apply(const content_banner_config_t *next,bool require_fit){
     if(!s_banner_draft_ready){strlcpy(s_notice,UI_MSG("设置读取失败，请重新进入后重试"),sizeof(s_notice));return false;}
-    uint32_t days[30],day=0;bool valid=book_reading_recent_days(days,&day);s_quote_preview_attempted=true;
-#ifdef PICO_HOST_SIMULATOR
-    const char *sample=getenv("PICO_SIM_HOME_DAY");if(sample){unsigned long d=strtoul(sample,NULL,10);if(d>=19723&&d<50000){day=(uint32_t)d;valid=true;}}
-#endif
+    s_quote_preview_attempted=true;
     uint8_t *image=NULL;bool fits=false;
-    if(!ui_banner_preview_config(next,day,valid,&image,&fits)){
+    if(!ui_banner_preview_config(next,0,false,&image,&fits)){
         strlcpy(s_notice,next->mode?UI_MSG("图片无法读取，请重新选择"):UI_MSG("预览暂不可用，请重试"),sizeof(s_notice));return false;}
     if(require_fit&&!fits){free(image);strlcpy(s_notice,UI_MSG("文字超过四行或高度，请缩小字号或缩短文字"),sizeof(s_notice));return false;}
-    s_banner_draft=*next;free(s_quote_preview);s_quote_preview=image;s_quote_px=next->quote_px;
+    s_banner_draft=*next;free(s_quote_preview);s_quote_preview=image;
     strlcpy(s_notice,fits?"":UI_MSG("当前文字超出四行或高度，请修改文字"),sizeof(s_notice));return true;
 }
-static bool quote_preview_prepare(int px,bool validate){content_banner_config_t next=s_banner_draft;next.quote_px=px;return banner_preview_apply(&next,validate);}
-#define BANNER_TEXT_ROW_TOP 764
-#define BANNER_TEXT_ROW_H 72
-#define BANNER_FOOTER_TRACKING 14
-static int banner_text_row_center(int i){return BANNER_TEXT_ROW_TOP+i*BANNER_TEXT_ROW_H+BANNER_TEXT_ROW_H/2;}
-static EpdRect quote_alignment_rect(int i){return (EpdRect){368+72*i,banner_text_row_center(2)-28,64,56};}
-static EpdRect banner_footer(int i){
-    int px=ui_text_effective_px(UI_TEXT_BODY);
-    int width=ui_text_fixed_width_px(px,UI_MSG("保存")),cancel_width=ui_text_fixed_width_px(px,UI_MSG("取消"));
-    if(width<cancel_width)width=cancel_width;
-    width+=BANNER_FOOTER_TRACKING+80;
-    if(width<156)width=156;
-    return (EpdRect){(i?466:218)-width/2,1070,width,56};
-}
-static int banner_date_y(void){return s_banner_draft.date_y==CONTENT_BANNER_DATE_AUTO?ui_banner_default_date_y(s_banner_draft.quote_px):s_banner_draft.date_y;}
-static void quote_alignment_draw(uint8_t *fb,int option,bool selected){
-    EpdRect r=quote_alignment_rect(option);
-    if(selected)epd_fill_rect(r,UI_NAV_ACTIVE_GRAY,fb);
-    else epd_draw_rect(r,0xbb,fb);
-    int cx=r.x+r.width/2,cy=r.y+r.height/2;
-    static const int lengths[]={40,24,32};
-    for(int row=0;row<3;++row){
-        int width=option==CONTENT_QUOTE_JUSTIFY?40:lengths[row];
-        int x=option==CONTENT_QUOTE_LEFT?cx-20:option==CONTENT_QUOTE_RIGHT?cx+20-width:cx-width/2;
-        epd_fill_rect((EpdRect){x,cy-16+row*14,width,4},selected?UI_GRAY_WHITE:0x38,fb);
-    }
-}
-static int quote_slider_size(int x){
-    if(x<72)x=72;
-    if(x>612)x=612;
-    return CONTENT_QUOTE_SIZE_MIN+2*(((x-72)*36+270)/540);
-}
-static app_redraw_t quote_slider_gesture(const ui_gesture_event_t *ev,bool *handled){
-    bool hit=s_page==SETTINGS_QUOTE_FONT&&ui_rect_hit((EpdRect){36,268,612,64},ev->x0,ev->y0);
-    *handled=s_quote_dragging||hit;if(!*handled)return APP_REDRAW_NONE;
-    if(ev->type==UI_GESTURE_CANCEL){s_quote_dragging=false;s_quote_px=s_banner_draft.quote_px;return APP_REDRAW_AREA;}
-    if(ev->type==UI_GESTURE_PRESS)s_quote_dragging=true;
-    if(ev->type==UI_GESTURE_PRESS||ev->type==UI_GESTURE_MOVE){s_quote_px=quote_slider_size(ev->x);return APP_REDRAW_AREA;}
-    if(ev->type==UI_GESTURE_LONG_PRESS)return APP_REDRAW_NONE;
-    bool release=ev->type==UI_GESTURE_TAP||ev->type==UI_GESTURE_SWIPE_L||ev->type==UI_GESTURE_SWIPE_R||ev->type==UI_GESTURE_SWIPE_U||ev->type==UI_GESTURE_SWIPE_D;
-    if(!release)return APP_REDRAW_NONE;
-    s_quote_dragging=false;content_banner_config_t next=s_banner_draft;next.quote_px=quote_slider_size(ev->x);
-    if(!banner_preview_apply(&next,true))s_quote_px=s_banner_draft.quote_px;
-    return APP_REDRAW_PAGE;
-}
-
 static const char *system_font_label(const char *path) {
     if (!path || !path[0]) return UI_MSG("思源黑体");
     const char *name = strrchr(path, '/');
@@ -804,7 +762,7 @@ bool app_device_settings_bluetooth_visible(void) { return s_page == SETTINGS_BLE
 
 typedef enum {
     SETTING_TEXT, SETTING_LANGUAGE, SETTING_SIGNATURE, SETTING_WALLPAPER,
-    SETTING_BANNER, SETTING_WIFI, SETTING_CLOUD, SETTING_TIME, SETTING_HOME_REFRESH,
+    SETTING_WIDGET_A, SETTING_WIDGET_B, SETTING_WIFI, SETTING_CLOUD, SETTING_TIME, SETTING_HOME_REFRESH,
     SETTING_SLEEP, SETTING_BATTERY, SETTING_FIRMWARE, SETTING_BACKUP, SETTING_BOOT, SETTING_DICTIONARY, SETTING_INPUT, SETTING_ONEDRIVE,
 #ifdef IFINK_BLE_PAGER
     SETTING_BLE_PAGER,
@@ -822,7 +780,8 @@ static const setting_item_t personal_settings[] = {
     {SETTING_LANGUAGE, UI_ICON_LANGUAGES, UI_MSG("系统语言"), NULL},
     {SETTING_SIGNATURE, UI_ICON_SIGNATURE, UI_MSG("状态栏签名"), NULL},
     {SETTING_WALLPAPER, UI_ICON_IMAGE, UI_MSG("锁屏壁纸"), UI_MSG("选择  ›")},
-    {SETTING_BANNER, UI_ICON_PANEL_TOP, UI_MSG("首页横幅"), UI_MSG("编辑  ›")},
+    {SETTING_WIDGET_A, UI_ICON_COUNT, UI_MSG("首页组件A"), NULL},
+    {SETTING_WIDGET_B, UI_ICON_COUNT, UI_MSG("首页组件B"), NULL},
     {SETTING_WIFI, UI_ICON_WIFI, "WiFi", NULL},
 #ifdef IFINK_BLE_PAGER
     {SETTING_BLE_PAGER, UI_ICON_KEYBOARD, UI_MSG("蓝牙翻页器"), UI_MSG("设置  ›")},
@@ -894,6 +853,12 @@ static const char *settings_item_value(const setting_item_t *item, const char *v
         break;
     case SETTING_LANGUAGE:
         return app_settings_language() == APP_LANGUAGE_EN ? "English" : "中文";
+    case SETTING_WIDGET_A:
+    case SETTING_WIDGET_B: {
+        static const char *const names[]={UI_MSG("图文横幅"),UI_MSG("阅读记录"),UI_MSG("日历")};
+        ui_snprintf(label,capacity,"%s  ›",ui_message(names[content_home_widget(item->id==SETTING_WIDGET_B)]));
+        break;
+    }
     case SETTING_SIGNATURE: {
         const char *signature = app_settings_status_signature();
         ui_snprintf(label, capacity, "%s  ›", *signature ? signature : ui_message(UI_MSG("未设置")));
@@ -948,6 +913,19 @@ static void settings_group_label_draw(uint8_t *fb, EpdRect tab, const char *labe
     ui_text_fixed_vc(fb, x, y + 17, px, second, EPD_DRAW_ALIGN_CENTER, false);
 }
 
+static void settings_home_widget_icon(uint8_t *fb, int x, int y, bool lower) {
+    const EpdRect outline = {x - 15, y - 13, 30, 26};
+    const int radius = 3;
+    EpdRect fill = ui_inset_rect(outline, 2);
+    fill.height /= 2;
+    if (lower) fill.y += fill.height;
+
+    ui_fill_round_rect(fb, fill, radius, 0x99);
+    epd_fill_rect((EpdRect){fill.x, lower ? fill.y : y - radius, fill.width, radius}, 0x99, fb);
+    ui_draw_round_rect(fb, outline, 5, SETTINGS_ICON_INK);
+    ui_draw_round_rect(fb, ui_inset_rect(outline, 1), 4, SETTINGS_ICON_INK);
+}
+
 static void settings_main_draw(uint8_t *fb) {
     char version[sizeof(esp_app_get_description()->version) + 2];
     settings_firmware_label(version, sizeof(version));
@@ -984,6 +962,8 @@ static void settings_main_draw(uint8_t *fb) {
         if (item->id == SETTING_ONEDRIVE) {
             int size = ONEDRIVE_SETTINGS_ICON_SIZE;
             ui_bitmap_draw(fb, (EpdRect){67 - size / 2, y - size / 2, size, size}, onedrive_settings_icon);
+        } else if (item->id == SETTING_WIDGET_A || item->id == SETTING_WIDGET_B) {
+            settings_home_widget_icon(fb, 67, y, item->id == SETTING_WIDGET_B);
         } else {
             ui_draw_icon(fb, 67, y, SETTINGS_ICON_PX, item->icon, SETTINGS_ICON_INK);
         }
@@ -1330,13 +1310,7 @@ static void online_draw(uint8_t *fb){
 }
 
 #include "banner_editor_ui.h"
-
-static void quote_font_size_draw(uint8_t *fb){
-    ui_text_vc(fb,36,220,UI_TEXT_BODY,UI_MSG("修改字号"),EPD_DRAW_ALIGN_LEFT,false);
-    char size[32];ui_snprintf(size,sizeof(size),"%d px",s_quote_px);
-    ui_text_vc(fb,648,220,UI_TEXT_BODY,size,EPD_DRAW_ALIGN_RIGHT,false);
-    banner_slider_draw(fb,300,s_quote_px,CONTENT_QUOTE_SIZE_MIN,CONTENT_QUOTE_SIZE_MAX,true);
-}
+#include "home_widget_picker_ui.h"
 
 static int settings_config_section_top(config_action_t action) {
     return UI_SUBPAGE_RULE_Y + 25 + action * 304;
@@ -1645,6 +1619,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
     if (s_page == SETTINGS_MAIN) { settings_main_draw(fb); return; }
+    if (home_widget_picker_page()) { home_widget_picker_draw(fb); return; }
 #ifdef IFINK_BLE_PAGER
     if (s_page == SETTINGS_BLE_PAGER) { ble_pager_draw(fb); return; }
 #endif
@@ -1693,7 +1668,6 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         ui_nav_draw(fb, 3); return;
     }
     if(s_page==SETTINGS_HOME_QUOTE){banner_editor_draw(fb);return;}
-    if(banner_picker_page()){banner_picker_draw(fb);return;}
     if (s_page == SETTINGS_TEXT_EDIT) {
         ui_text_input_draw(fb,&s_text_input,
             s_home_quote_editor?UI_MSG("首页格言"):s_cloud_editor==2?UI_MSG("坚果云账号"):s_cloud_editor==3?UI_MSG("应用密码"):UI_MSG("状态栏签名"),
@@ -1756,9 +1730,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             ui_text_vc(fb,342,UI_PAGE_Y(210),UI_TEXT_TITLE,UI_MSG("字号"),EPD_DRAW_ALIGN_CENTER,false);
             ui_text_vc(fb,342,UI_PAGE_Y(405),UI_TEXT_TITLE,UI_MSG("字体"),EPD_DRAW_ALIGN_CENTER,false);
         } else {
-            quote_font_size_draw(fb);
-            ui_text_vc(fb,36,UI_PAGE_Y(405),UI_TEXT_BODY,UI_MSG("选择字体"),EPD_DRAW_ALIGN_LEFT,false);
-            if(s_notice[0])ui_text_fixed_vc(fb,36,346,20,s_notice,EPD_DRAW_ALIGN_LEFT,false);
+            if(s_notice[0])ui_text_vc(fb,36,160,UI_TEXT_CAPTION,s_notice,EPD_DRAW_ALIGN_LEFT,false);
         }
         const char *selected = font_list_selected();
         int count = font_list_count();
@@ -1889,8 +1861,12 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
 
 static void on_enter(app_ctx_t *ctx) {
     (void)ctx;
-    quote_preview_clear();s_banner_draft_ready=content_banner_load_checked(&s_banner_draft)==ESP_OK;
-    s_quote_px=s_banner_draft_ready?s_banner_draft.quote_px:96;s_quote_dragging=false;s_banner_height_drag=0;s_quote_committed=false;
+    home_widget_picker_clear();
+    s_banner_from_home=app_device_settings_home_quote_requested();
+    s_banner_slot=s_banner_from_home?(unsigned)s_home_quote_slot_requested:0;
+    s_banner_draft=(content_banner_config_t){0};
+    quote_preview_clear();s_banner_draft_ready=content_widget_banner_load_checked(s_banner_slot,&s_banner_draft)==ESP_OK;
+    s_banner_text_tab=false;s_quote_committed=false;
     s_notice[0] = 0;
     if(!s_banner_draft_ready)strlcpy(s_notice,UI_MSG("设置读取失败，请重新进入后重试"),sizeof(s_notice));
     s_page = s_cloud_requested?SETTINGS_CLOUD:SETTINGS_MAIN;s_cloud_requested=false;s_cloud_editor=0;
@@ -1908,8 +1884,11 @@ static void on_enter(app_ctx_t *ctx) {
     s_upgrade_confirm = false;
     s_online_pending=s_online_confirm=false;s_online_seen=0;s_online_drawn_valid=s_online_progress_only=false;s_online_drawn_at=s_online_reboot_at=0;
     s_home_quote_editor=false;
-    s_banner_from_home=s_home_quote_requested;
-    if(s_home_quote_requested){s_home_quote_requested=false;if(s_banner_draft_ready){s_page=SETTINGS_HOME_QUOTE;quote_preview_prepare(s_quote_px,false);}}
+    s_home_quote_slot_requested=-1;
+    if(s_banner_from_home){
+        s_page=SETTINGS_HOME_QUOTE;banner_picker_open();
+        if(s_banner_draft_ready)(void)banner_preview_apply(&s_banner_draft,false);
+    }
     if (ui_standard_font_visible(STANDARD_FONT_SETTINGS)) system_font_picker_open();
     if (ui_dictionary_catalog_visible()) {
         s_page = SETTINGS_DICTIONARY;
@@ -1967,7 +1946,6 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if(wallpaper_picker_page()){app_redraw_t r=app_files_wallpaper_tick(ctx);if(r==APP_REDRAW_AREA)s_status_notice_only=true;return r;}
     if(ui_nav_notice_tick(ctx->now_ms)){s_status_notice_only=true;return APP_REDRAW_AREA;}
-    if(banner_picker_page())return banner_picker_tick(ctx);
     if (font_picker_page()) {
         if (s_page==SETTINGS_SYSTEM_FONT && ttf_font_picker_pending()) {
             if(ctx->consumed||ctx->pressed||ctx->released||(ctx->touch&&ctx->touch->touched))
@@ -1989,7 +1967,10 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         }
         return online_status_redraw(ctx->now_ms,&status);
     }
-    if(s_page==SETTINGS_HOME_QUOTE&&!s_quote_preview&&!s_quote_preview_attempted){quote_preview_prepare(s_banner_draft.quote_px,false);return APP_REDRAW_PAGE;}
+    if(s_page==SETTINGS_HOME_QUOTE&&s_banner_draft_ready&&!s_quote_preview&&!s_quote_preview_attempted){
+        (void)banner_preview_apply(&s_banner_draft,false);return APP_REDRAW_PAGE;
+    }
+    if(banner_picker_page())return banner_picker_tick(ctx);
     (void)ctx;
     if (s_page == SETTINGS_BATTERY) {
         const pmu_snapshot_t *p = read_pico_pmu_get();
@@ -2070,7 +2051,6 @@ static app_redraw_t cancel_profile_editor(void) {
     if (s_home_quote_editor) {
         s_home_quote_editor=false;
         s_page=SETTINGS_HOME_QUOTE;
-        quote_preview_prepare(s_banner_draft.quote_px,false);
     } else s_page=editor_return_page();
     return APP_REDRAW_PAGE;
 }
@@ -2231,18 +2211,9 @@ static app_redraw_t settings_item_open(app_ctx_t *ctx, setting_id_t id) {
     case SETTING_WALLPAPER:
         s_page = SETTINGS_WALLPAPER;
         break;
-    case SETTING_BANNER:
-        quote_preview_clear();
-        s_banner_draft_ready = content_banner_load_checked(&s_banner_draft) == ESP_OK;
-        if (!s_banner_draft_ready) {
-            strlcpy(s_notice, UI_MSG("设置读取失败，请重试"), sizeof(s_notice));
-            break;
-        }
-        s_quote_px = s_banner_draft.quote_px;
-        s_quote_committed = s_banner_from_home = false;
-        s_notice[0] = 0;
-        s_page = SETTINGS_HOME_QUOTE;
-        quote_preview_prepare(s_quote_px, false);
+    case SETTING_WIDGET_A:
+    case SETTING_WIDGET_B:
+        home_widget_picker_open(id==SETTING_WIDGET_B);
         break;
     case SETTING_WIFI: {
         extern const app_desc_t app_transfer;
@@ -2425,11 +2396,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     if(s_page==SETTINGS_HOME_QUOTE){
-        if(!s_banner_draft_ready){s_page=SETTINGS_MAIN;strlcpy(s_notice,UI_MSG("设置读取失败，请重新进入后重试"),sizeof(s_notice));return APP_REDRAW_PAGE;}
         return banner_editor_gesture(ctx,ev);
     }
-    if(banner_picker_page())return banner_picker_gesture(ctx,ev);
-    if(s_page==SETTINGS_QUOTE_FONT){bool handled;app_redraw_t redraw=quote_slider_gesture(ev,&handled);if(handled)return redraw;}
     if(s_page==SETTINGS_QUOTE_FONT&&ev->type==UI_GESTURE_TAP&&settings_close_hit(ev)){s_page=SETTINGS_HOME_QUOTE;return APP_REDRAW_PAGE;}
     if (s_page == SETTINGS_TEXT_EDIT) return profile_editor_gesture(ctx,ev);
     if (s_page == SETTINGS_CLOUD) {
@@ -2464,6 +2432,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     int tab = ui_nav_hit(ev->x0, ev->y0);
     if (tab >= 0) { ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
     if (s_page == SETTINGS_MAIN) return settings_main_tap(ctx, ev);
+    if(home_widget_picker_page())return home_widget_picker_tap(ev);
     if (time_zone_page()) return time_zone_tap(ctx, ev);
     int y = ev->y0;
 
@@ -2710,11 +2679,7 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
             return APP_REDRAW_AREA;
         }
         if(font_picker_page())return font_list_turn(direction)?APP_REDRAW_PAGE:APP_REDRAW_NONE;
-        if (banner_picker_page()) {
-            EpdRect target = ui_nav_pager_rect(direction);
-            ui_gesture_event_t tap = ui_tap_at(target.x + target.width / 2, target.y + target.height / 2);
-            return banner_picker_gesture(ctx,&tap);
-        }
+        if (banner_picker_page()) return banner_image_turn(direction);
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_TEXT_EDIT) return cancel_profile_editor();
@@ -2740,6 +2705,7 @@ static app_redraw_t on_key_long(app_ctx_t *ctx, int key) {
     return APP_REDRAW_NONE;
 }
 static void settings_exit(app_ctx_t *ctx) {
+    home_widget_picker_clear();
     if (s_sync_pending || s_sync_active) app_time_service_stop();
     s_sync_pending = s_sync_active = false;
     if (cloud_settings_page()) cloud_leave();
@@ -2748,7 +2714,7 @@ static void settings_exit(app_ctx_t *ctx) {
     ui_standard_font_leave(STANDARD_INPUT_SETTINGS);
     ui_dictionary_catalog_leave();
     ttf_name_preview_pause();
-    (void)ctx;app_files_wallpaper_close();banner_picker_clear();online_close();quote_preview_clear();s_quote_dragging=false;s_banner_height_drag=0;ui_text_input_clear(&s_text_input);memset(s_editor,0,sizeof(s_editor));
+    (void)ctx;app_files_wallpaper_close();banner_picker_clear();online_close();quote_preview_clear();ui_text_input_clear(&s_text_input);memset(s_editor,0,sizeof(s_editor));
 }
 static void on_before_lock(app_ctx_t *ctx) {
     if (s_sync_pending || s_sync_active) {
@@ -2761,7 +2727,7 @@ static void on_before_lock(app_ctx_t *ctx) {
     ui_standard_font_interrupt(STANDARD_FONT_SETTINGS);
     ui_standard_font_interrupt(STANDARD_INPUT_SETTINGS);
     ui_dictionary_catalog_interrupt();
-    (void)ctx; online_close();s_quote_dragging=false;s_banner_height_drag=0;
+    (void)ctx; online_close();
     // 锁屏保留普通草稿；密码清除内容、光标及显示状态，唤醒后可重新输入。
     // Keep ordinary drafts across lock; wipe secret text, cursor and reveal state together.
     if (s_page == SETTINGS_TEXT_EDIT && s_text_input.secret) ui_text_input_clear(&s_text_input);
@@ -2814,35 +2780,6 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
         s_online_progress_only=false;
         return true;
     }
-    if(redraw==APP_REDRAW_AREA&&s_page==SETTINGS_HOME_QUOTE){
-        render(ctx,ctx->fb);
-        guard_draw_result(ctx->hl,update_display_area_diff_with(ctx->hl,&E0470_WAVEFORM,MODE_GL16,banner_height_rect(s_banner_height_row)));
-        return true;
-    }
-    if(redraw==APP_REDRAW_AREA&&s_page==SETTINGS_QUOTE_FONT){
-        EpdRect area={0,190,UI_LOCK_WIDTH,140};
-        epd_fill_rect(area,UI_GRAY_WHITE,ctx->fb);
-        quote_font_size_draw(ctx->fb);
-        guard_draw_result(ctx->hl,update_display_area_diff_with(ctx->hl,&E0470_WAVEFORM,MODE_GL16,area));
-        return true;
-    }
-    if(redraw==APP_REDRAW_AREA && s_page==SETTINGS_TEXT_EDIT){
-        render(ctx,ctx->fb);
-        guard_draw_result(ctx->hl,update_display_area_diff_with(ctx->hl,&E0470_WAVEFORM,MODE_GL16,ui_text_input_area()));
-        return true;
-    }
-    if (redraw == APP_REDRAW_AREA && s_content_present_pending &&
-        (s_page == SETTINGS_MAIN ||
-         s_page == SETTINGS_CLOUD || s_page == SETTINGS_SYSTEM_FONT)) {
-        s_content_present_pending = false;
-        render(ctx, ctx->fb);
-        int top = s_page == SETTINGS_MAIN ? UI_SUBPAGE_RULE_Y + UI_SECTION_LINE_HEIGHT : UI_PAGE_Y(190);
-        EpdRect area = {0, top, UI_LOCK_WIDTH, UI_NAV_TOP - top};
-        // 切换分组、翻页及滚动只驱动正文内变化的像素。
-        // Group switches, paging and scrolling drive only changed pixels in the content area.
-        guard_draw_result(ctx->hl, update_display_natural_area(ctx->hl, area));
-        return true;
-    }
     if(redraw==APP_REDRAW_PAGE){render(ctx,ctx->fb);
         SHELF_PERF_SCOPE(nav_output_perf,SP_NAV_OUTPUT,3,redraw);
         guard_draw_result(ctx->hl,
@@ -2859,7 +2796,10 @@ static void settings_media_lost(app_ctx_t *ctx){
     ui_dictionary_catalog_media_changed();
     if (s_page==SETTINGS_SYSTEM_FONT) { s_standard_font_entry=true; s_font_page=0; }
     if(wallpaper_picker_page())app_files_wallpaper_media_changed(ctx,false);
-    if(banner_picker_page()){banner_picker_clear();s_banner_image_total=0;}
+    if(s_page==SETTINGS_HOME_QUOTE){
+        banner_picker_clear();quote_preview_clear();s_banner_image_page=0;
+        if(banner_picker_page())banner_image_add("");
+    }
     if(s_page==SETTINGS_QUOTE_FONT){s_quote_font_catalog_count=0;quote_font_select_page("");}
 }
 static void settings_media_ready(app_ctx_t *ctx){
@@ -2868,7 +2808,10 @@ static void settings_media_ready(app_ctx_t *ctx){
     ui_dictionary_catalog_media_changed();
     if (s_page==SETTINGS_SYSTEM_FONT) system_font_picker_open();
     if(wallpaper_picker_page())app_files_wallpaper_media_changed(ctx,true);
-    if(banner_picker_page())banner_picker_open();
+    if(s_page==SETTINGS_HOME_QUOTE){
+        quote_preview_clear();
+        if(banner_picker_page())banner_picker_open();
+    }
     if(s_page==SETTINGS_QUOTE_FONT)quote_font_picker_open();
 }
 static bool settings_prevent_idle_sleep(app_ctx_t *ctx){

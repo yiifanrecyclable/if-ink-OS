@@ -32,6 +32,9 @@ bool book_auto_cover_render(const char *path,const char *title,const char *autho
 int main(int argc,char **argv){
  assert(argc==6);epoch=strtoul(argv[1],NULL,10);book_cover_size_t size=(book_cover_size_t)atoi(argv[3]);
  uint8_t out[book_cover_capacity(size)];memset(out,0xaa,sizeof(out));unsigned w=0,h=0;bool pending=false;
+ bool startup=book_cover_load_startup_thumbnail(argv[2],"ignored",argv[4],size,out,&w,&h);
+ unsigned startup_pixel=startup?out[0]:0;
+ assert(!extracts&&!decodes&&!generated);
  bool probe=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,false,&pending,&w,&h);
  assert(!extracts&&!decodes&&!generated); /* No source extraction, hashing, or decoding during list/cache-only probes. */
  bool ok=book_cover_load_fitted_gray(argv[2],"ignored",argv[4],size,out,true,&pending,&w,&h);
@@ -66,7 +69,7 @@ int main(int argc,char **argv){
    assert(extracts==e+1&&decodes==d&&out[0]==first);
   }
  }
- printf("{\"ok\":%d,\"probe\":%d,\"extract\":%u,\"decode\":%u,\"auto\":%u,\"first\":%u,\"width\":%u,\"height\":%u}\n",ok,probe,e,d,g,first,w,h);
+ printf("{\"ok\":%d,\"probe\":%d,\"startup\":%d,\"startup_pixel\":%u,\"extract\":%u,\"decode\":%u,\"auto\":%u,\"first\":%u,\"width\":%u,\"height\":%u}\n",ok,probe,startup,startup_pixel,e,d,g,first,w,h);
 }
 '''
 with tempfile.TemporaryDirectory(prefix='cover-persist-',dir=R/'build') as tmp:
@@ -98,8 +101,16 @@ with tempfile.TemporaryDirectory(prefix='cover-persist-',dir=R/'build') as tmp:
  assert_reuse(run(COVER_WARM_CORRUPT='1',fault_target='/sdcard/.readpico/covers/'+persistent().name))
  assert persistent().read_bytes()==blob
  assert_reuse(run());assert not raw.exists()
+ # Legacy FIT files still reuse their pixels after checking the original, then gain the startup stamp.
+ legacy_header=blob[:4]+struct.pack('<I',4)+blob[8:344]
+ pixels=blob[376:-32]
+ persistent().write_bytes(legacy_header+hashlib.sha256(legacy_header+pixels).digest()+pixels)
+ v=run();assert_reuse(v);assert not v['startup']
+ v=run();assert_reuse(v);assert v['startup'] and v['startup_pixel']==65
  # Cross-process restart, same size and mtime replacement: content must win.
- st=source.stat();source.write_bytes(b'B-image-source!!');os.utime(source,ns=(st.st_atime_ns,st.st_mtime_ns));assert_decode(run(),66);assert_reuse(run(),66)
+ st=source.stat();source.write_bytes(b'B-image-source!!');os.utime(source,ns=(st.st_atime_ns,st.st_mtime_ns))
+ v=run();assert_decode(v,66);assert v['startup'] and v['startup_pixel']==65
+ v=run();assert_reuse(v,66);assert v['startup'] and v['startup_pixel']==66
  source.write_bytes(b'A-image-source!!');os.utime(source,ns=(st.st_atime_ns,st.st_mtime_ns));assert_decode(run());assert_reuse(run())
  # Corruption in dimensions, source/path/digest/payload, truncation and trailing garbage.
  for mutate in [lambda b:b[:7],lambda b:b[:-1],lambda b:b+b'x',lambda b:b[:12]+struct.pack('<I',201)+b[16:],lambda b:b[:12]+struct.pack('<II',120,240)+b[20:],lambda b:b[:52]+bytes([b[52]^1])+b[53:],lambda b:b[:24]+bytes([b[24]^1])+b[25:],lambda b:b[:-1]+bytes([b[-1]^1])]:

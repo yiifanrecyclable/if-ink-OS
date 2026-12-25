@@ -10,4 +10,4 @@ static inline bool app_book_landscape_visible(void) { return false; }
 const char *app_book_sleep_resume_path(void);
 int app_book_flush_pending(void);
 
-void app_book_prepare_startup_covers(int64_t deadline_us);
+void app_book_prepare_startup_content(int64_t deadline_us);

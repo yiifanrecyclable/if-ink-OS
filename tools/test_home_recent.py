@@ -53,12 +53,18 @@ static home_book_t s_current, s_recent[6];
 static void refresh_recent_documents(void);
 static bool load_recent_document_summary(void){return false;}
 static int banners;
-static void prepare_quote_bitmap(void){++banners;now_us+=banner_cost;}
+enum { HOME_WIDGET_SLOT_COUNT=2, HOME_WIDGET_BANNER=0, HOME_WIDGET_READING };
+static unsigned s_home_banner_next;
+static unsigned s_home_widgets[HOME_WIDGET_SLOT_COUNT]={HOME_WIDGET_BANNER,HOME_WIDGET_READING};
+static void load_home_widgets(void){}
+static void prepare_banner(unsigned slot){assert(slot==0);++banners;now_us+=banner_cost;}
+static void prepare_quote_bitmap(void){prepare_banner(0);}
 static int cover_probes;
 static bool cached_recent;
 static bool book_recent_index_get(bool rebuild){assert(!rebuild);return cached_recent;}
 static bool prepare_featured_cover(bool allow_decode){assert(!allow_decode);++cover_probes;return false;}
-static bool s_history_open;
+static bool s_history_open,s_history_target_open;
+static int s_calendar_editor;
 static bool s_books_cache_valid,s_cached_sd_present,s_cached_sd_mounted,s_scan_pending,s_home_force_full_once;
 static unsigned s_cached_store_revision,s_home_progress_revision,s_home_title_revision;
 static unsigned progress_rev,title_rev,doc_rev;
@@ -243,10 +249,10 @@ int main(void){
     s_home_date_due_ms=1000;
     current_day=2;
     assert(!refresh_home_date(999)&&s_reading_end_day==1);
-    assert(refresh_home_date(1000)&&s_reading_end_day==2&&banners==rolls+1);
-    assert(!refresh_home_date(2000)&&banners==rolls+1);
+    assert(refresh_home_date(1000)&&s_reading_end_day==2&&banners==rolls);
+    assert(!refresh_home_date(2000)&&banners==rolls);
     current_day=1;
-    assert(refresh_home_date(3000)&&s_reading_end_day==1&&banners==rolls+2);
+    assert(refresh_home_date(3000)&&s_reading_end_day==1&&banners==rolls);
     puts("home_heatmap: calendar boundaries, future dates and all six target scales passed");
     puts("home_recent: stable mount skips duplicate scan, pending or changed media defers, and latest book changes still rescan");
 }

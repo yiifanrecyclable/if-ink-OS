@@ -58,7 +58,11 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
     querySelector(selector) {return sections.find(s=>s.dataset.kind==='file');},
     querySelectorAll(selector) { return selector === '.upload' ? sections : selector==='[data-protected]' ? [...nodes.values()].flatMap(n=>n.children).flatMap(n=>n.children).flatMap(n=>n.children).filter(n=>n.dataset?.protected==='1') : [...nodes.values(), ...sections.flatMap(s => [s.input, s.send])]; },
   };
-  const initial={ok:true,revision:'rev-1',banner:{background:false,image:'',show_date:true,date_y:20,show_text:true,text:'自由阅读',font:'',size:96,align:2,valign:0,text_y:80},wallpaper:'',date:'2026-10-28',date_size:28,date_y:20,text_y:80,fonts:[]};
+  const banner={background:false,image:'',show_text:true,text:'自由阅读',font:'',size:96,align:2,valign:0,text_y:80};
+  const initial={ok:true,revision:'rev-1',widgets:[
+    {kind:0,target:90,sunday:false,show_lunar:true,text_y:80,banner},
+    {kind:1,target:90,sunday:false,show_lunar:true,text_y:80,banner:{...banner,text:'第二处横幅'}},
+  ],wallpaper:'',fonts:[]};
   const state = {gets: [], mutations: [], sent: [],appearance:initial,appearancePosts:[]};
   const fetch = async (url, options = {}) => {
     if(url==='/appearance')return {status:200,json:async()=>structuredClone(state.appearance)};
@@ -68,7 +72,8 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
       if(op==='font-match')return {status:200,json:async()=>({path:''})};
       if(op==='preview'){const response={status:200,arrayBuffer:async()=>new Uint8Array(684*320/2).buffer};if(state.holdPreview)return new Promise(resolve=>state.resolvePreview=()=>resolve(response));return response;}
       if(op==='wallpaper')state.appearance.wallpaper=body.path;
-      else {const {revision,sync_font,font_name,...banner}=body;if(sync_font)banner.font='/sdcard/fonts/'+font_name;state.appearance.banner=banner;}
+      else if(op==='widget')state.appearance.widgets[body.slot][body.setting]=body.value;
+      else {const {revision,slot,sync_font,font_name,...draft}=body;if(sync_font)draft.font='/sdcard/fonts/'+font_name;state.appearance.widgets[slot].banner=draft;}
       state.appearance.revision='rev-'+(state.appearancePosts.length+1);
       return {status:200,json:async()=>structuredClone(state.appearance)};
     }
@@ -121,11 +126,11 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   assert.doesNotMatch(html, /图片对比|编辑书架名称/);
   let t = await setup();
   assert.ok(t.nodes.get('bannerZoom').disabled);assert.ok(t.nodes.get('bannerResetCrop').disabled);
-  t.nodes.get('bannerDate').checked=false;t.nodes.get('bannerDate').oninput();assert.ok(t.nodes.get('bannerDateY').disabled);
-  t.nodes.get('bannerDate').checked=true;t.nodes.get('bannerDate').oninput();assert.equal(t.nodes.get('bannerDateY').disabled,false);
-  t.nodes.get('bannerDateY').value='140';t.nodes.get('bannerDateY').onchange();await flush();await flush();
-  assert.equal(t.state.appearancePosts.at(-1).body.date_y,140);
-  assert.match(html,/背景图缩放/);assert.match(html,/日期上下位置/);assert.match(html,/文字上下位置/);
+  assert.doesNotMatch(html,/日期上下位置|bannerDate/);
+  t.nodes.get('bannerTextY').value='140';t.nodes.get('bannerTextY').onchange();await flush();await flush();
+  assert.ok(!('show_date' in t.state.appearancePosts.at(-1).body));
+  assert.equal(t.state.appearancePosts.at(-1).body.text_y,140);
+  assert.match(html,/背景图缩放/);assert.match(html,/文字上下位置/);
   assert.match(t.nodes.get('storage').textContent, /TF 卡已就绪/);
   assert.equal(t.nodes.get('entries').children.length, 3);
   const legacy = t.nodes.get('entries').children[2];
@@ -260,8 +265,31 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   assert.equal(t.state.appearancePosts.at(-1).body.path,'/sdcard/pictures/wallpaper/photo.jpg');
   t=await setup();t.nodes.get('bannerContent').value='网页编辑';
   await vm.runInContext('livePreview()',t.context);assert.equal(t.state.appearancePosts.at(-1).op,'preview');
-  assert.match(t.nodes.get('previewLabel').textContent,/实时设备排版/);assert.equal(t.state.appearance.banner.text,'自由阅读');
-  await t.nodes.get('bannerSave').onclick();assert.equal(t.state.appearance.banner.text,'网页编辑');assert.match(t.nodes.get('bannerResult').textContent,/已保存到设备/);
+  assert.match(t.nodes.get('previewLabel').textContent,/实时设备排版/);assert.equal(t.state.appearance.widgets[0].banner.text,'自由阅读');
+  await t.nodes.get('bannerSave').onclick();assert.equal(t.state.appearance.widgets[0].banner.text,'网页编辑');assert.match(t.nodes.get('bannerResult').textContent,/已保存到设备/);
+  t=await setup();
+  await t.nodes.get('widgetB').onclick();
+  assert.equal(t.nodes.get('historyEditor').hidden,false);
+  assert.equal(t.nodes.get('bannerEditor').hidden,true);
+  t.nodes.get('widgetTarget').value='140';
+  await t.nodes.get('widgetTarget').onchange();
+  assert.equal(t.state.appearance.widgets[1].target,140);
+  await t.nodes.get('widgetKind2').onclick();
+  await t.nodes.get('widgetSunday').onclick();
+  await t.nodes.get('widgetLunarOff').onclick();
+  assert.deepEqual(t.state.appearance.widgets.map(w=>[w.kind,w.sunday,w.show_lunar]),[[0,false,true],[2,true,false]]);
+  await t.nodes.get('widgetKind0').onclick();
+  assert.equal(t.nodes.get('bannerContent').value,'第二处横幅');
+  t.nodes.get('bannerContent').value='网页编辑 B';
+  await vm.runInContext('livePreview()',t.context);
+  assert.equal(t.state.appearancePosts.at(-1).body.slot,1);
+  await t.nodes.get('bannerSave').onclick();
+  assert.deepEqual(t.state.appearance.widgets.map(w=>w.banner.text),['自由阅读','网页编辑 B']);
+  await t.nodes.get('widgetA').onclick();
+  assert.equal(t.nodes.get('bannerContent').value,'自由阅读');
+  await t.nodes.get('widgetB').onclick();
+  assert.equal(t.nodes.get('bannerContent').value,'网页编辑 B');
+  assert.equal(t.nodes.get('widgetKind0')['aria-pressed'],'true');
   t.nodes.get('bannerContent').value='好'.repeat(64);const posts=t.state.appearancePosts.length;await t.nodes.get('bannerSave').onclick();assert.equal(t.state.appearancePosts.length,posts);
   vm.runInContext("path='markdown';loadDirectory()",t.context);await flush();await flush();
   const protectedButtons=t.nodes.get('entries').children[0].children[1].children.filter(x=>x.dataset.protected==='1');assert.equal(protectedButtons.length,3);
@@ -271,9 +299,9 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   assert.match(t.state.sent.at(-1).url,/^\/font-stage\?name=[a-f0-9]{32}\.ttf$/);
   assert.match(t.nodes.get('bannerFont').value,/^\/sdcard\/\.web-fonts\//);
   await vm.runInContext('livePreview()',t.context);assert.equal(t.state.appearancePosts.at(-1).op,'preview');
-  await t.nodes.get('bannerSave').onclick();assert.ok(t.state.appearance.banner.font.startsWith('/sdcard/fonts/'));assert.ok(t.state.appearancePosts.some(p=>p.op==='font-release'));
+  await t.nodes.get('bannerSave').onclick();assert.ok(t.state.appearance.widgets[0].banner.font.startsWith('/sdcard/fonts/'));assert.ok(t.state.appearancePosts.some(p=>p.op==='font-release'));
   t=await setup({confirmations:[false]});t.nodes.get('bannerLocalFont').files=[{name:'另一字体.ttf',size:1024}];await t.nodes.get('bannerLocalFont').onchange();
-  await t.nodes.get('bannerSave').onclick();assert.equal(t.state.appearance.banner.font,'');
+  await t.nodes.get('bannerSave').onclick();assert.equal(t.state.appearance.widgets[0].banner.font,'');
   await t.nodes.get('bannerCancel').onclick();assert.ok(t.state.appearancePosts.some(p=>p.op==='font-release'));
   t=await setup();t.state.holdPreview=true;
   const pending=vm.runInContext('livePreview()',t.context);await flush();
@@ -285,7 +313,7 @@ async function setup({responses = [], confirmations = [true], mode = 'ap'} = {})
   t.state.holdPreview=false;await vm.runInContext('livePreview()',t.context);
   assert.equal(t.nodes.get('bannerPreview').pixelWrites,writes+1);
   assert.equal(t.state.appearancePosts.at(-1).body.text,'最新草稿');
-  assert.equal(t.state.appearance.banner.text,'自由阅读','preview never persists settings');
+  assert.equal(t.state.appearance.widgets[0].banner.text,'自由阅读','preview never persists settings');
   assert.doesNotMatch(html,/id="bannerConfirm"/);assert.doesNotMatch(source,/ctx.font=px/);
   // 中文：不依赖本地MIME识别；验证原名、真实输出格式、重名序号和失败保留。
   // English: Verify picker extensions, original names, actual output MIME, numbered conflicts and failure preservation.

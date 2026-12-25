@@ -17,7 +17,10 @@
 _Static_assert(offsetof(content_banner_config_t,text_y)==652&&sizeof(content_banner_config_t)==656,"Stable banner v3 snapshot layout");
 static bool banner_read(content_banner_config_t *config);
 static esp_err_t banner_read_checked(content_banner_config_t *config);
-bool content_reading_target_valid(unsigned minutes){return minutes>=30&&minutes<=180&&minutes%30==0;}
+bool content_reading_target_valid(unsigned minutes) {
+    return minutes >= CONTENT_READING_TARGET_MIN && minutes <= CONTENT_READING_TARGET_MAX &&
+           (minutes - CONTENT_READING_TARGET_MIN) % CONTENT_READING_TARGET_STEP == 0;
+}
 uint8_t content_reading_target_minutes(void){
     uint8_t minutes=90;records_handle_t h;
     if(records_open("if_content",NVS_READONLY,&h)==ESP_OK){uint8_t value;
@@ -28,6 +31,50 @@ uint8_t content_reading_target_minutes(void){
 esp_err_t content_reading_target_set(unsigned minutes){
     if(!content_reading_target_valid(minutes))return ESP_ERR_INVALID_ARG;
     return settings_storage_put_u8("if_content","read_target",(uint8_t)minutes);
+}
+static const char *const widget_keys[]={"home_mod_a","home_mod_b"};
+static const char *const week_keys[]={"home_week_a","home_week_b"};
+static const char *const lunar_hidden_keys[]={"home_lunar_a","home_lunar_b"};
+static const char *const goal_keys[]={"home_goal_a","home_goal_b"};
+static uint8_t widget_read_u8(const char *key,uint8_t default_value) {
+    records_handle_t h;
+    if(records_open("if_content",NVS_READONLY,&h)!=ESP_OK)return default_value;
+    uint8_t value;
+    if(records_get_u8(h,key,&value)!=ESP_OK)value=default_value;
+    records_close(h);
+    return value;
+}
+home_widget_t content_home_widget(unsigned slot) {
+    home_widget_t fallback=slot==0?HOME_WIDGET_BANNER:HOME_WIDGET_READING;
+    if(slot>=HOME_WIDGET_SLOT_COUNT)return fallback;
+    uint8_t value=widget_read_u8(widget_keys[slot],fallback);
+    return value<HOME_WIDGET_COUNT?(home_widget_t)value:fallback;
+}
+esp_err_t content_home_widget_set(unsigned slot,home_widget_t widget) {
+    if(slot>=HOME_WIDGET_SLOT_COUNT||(unsigned)widget>=HOME_WIDGET_COUNT)return ESP_ERR_INVALID_ARG;
+    return settings_storage_put_u8("if_content",widget_keys[slot],(uint8_t)widget);
+}
+bool content_home_calendar_sunday(unsigned slot) {
+    return slot<HOME_WIDGET_SLOT_COUNT&&widget_read_u8(week_keys[slot],0)==1;
+}
+esp_err_t content_home_calendar_set_sunday(unsigned slot,bool sunday) {
+    if(slot>=HOME_WIDGET_SLOT_COUNT)return ESP_ERR_INVALID_ARG;
+    return settings_storage_put_u8("if_content",week_keys[slot],sunday);
+}
+bool content_home_calendar_show_lunar(unsigned slot) {
+    return slot>=HOME_WIDGET_SLOT_COUNT||widget_read_u8(lunar_hidden_keys[slot],0)!=1;
+}
+esp_err_t content_home_calendar_set_show_lunar(unsigned slot,bool show) {
+    if(slot>=HOME_WIDGET_SLOT_COUNT)return ESP_ERR_INVALID_ARG;
+    return settings_storage_put_u8("if_content",lunar_hidden_keys[slot],!show);
+}
+uint8_t content_home_widget_target(unsigned slot) {
+    uint8_t value=slot<HOME_WIDGET_SLOT_COUNT?widget_read_u8(goal_keys[slot],0):0;
+    return content_reading_target_valid(value)?value:content_reading_target_minutes();
+}
+esp_err_t content_home_widget_target_set(unsigned slot,unsigned minutes) {
+    if(slot>=HOME_WIDGET_SLOT_COUNT||!content_reading_target_valid(minutes))return ESP_ERR_INVALID_ARG;
+    return settings_storage_put_u8("if_content",goal_keys[slot],(uint8_t)minutes);
 }
 bool content_home_quote_alignment_valid(unsigned align){return align<=CONTENT_QUOTE_JUSTIFY;}
 content_quote_align_t content_home_quote_alignment(void){
@@ -157,18 +204,28 @@ bool content_banner_decode(const void *data,size_t size,content_banner_config_t 
         snprintf(loaded.image,sizeof(loaded.image),"%s",PICO_BANNER_LEGACY_PATH "/默认背景.png");
     *cfg=loaded;return true;
 }
-static esp_err_t banner_read_checked(content_banner_config_t *cfg){
+static esp_err_t banner_key_read(const char *key,content_banner_config_t *cfg){
     records_handle_t h;esp_err_t err=records_open("if_content",NVS_READONLY,&h);if(err!=ESP_OK)return err;
-    content_banner_config_t raw={0};size_t n=sizeof(raw);err=records_get_blob(h,"banner_v1",&raw,&n);records_close(h);
+    content_banner_config_t raw={0};size_t n=sizeof(raw);err=records_get_blob(h,key,&raw,&n);records_close(h);
     if(err==ESP_OK&&!content_banner_decode(&raw,n,cfg))err=ESP_ERR_INVALID_RESPONSE;
     return err;
 }
+static esp_err_t banner_read_checked(content_banner_config_t *cfg){return banner_key_read("banner_v1",cfg);}
 static bool banner_read(content_banner_config_t *cfg){return banner_read_checked(cfg)==ESP_OK;}
-static void banner_defaults(content_banner_config_t *cfg){
+static void banner_legacy_defaults(content_banner_config_t *cfg){
     memset(cfg,0,sizeof(*cfg));cfg->version=3;cfg->text_y=CONTENT_BANNER_TEXT_AUTO;cfg->show_date=1;cfg->show_text=1;cfg->date_y=CONTENT_BANNER_DATE_AUTO;
     cfg->quote_px=96;cfg->align=CONTENT_QUOTE_CENTER;cfg->valign=CONTENT_QUOTE_VTOP;
     snprintf(cfg->text,sizeof(cfg->text),"%s","我将宇宙随身携带");
     snprintf(cfg->image,sizeof(cfg->image),"%s",CONTENT_BANNER_DEFAULT_IMAGE);
+}
+static void banner_defaults(content_banner_config_t *cfg){
+    banner_legacy_defaults(cfg);
+    cfg->mode=1;
+    cfg->show_date=0;
+    cfg->quote_px=66;
+    cfg->align=CONTENT_QUOTE_RIGHT;
+    cfg->valign=CONTENT_QUOTE_VCENTER;
+    snprintf(cfg->text,sizeof(cfg->text),"%s","我将宇宙\n随身携带");
 }
 // 只有缺失键使用兼容默认值，读取错误阻止编辑和备份。/ Only missing keys use defaults; read errors block edits and backups.
 esp_err_t content_banner_load_checked(content_banner_config_t *cfg){
@@ -176,19 +233,20 @@ esp_err_t content_banner_load_checked(content_banner_config_t *cfg){
     content_banner_config_t loaded;esp_err_t err=banner_read_checked(&loaded);
     if(err==ESP_OK){*cfg=loaded;return ESP_OK;}
     if(err!=ESP_ERR_NVS_NOT_FOUND)return err;
-    banner_defaults(&loaded);
+    banner_legacy_defaults(&loaded);
     records_handle_t h;err=records_open("if_content",NVS_READONLY,&h);
-    if(err==ESP_ERR_NVS_NOT_FOUND){*cfg=loaded;return ESP_OK;}
+    if(err==ESP_ERR_NVS_NOT_FOUND){banner_defaults(cfg);return ESP_OK;}
     if(err!=ESP_OK)return err;
     const char *keys[]={"quote_px","quote_align","quote_valign"};
     uint8_t *values[]={&loaded.quote_px,&loaded.align,&loaded.valign};
-    for(unsigned i=0;i<3&&err==ESP_OK;++i){uint8_t value;err=records_get_u8(h,keys[i],&value);if(err==ESP_OK)*values[i]=value;else if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;}
+    bool legacy=false;
+    for(unsigned i=0;i<3&&err==ESP_OK;++i){uint8_t value;err=records_get_u8(h,keys[i],&value);if(err==ESP_OK){legacy=true;*values[i]=value;}else if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;}
     char *strings[]={loaded.text,loaded.font};const char *names[]={"home_quote","quote_font"};
     size_t caps[]={sizeof(loaded.text),sizeof(loaded.font)};
-    for(unsigned i=0;i<2&&err==ESP_OK;++i){size_t n=caps[i];err=records_get_str(h,names[i],strings[i],&n);if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;}
+    for(unsigned i=0;i<2&&err==ESP_OK;++i){size_t n=caps[i];err=records_get_str(h,names[i],strings[i],&n);if(err==ESP_OK)legacy=true;else if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;}
     records_close(h);
     if(err==ESP_OK&&!content_banner_valid(&loaded))err=ESP_ERR_INVALID_RESPONSE;
-    if(err==ESP_OK)*cfg=loaded;
+    if(err==ESP_OK){if(legacy)*cfg=loaded;else banner_defaults(cfg);}
     return err;
 }
 void content_banner_load(content_banner_config_t *cfg){
@@ -198,6 +256,23 @@ void content_banner_load(content_banner_config_t *cfg){
 esp_err_t content_banner_save(const content_banner_config_t *cfg){
     if(!content_banner_valid(cfg)||cfg->version!=3)return ESP_ERR_INVALID_ARG;
     return settings_storage_put_blob("if_content","banner_v1",cfg,sizeof(*cfg));
+}
+esp_err_t content_widget_banner_load_checked(unsigned slot,content_banner_config_t *cfg) {
+    if(slot>=HOME_WIDGET_SLOT_COUNT||!cfg)return ESP_ERR_INVALID_ARG;
+    esp_err_t result=slot==0?content_banner_load_checked(cfg):banner_key_read("banner_b",cfg);
+    if(slot==1&&result==ESP_ERR_NVS_NOT_FOUND){banner_defaults(cfg);result=ESP_OK;}
+    if(result==ESP_OK)cfg->show_date=0;
+    return result;
+}
+void content_widget_banner_load(unsigned slot,content_banner_config_t *cfg) {
+    banner_defaults(cfg);
+    (void)content_widget_banner_load_checked(slot,cfg);
+}
+esp_err_t content_widget_banner_save(unsigned slot,const content_banner_config_t *cfg) {
+    if(slot>=HOME_WIDGET_SLOT_COUNT||!content_banner_valid(cfg)||cfg->version!=3)return ESP_ERR_INVALID_ARG;
+    content_banner_config_t banner=*cfg;
+    banner.show_date=0;
+    return settings_storage_put_blob("if_content",slot==0?"banner_v1":"banner_b",&banner,sizeof(banner));
 }
 static void added_key(const char *path, char key[16]) {
     uint32_t hash=2166136261u;

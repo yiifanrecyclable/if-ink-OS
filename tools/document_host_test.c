@@ -15,11 +15,17 @@
 #include "book_title.h"
 #include "record_store.h"
 #include "book_bookmarks.h"
+#include "esp_timer.h"
 static void write_text(const char *p,const char *s){FILE *f=fopen(p,"wb");assert(f);assert(fwrite(s,1,strlen(s),f)==strlen(s));assert(!fclose(f));}
 static void copy(const char *a,const char *b){FILE *f=fopen(a,"rb"),*g=fopen(b,"wb");assert(f&&g);char bytes[4096];size_t n;while((n=fread(bytes,1,sizeof(bytes),f)))assert(fwrite(bytes,1,n,g)==n);assert(!ferror(f));fclose(f);assert(!fclose(g));}
 static long size(const char *p){struct stat st;assert(!stat(p,&st));return st.st_size;}
 static void date(char out[80]){FILE *f=fopen(DOCUMENT_ROOT"/.index/unittest-owned.md.pico","rb");assert(f);assert(fgets(out,80,f));assert(fgets(out,80,f));fclose(f);}
 static document_entry_t entry(const char *path){document_entry_t *items=NULL,result={0};size_t n=0;assert(document_store_scan(&items,&n)==ESP_OK);for(size_t i=0;i<n;i++)if(!strcmp(items[i].path,path))result=items[i];free(items);assert(result.path[0]);return result;}
+static esp_err_t count_document(document_entry_t *item, void *context) {
+    assert(document_store_local_path(item->path));
+    ++*(size_t *)context;
+    return ESP_OK;
+}
 static void check_local_move(const char *source,const char *stage){
     assert(!mkdir(DOCUMENT_ROOT "/archive",0700));
     const char *target=DOCUMENT_ROOT "/archive/web.md";
@@ -115,6 +121,13 @@ int main(void){
     assert(document_store_delete(path)==ESP_OK);assert(access(DOCUMENT_ROOT"/.index/unittest-owned.md.prefs",F_OK));assert(!access(next,F_OK));assert(document_store_delete(DOCUMENT_ROOT"/unittest-shared.md")==ESP_OK);assert(access(next,F_OK));
     const char *a_path=DOCUMENT_ROOT"/unittest-A.md",*z_path=DOCUMENT_ROOT"/unittest-Z.md";write_text(a_path,"# A");write_text(z_path,"# Z");assert(document_store_set_flags(z_path,true,false)==ESP_OK);
     document_entry_t *items=NULL;size_t n=0,ai=SIZE_MAX,zi=SIZE_MAX;assert(document_store_scan(&items,&n)==ESP_OK);for(size_t i=0;i<n;i++){if(!strcmp(items[i].path,a_path))ai=i;if(!strcmp(items[i].path,z_path))zi=i;}assert(zi<ai);free(items);
+    document_store_cursor_t *cursor=NULL;
+    size_t visited=0;
+    document_catalog_visitor_t visitor={.append=count_document,.context=&visited};
+    assert(document_store_prepare_ready()&&document_store_cursor_open(&cursor)==ESP_OK);
+    assert(document_store_cursor_step(cursor,&visitor,esp_timer_get_time())==ESP_ERR_NOT_FINISHED&&visited==0);
+    assert(document_store_cursor_step(cursor,&visitor,0)==ESP_OK&&visited==n);
+    document_store_cursor_close(cursor);
     assert(access(DOCUMENT_ROOT"/.index/unittest-A.md.pico",F_OK));
     assert(!unlink(z_path));assert(document_store_scan(&items,&n)==ESP_OK);
     for(size_t i=0;i<n;++i)assert(strcmp(items[i].path,z_path));

@@ -48,9 +48,9 @@ def run_check(work):
         return b"".join(pixels[y * 342 + 220:y * 342 + 269] for y in range(15, 42))
 
     top, _, pager_y, rows, step = draw("settings-0")["settings_geometry"][:5]
-    page, row = divmod(6, rows)
+    page, row = divmod(7, rows)
     entry = draw("settings-0", *([tap(620, pager_y)] * page), tap(300, top + row * step + step // 2))
-    assert entry["settings_page"] == 38 and entry["ble_pager"]["connected"]
+    assert entry["settings_page"] == 38 and entry["ble_pager"]["connected"], entry
     connected_pixels = icon_pixels()
 
     sound_down, sound_up = "j,0,0,0,0", "j,1,0,0,0"

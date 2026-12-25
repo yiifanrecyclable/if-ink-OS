@@ -5,9 +5,9 @@ Settings → Display → System text: circular S/M/L/XL controls below the cente
 
 | 字级 / Role | S | M | L | XL |
 | --- | --- | --- | --- | --- |
-| 标题 / Title | 32px | 38px | 45px | 51px |
-| 正文、列表名 / Body and list title | 28px | 34px | 39px | 45px |
-| 注释、日期及阅读进度 / Caption, date and progress | 22px | 26px | 31px | 35px |
+| 标题 / Title | 39px | 43px | 47px | 51px |
+| 正文、列表名 / Body and list title | 33px | 37px | 41px | 45px |
+| 注释、日期及阅读进度 / Caption, date and progress | 27px | 31px | 35px | 39px |
 
 系统列表按当前字号和内建字体的字形指标计算行高、每页数量和触控区。同一字号切换字体时，列表布局保持一致。系统和阅读字体按常见汉字的实际高度校准，缺少样本汉字时使用拉丁大写字。字体保留原本的字宽比例，阅读换行与分页会随实际字宽变化。阅读行距仍由阅读字号和行距设置决定。
 System lists derive row height, page capacity and touch targets from the selected size and builtin glyph metrics. These stay consistent across font changes at the same preset. System and reading faces are optically sized using common Han glyphs, with Latin capitals as a fallback. Natural glyph proportions can still change wrapping and page breaks. The reader's size and line-spacing preferences determine its line height.

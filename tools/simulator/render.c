@@ -39,6 +39,8 @@ void simulator_cloud_load(const char *file);
 #include "app_cloud.h"
 extern bool app_device_settings_onedrive_requested(void);
 extern bool app_device_settings_home_quote_requested(void);
+extern int app_device_settings_home_quote_slot(void);
+extern unsigned simulator_banner_slot(void);
 extern bool app_device_settings_quote_committed(void);
 extern int app_device_settings_quote_size(void);
 int simulator_banner_draft(unsigned part);
@@ -50,6 +52,7 @@ extern char simulator_cloud_folder_path[];
 void simulator_dashboard(uint8_t *fb,const uint32_t *days,const char *events);
 int simulator_home_geometry(int item);
 int simulator_history_state(unsigned part);
+EpdRect simulator_history_target_slider(void);
 unsigned simulator_reading_target(void);
 unsigned long long simulator_history_seconds(unsigned row);
 int simulator_home_cover_geometry(unsigned part);
@@ -79,6 +82,7 @@ bool simulator_markdown_committed(void);
 unsigned simulator_markdown_size(unsigned index);
 unsigned simulator_document_image_top(void);
 size_t simulator_document_count(void);
+int simulator_document_preview_rows(void);
 bool simulator_document_starred_only(void),simulator_document_menu(void),simulator_document_delete_confirm(void);
 const char *simulator_document_first(void);
 const char *simulator_document_item(unsigned i),*simulator_shelf_item(unsigned i);
@@ -361,8 +365,10 @@ int main(int argc, char **argv) {
     if (fclose(out)) failed = 1;
     char active_font[TTF_FONT_PATH_MAX];snprintf(active_font,sizeof(active_font),"%s",ttf_font_path());
     bool active_builtin=ttf_font_is_builtin();
-    ttf_font_unload();
-    if (failed) return 5;
+    if (failed) {
+        ttf_font_unload();
+        return 5;
+    }
     const char *probe=getenv("PICO_SIM_SETTINGS_TRACE_PHASE");if(probe)app_settings_trace_storage(probe);
     printf("{\"pages\":%zu,\"width\":684,\"height\":1216,\"settings_page\":%d,\"transfer_view\":%d,\"route\":%d,\"book_view\":%d,\"reader_panel\":%d,\"reader_fullscreen\":%s,\"reader_page\":%d,\"reader_px\":%d,\"files_view\":%d,\"files_folder\":%d,\"image_view\":%d,\"book_path\":", pages,settings_page,transfer_view,simulator_route,simulator_book_view,simulator_reader_panel,simulator_reader_fullscreen?"true":"false",simulator_reader_page,simulator_reader_px,simulator_files_view,simulator_files_folder,simulator_image_view);
     json_string(simulator_book_path());
@@ -543,6 +549,7 @@ int main(int argc, char **argv) {
     printf(",\"books_dir\":");json_string(app_settings_books_dir());
     printf(",\"fonts_dir\":");json_string(app_settings_fonts_dir());
     printf(",\"document_count\":%zu,\"document_starred_only\":%s,\"document_menu\":%s,\"document_delete_confirm\":%s,\"document_first\":",simulator_document_count(),simulator_document_starred_only()?"true":"false",simulator_document_menu()?"true":"false",simulator_document_delete_confirm()?"true":"false");json_string(simulator_document_first());
+    printf(",\"document_preview_rows\":%d",simulator_document_preview_rows());
     const cloud_config_t *restored=simulator_cloud_backup_restored();
     printf(",\"content_sort_open\":%s,\"book_sort_mode\":%u,\"document_sort_mode\":%u,\"document_items\":[",simulator_content_sort_open()?"true":"false",simulator_content_sort_mode(false),simulator_content_sort_mode(true));
     for(unsigned i=0;i<3;++i){if(i)printf(",");json_string(simulator_document_item(i));}printf("],\"book_items\":[");
@@ -554,7 +561,11 @@ int main(int argc, char **argv) {
     printf(",\"banner_draft\":[");for(unsigned i=0;i<13;++i){if(i)printf(",");printf("%d",simulator_banner_draft(i));}printf("]");
     printf(",\"banner_items\":[");for(unsigned i=0;i<10;++i){if(i)printf(",");json_string(simulator_banner_item(i));}printf("]");
     printf(",\"banner_text\":");json_string(simulator_banner_text());printf(",\"banner_font\":");json_string(simulator_banner_font());printf(",\"banner_image\":");json_string(simulator_banner_image());
+    printf(",\"banner_slot\":%u,\"home_quote_slot\":%d,\"home_widgets\":[%u,%u]",simulator_banner_slot(),
+           app_device_settings_home_quote_slot(),content_home_widget(0),content_home_widget(1));
     printf(",\"history_state\":[");for(unsigned p=0;p<11;++p){if(p)printf(",");printf("%d",simulator_history_state(p));}printf("]");
+    EpdRect history_slider = simulator_history_target_slider();
+    printf(",\"history_target_slider\":[%d,%d,%d,%d]", history_slider.x, history_slider.y, history_slider.width, history_slider.height);
     printf(",\"reading_target\":%u",simulator_reading_target());
     printf(",\"history_seconds\":[");for(unsigned p=0;p<10;++p){if(p)printf(",");printf("%llu",simulator_history_seconds(p));}printf("]");
     extern bool simulator_home_has_documents(void);
@@ -597,5 +608,6 @@ int main(int argc, char **argv) {
     printf(",\"cloud_backup_used\":%s",simulator_cloud_backup_used()?"true":"false");
     if(restored){printf(",\"cloud_restore\":{\"folder\":");json_string(restored->folder);printf(",\"account\":");json_string(restored->account);printf(",\"password\":");json_string(restored->password);printf("}");}
     puts("}");
+    ttf_font_unload();
     return 0;
 }

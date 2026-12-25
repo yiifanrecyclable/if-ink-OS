@@ -11,10 +11,21 @@
 #define CONTENT_HOME_QUOTE_BYTES 192
 #define CONTENT_HOME_QUOTE_FONT_BYTES 160
 #define CONTENT_MARKDOWN_FONT_BYTES 192
-/// 每日打卡目标，单位分钟；仅30的倍数30..180，默认90，随配置备份。/ Daily target in minutes:30..180 in30-minute steps, default90, included in configuration backups.
+enum { CONTENT_READING_TARGET_MIN = 30, CONTENT_READING_TARGET_MAX = 180, CONTENT_READING_TARGET_STEP = 10 };
+/// 每日打卡目标，单位分钟，默认 90，随配置备份。/ Daily target in minutes, defaults to 90 and is included in configuration backups.
 bool content_reading_target_valid(unsigned minutes);
 uint8_t content_reading_target_minutes(void);
 esp_err_t content_reading_target_set(unsigned minutes);
+typedef enum { HOME_WIDGET_BANNER, HOME_WIDGET_READING, HOME_WIDGET_CALENDAR, HOME_WIDGET_COUNT } home_widget_t;
+enum { HOME_WIDGET_SLOT_COUNT = 2 };
+home_widget_t content_home_widget(unsigned slot);
+esp_err_t content_home_widget_set(unsigned slot, home_widget_t widget);
+bool content_home_calendar_sunday(unsigned slot);
+esp_err_t content_home_calendar_set_sunday(unsigned slot, bool sunday);
+bool content_home_calendar_show_lunar(unsigned slot);
+esp_err_t content_home_calendar_set_show_lunar(unsigned slot, bool show);
+uint8_t content_home_widget_target(unsigned slot);
+esp_err_t content_home_widget_target_set(unsigned slot, unsigned minutes);
 typedef enum { CONTENT_QUOTE_LEFT, CONTENT_QUOTE_RIGHT, CONTENT_QUOTE_CENTER, CONTENT_QUOTE_JUSTIFY } content_quote_align_t;
 /// 格言水平排版，默认居中；与文字和字号一起备份。/ Quote alignment defaults to center and is backed up with text and size.
 content_quote_align_t content_home_quote_alignment(void);
@@ -59,6 +70,9 @@ bool content_banner_valid(const content_banner_config_t *config);
 bool content_banner_decode(const void *data,size_t size,content_banner_config_t *config);
 void content_banner_load(content_banner_config_t *config);
 esp_err_t content_banner_save(const content_banner_config_t *config);
+void content_widget_banner_load(unsigned slot, content_banner_config_t *config);
+esp_err_t content_widget_banner_load_checked(unsigned slot, content_banner_config_t *config);
+esp_err_t content_widget_banner_save(unsigned slot, const content_banner_config_t *config);
 
 typedef enum { CONTENT_NAME, CONTENT_PROGRESS, CONTENT_ADDED, CONTENT_RECENT } content_sort_t;
 // 旧标记字段只作备份兼容，读写强制为false。/ Legacy mark fields are compatibility-only and always load/save as false.

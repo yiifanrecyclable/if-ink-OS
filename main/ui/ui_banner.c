@@ -7,9 +7,12 @@
 #include "ui_wallpaper.h"
 #include "ttf_font.h"
 #include "app_font_context.h"
+#include "book_image_header.h"
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <time.h>
 #include "ui_lunar.h"
 #include "esp_heap_caps.h"
@@ -20,7 +23,6 @@
 #include "shelf_perf.h"
 #include "ui_font.h"
 #include <errno.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 #ifdef ESP_PLATFORM
@@ -30,6 +32,57 @@
 #define BANNER_TEXT_WIDTH (UI_LOCK_WIDTH-2*UI_BANNER_QUOTE_INSET)
 enum { BANNER_BITMAP_BYTES = UI_LOCK_WIDTH * UI_HOME_MODULE_HEIGHT / 2 };
 static const EpdRect banner_area = {0, UI_STATUS_HEIGHT, UI_LOCK_WIDTH, UI_HOME_MODULE_HEIGHT};
+
+static bool banner_jpeg_dimensions(FILE *file, unsigned *width, unsigned *height) {
+    uint8_t frame[11] = {0xff, 0xd8, 0xff};
+    if (fgetc(file) != frame[0] || fgetc(file) != frame[1]) return false;
+    // 跳过 EXIF 等段，只读取 SOF。/ Skip EXIF and other segments, reading only the SOF.
+    while (fgetc(file) == 0xff) {
+        int marker;
+        do { marker = fgetc(file); } while (marker == 0xff);
+        if (marker <= 0 || marker == 0xda || marker == 0xd9) return false;
+        if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+        int hi = fgetc(file), lo = fgetc(file);
+        if (hi < 0 || lo < 0) return false;
+        int len = hi * 256 + lo;
+        if (len < 2) return false;
+        if (book_jpeg_is_sof((unsigned)marker)) {
+            frame[3] = (uint8_t)marker;
+            frame[4] = (uint8_t)hi;
+            frame[5] = (uint8_t)lo;
+            return len >= 8 && fread(frame + 6, 1, 5, file) == 5 &&
+                   book_jpeg_frame(frame, sizeof(frame), NULL, width, height, NULL);
+        }
+        if (fseek(file, len - 2, SEEK_CUR) != 0) return false;
+    }
+    return false;
+}
+
+bool ui_banner_image_candidate(const char *path) {
+    if (!path || !*path || !content_banner_image_valid(path)) return false;
+    struct stat st;
+#ifdef PICO_HOST_SIMULATOR
+    int status = lstat(path, &st);
+#else
+    int status = stat(path, &st);
+#endif
+    if (status || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        st.st_size > UI_BANNER_IMAGE_MAX_BYTES) return false;
+    FILE *file = fopen(path, "rb");
+    if (!file) return false;
+    unsigned width = 0, height = 0;
+    bool ok;
+    if (!strcasecmp(strrchr(path, '.'), ".png")) {
+        uint8_t header[24];
+        size_t size = fread(header, 1, sizeof(header), file);
+        ok = book_png_frame(header, size, &width, &height);
+    } else {
+        ok = banner_jpeg_dimensions(file, &width, &height);
+    }
+    fclose(file);
+    return ok && width <= 8192 && height <= 8192 && ui_banner_image_ratio_valid(width, height);
+}
+
 static const char *const longest_date="2088年12月30日 · 星期三 · 癸亥猪年闰腊月三十";
 static int width(const char *text,bool custom,int px){return custom?ttf_text_width_px(px,text):ui_text_fixed_width_px(px,text);}
 static int ink_height(int px,const char *text,bool custom){if(!text[0])text="国Ag";int a=0,b=0;if(custom)ttf_measure_line_px(px,text,&a,&b);else ui_text_fixed_measure_px(px,text,&a,&b);return a+b;}
@@ -66,11 +119,11 @@ static int quote_top(const ui_banner_quote_t *q,bool custom,ui_banner_positions_
     int height=0;
     for(int i=0;i<q->count;++i)height+=ink_height(p.quote_px,q->lines[i],custom)+(i?UI_BANNER_GAP:0);
     if(p.free_y){
-        int maximum=UI_BANNER_BOTTOM-height,minimum=UI_STATUS_HEIGHT+2;
+        int maximum=UI_BANNER_BOTTOM+p.offset_y-height,minimum=UI_STATUS_HEIGHT+p.offset_y+2;
         if(maximum<minimum)return minimum;
         return p.quote_top<minimum?minimum:p.quote_top>maximum?maximum:p.quote_top;
     }
-    int spare=UI_BANNER_BOTTOM-p.quote_top-height;
+    int spare=UI_BANNER_BOTTOM+p.offset_y-p.quote_top-height;
     if(spare<0)spare=0;
     return p.quote_top+(p.quote_valign==CONTENT_QUOTE_VBOTTOM?spare:p.quote_valign==CONTENT_QUOTE_VCENTER?spare/2:0);
 }
@@ -78,7 +131,7 @@ static bool fits_active(const char *text,bool custom,ui_banner_positions_t p){
     ui_banner_quote_t q;if(!quote_layout_size(text,custom,p.quote_px,&q))return false;
     int y=quote_top(&q,custom,p);
     for(int i=0;i<q.count;++i){int h=ink_height(p.quote_px,q.lines[i],custom);
-        if(y+h>UI_BANNER_BOTTOM)return false;
+        if(y+h>UI_BANNER_BOTTOM+p.offset_y)return false;
         y+=h+UI_BANNER_GAP;}
     return true;
 }
@@ -106,7 +159,7 @@ void ui_banner_quote_draw(uint8_t *fb,const char *text,bool custom,ui_banner_pos
         const char *measure=q.lines[row][0]?q.lines[row]:"国Ag";
         if(custom)ttf_measure_line_px(p.quote_px,measure,&above,&below);
         else ui_text_fixed_measure_px(p.quote_px,measure,&above,&below);
-        if(y+above+below>UI_BANNER_BOTTOM)break;
+        if(y+above+below>UI_BANNER_BOTTOM+p.offset_y)break;
         enum EpdFontFlags align=p.quote_align==CONTENT_QUOTE_LEFT?EPD_DRAW_ALIGN_LEFT:p.quote_align==CONTENT_QUOTE_RIGHT?EPD_DRAW_ALIGN_RIGHT:EPD_DRAW_ALIGN_CENTER;
         int x=p.quote_align==CONTENT_QUOTE_LEFT?UI_BANNER_QUOTE_INSET:p.quote_align==CONTENT_QUOTE_RIGHT?UI_LOCK_WIDTH-UI_BANNER_QUOTE_INSET:UI_LOCK_WIDTH/2;
         if(p.quote_align==CONTENT_QUOTE_JUSTIFY)ui_text_justify_ink_top(fb,UI_BANNER_QUOTE_INSET,y,p.quote_px,q.lines[row],BANNER_TEXT_WIDTH,custom);
@@ -160,7 +213,9 @@ static void banner_text_overlay(uint8_t *page,const uint8_t *layer){
     }
 }
 uint16_t ui_banner_text_y(const content_banner_config_t *cfg){
-    ui_banner_positions_t p=ui_banner_positions_size(longest_date,cfg->quote_px);p.quote_valign=cfg->valign;
+    ui_banner_positions_t p=cfg->show_date?ui_banner_positions_size(longest_date,cfg->quote_px):
+        (ui_banner_positions_t){.quote_top=UI_STATUS_HEIGHT+4,.quote_px=cfg->quote_px};
+    p.quote_valign=cfg->valign;
     if(cfg->text_y!=CONTENT_BANNER_TEXT_AUTO){p.quote_top=UI_STATUS_HEIGHT+cfg->text_y;p.free_y=true;}
     char saved[TTF_FONT_PATH_MAX];strlcpy(saved,ttf_font_path(),sizeof(saved));int weight=ttf_get_weight();
     bool normalized=cfg->font[0]?ttf_font_set_normalized_sizes(false):false;
@@ -170,7 +225,8 @@ uint16_t ui_banner_text_y(const content_banner_config_t *cfg){
     return (uint16_t)(y-UI_STATUS_HEIGHT);
 }
 static ui_banner_positions_t banner_positions(const content_banner_config_t *cfg, const char *date) {
-    ui_banner_positions_t p = ui_banner_positions_size(date, cfg->quote_px);
+    ui_banner_positions_t p = cfg->show_date ? ui_banner_positions_size(date, cfg->quote_px) :
+        (ui_banner_positions_t){.quote_top=UI_STATUS_HEIGHT+4,.quote_px=cfg->quote_px};
     p.quote_align = cfg->align;
     p.quote_valign = cfg->valign;
     if (cfg->text_y != CONTENT_BANNER_TEXT_AUTO) {
@@ -179,6 +235,13 @@ static ui_banner_positions_t banner_positions(const content_banner_config_t *cfg
     }
     if (cfg->date_y != CONTENT_BANNER_DATE_AUTO) p.date_top = UI_STATUS_HEIGHT + cfg->date_y;
     return p;
+}
+void ui_banner_widget_text(uint8_t *fb,const content_banner_config_t *cfg,int top) {
+    if (!cfg->show_text) return;
+    ui_banner_positions_t p=banner_positions(cfg,"");
+    p.offset_y=top-UI_STATUS_HEIGHT;
+    p.quote_top+=p.offset_y;
+    ui_banner_quote_draw(fb,cfg->text,false,p);
 }
 
 static bool banner_draw_quote_layer(uint8_t *page, const content_banner_config_t *cfg,
@@ -360,7 +423,7 @@ static bool banner_background_layer(uint8_t *page, uint8_t *image,
     {
         SHELF_PERF_SCOPE(perf, SP_BANNER_LAYER_RENDER, BANNER_BACKGROUND, 0);
         memset(page, 255, BANNER_PAGE_BYTES);
-        if (!ui_wallpaper_draw(page, cfg->image, banner_area)) return false;
+        if (!ui_wallpaper_draw_banner(page, cfg->image, banner_area)) return false;
         ui_bitmap_capture(page, banner_area, image);
         perf.b = 1;
     }
@@ -425,7 +488,7 @@ bool ui_banner_home_layers(const content_banner_config_t *cfg, uint32_t day, boo
     bool ok = page && image && (!cfg->show_text || glyph);
     if (ok) {
         char date[160];
-        ui_banner_date_line(day, valid, date, sizeof(date));
+        if (cfg->show_date) ui_banner_date_line(day, valid, date, sizeof(date));
         ui_banner_positions_t p = banner_positions(cfg, date);
         ok = banner_background_layer(page, image, cfg, p, hit_bits);
         if (ok) {
@@ -450,7 +513,7 @@ bool ui_banner_preview_config(const content_banner_config_t *cfg,uint32_t day,bo
     uint8_t *image=heap_caps_malloc(BANNER_BITMAP_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!page||!image){free(page);free(image);return false;}
     memset(page,255,UI_LOCK_WIDTH*UI_LOCK_HEIGHT/2);
-    char date[160];ui_banner_date_line(day,valid,date,sizeof(date));
+    char date[160];if(cfg->show_date)ui_banner_date_line(day,valid,date,sizeof(date));
     ui_banner_positions_t p=banner_positions(cfg,date);
     *fits=true;
     if(cfg->show_text){
@@ -458,7 +521,7 @@ bool ui_banner_preview_config(const content_banner_config_t *cfg,uint32_t day,bo
         ui_bitmap_capture(page,banner_area,image);
     }
     memset(page,255,UI_LOCK_WIDTH*UI_LOCK_HEIGHT/2);
-    if(cfg->mode&&!ui_wallpaper_draw(page,cfg->image,banner_area)){free(page);free(image);return false;}
+    if(cfg->mode&&!ui_wallpaper_draw_banner(page,cfg->image,banner_area)){free(page);free(image);return false;}
     if(cfg->show_date)banner_date_draw(page,date,p,true);
     if(cfg->show_text)banner_text_overlay(page,image);
     ui_bitmap_capture(page,banner_area,image);

@@ -71,6 +71,11 @@ book_crop_t book_cover_crop(unsigned src_width, unsigned src_height,
 /// caches fall back to the existing decoder/template; source books and progress are never edited.
 /// 仅缓存探测不提取EPUB；新介质会话延后核对实际封面内容后复用。外部字形模板仍按会话缓存。
 /// 容量由尺寸档位确定，返回紧密排列的实际宽高。/ Capacity follows the size tier; return tightly packed pixels and their actual dimensions.
+/// 只检查持久缩略图是否存在，读取时仍须完整校验。/ Probe for a fitted file. The loader still verifies it.
+bool book_cover_fitted_file_exists(const char *path, book_cover_size_t size);
+/// 读取已检查尺寸和文件属性的首帧缩略图，调用方仍须安排原图核验。/ Read a stamped first-frame thumbnail and still schedule source verification.
+bool book_cover_load_startup_thumbnail(const char *path, const char *title, const char *author,
+                                      book_cover_size_t size, uint8_t *out, unsigned *width, unsigned *height);
 bool book_cover_load_fitted_gray(const char *path, const char *title, const char *author,
                                 book_cover_size_t size, uint8_t *out, bool allow_decode, bool *pending,
                                 unsigned *width, unsigned *height);

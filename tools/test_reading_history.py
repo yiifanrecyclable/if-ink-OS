@@ -79,20 +79,50 @@ with tempfile.TemporaryDirectory(prefix='history-',dir=R/'build') as tmp:
     assert frame(opened+';t,50,94,115,94')['history_state'][0]==1
     assert frame(opened+';t,590,130,590,130')['history_state'][1]==0
     assert (out/'frame.bin').read_bytes()[127*342:129*342]==bytes([0x55])*684
-    # Six real selections persist across renderer launches; bars use the target rather than the page maximum.
-    for minutes in (30,60,90,120,150,180):
-        picker=frame(opened+';t,590,94,590,94');state=picker['history_state'];assert state[1]==1
-        index=minutes//30-1;y=state[10]+index*state[9]+state[9]//2
-        selected=frame(opened+f';t,590,94,590,94;t,300,{y},300,{y}')
+    target_card=opened+';t,590,94,590,94'
+    picker=frame(target_card)
+    assert picker['history_state'][1]==1 and picker['history_state'][9]==90
+    _,slider_top,_,slider_height=picker['history_target_slider']
+    slider_y=slider_top+slider_height//2
+    confirm=';t,554,890,554,890'
+    cancel=';t,630,890,630,890'
+    minus=';t,76,975,76,975'
+    plus=';t,608,975,608,975'
+    def slider_tap(minutes):
+        x=52+round((minutes-30)*580/150)
+        return f';t,{x},{slider_y},{x},{slider_y}'
+    # All ten-minute steps persist across launches; list bars use the saved target.
+    for minutes in range(30,181,10):
+        selected=frame(target_card+slider_tap(minutes)+confirm)
         assert selected['history_state'][1]==0 and selected['reading_target']==minutes
         assert_ticks(selected)
         assert frame()['reading_target']==minutes
-    # Target choices fit all six rows; cancel/back keeps the prior value and list page.
-    picker=frame(opened+';t,590,94,590,94');assert picker['history_state'][1]==1
-    assert frame(opened+';t,590,94,590,94;t,58,90,58,90')['history_state'][:3]==[1,0,0]
-    assert frame(opened+';t,590,94,590,94;t,58,90,95,90')['history_state'][:3]==[1,1,0]
-    assert frame(opened+';t,590,94,590,94;k,1,0,0,0')['history_state'][:3]==[1,0,0]
+    assert frame(target_card+plus)['history_state'][9]==180
+    assert frame(target_card+minus)['history_state'][9]==170
+    assert frame(target_card+slider_tap(30)+minus)['history_state'][9]==30
+    assert frame(target_card+slider_tap(30)+plus)['history_state'][9]==40
+    drag=target_card+f';p,342,{slider_y},342,{slider_y};m,342,{slider_y},498,{slider_y}'
+    dragged=frame(drag)
+    assert dragged['history_state'][9]==150 and dragged['reading_target']==180
+    assert frame(drag+f';r,342,{slider_y},682,{slider_y}')['history_state'][9]==180
+    assert frame(drag+f';a,342,{slider_y},0,{slider_y}')['history_state'][9]==30
+    assert frame(target_card+';t,50,94,50,94;t,260,1180,260,1180')['history_state'][:3]==[1,1,0]
+    assert frame(target_card+minus+';t,630,890,560,890')['history_state'][:3]==[1,1,0]
+    second=opened+';k,2,0,0,0;t,590,94,590,94'+minus
+    assert frame(second+cancel)['history_state'][:3]==[1,0,1]
+    assert frame(second+';k,1,0,0,0')['history_state'][:3]==[1,0,1]
+    env['PICO_TEST_NVS_SET_FAIL']='home_goal_b'
+    rejected=frame(second+confirm)
+    del env['PICO_TEST_NVS_SET_FAIL']
+    assert rejected['history_state'][:3]==[1,1,1] and rejected['history_state'][9]==170
+    assert rejected['reading_target']==180
     assert frame()['reading_target']==180
+    widget=(out/'nvs/if_content/home_mod_a')
+    widget.write_bytes(b'\x01')
+    frame('l,342,200,342,200;t,590,94,590,94'+minus+confirm)
+    assert (out/'nvs/if_content/home_goal_a').read_bytes()==bytes([80])
+    assert frame()['reading_target']==180
+    widget.unlink()
     # Home's current-day cell and list bar both reach full/dark only at the same daily target.
     def gray_at(x,y):
         pixels=(out/'frame.bin').read_bytes();byte=pixels[y*342+x//2]
@@ -101,14 +131,13 @@ with tempfile.TemporaryDirectory(prefix='history-',dir=R/'build') as tmp:
     today_x=first_col+6*col_step
     today_y=grid_top+3*row_step+4
     assert gray_at(today_x,today_y)>3
-    state=frame(opened+';t,590,94,590,94');y=state['history_state'][10]+2*state['history_state'][9]+state['history_state'][9]//2
-    frame(opened+f';t,590,94,590,94;t,300,{y},300,{y}')
+    frame(target_card+slider_tap(90)+confirm)
     frame();assert gray_at(today_x,today_y)==3
     for scale in (100,120,140,160):
         rendered=frame(opened,scale)
         state=rendered['history_state'];assert state[4]<=state[7]<=10 and state[10]+state[7]*state[8]<=1048,state
-        assert state[10]+6*state[9]<1136,state
         assert_ticks(rendered)
+        assert frame(target_card,scale)['history_target_slider']==picker['history_target_slider']
     # Empty and unavailable cards have no invented historical totals; today's zero row remains usable.
     shutil.rmtree(store)
     seconds[:]=[0]*30

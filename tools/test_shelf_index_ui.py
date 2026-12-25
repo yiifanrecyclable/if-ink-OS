@@ -186,4 +186,29 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     for path, expected in metadata.items():
         assert render(view="book-10",path=path)["book_display_title"] == expected
         assert render(view="book-10",path=path,PICO_TEST_FOPEN_READ_FAIL=path)["book_display_title"] == expected
+
+    # A new process can show the cached natural first page before reconciling the whole folder.
+    nested = card / "markdown/nested"
+    nested.mkdir()
+    for i in range(24):
+        (nested / f"Doc {i:02}.md").write_text(f"## Document {i}\n\nBody paragraph.\n")
+    document_index = card / ".readpico/doc-first.ifx"
+    confirmed = render(view="book-8")
+    assert confirmed["document_count"] == 25 and document_index.is_file(), confirmed
+    startup = {"PICO_SIM_SHELF_STARTUP": "1", "PICO_SIM_PAUSE_DOCUMENT_LOADING": "1"}
+    preview = render(view="book-8", **startup)
+    assert preview["document_preview_rows"] == 12 and preview["document_count"] == 0, preview
+    assert preview["document_items"] == confirmed["document_items"]
+    started = render("t,170,208,170,208", view="book-8", **startup)
+    assert started["book_view"] == 1 and started["book_path"] == confirmed["document_first"], started
+
+    # Changes below the root are reconciled without treating the snapshot as the complete catalog.
+    (nested / "Added.md").write_text("A document in a nested folder.\n")
+    complete = render(view="book-8", PICO_SIM_SHELF_STARTUP="1")
+    assert complete["document_count"] == 26 and not complete["document_preview_rows"], complete
+    document_index.write_bytes(b"invalid")
+    fallback = render(view="book-8", **startup)
+    assert fallback["document_count"] == 26 and not fallback["document_preview_rows"], fallback
+    assert fallback["document_items"] == complete["document_items"]
     print("PASS native shelf: paging, layout, EPUB metadata, grouped refresh, cross-boot cache, title cleanup and overrides")
+    print("PASS startup Documents: verified first page, direct opening, nested reconciliation and damaged cache fallback")

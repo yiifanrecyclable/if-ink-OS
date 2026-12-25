@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent banner layers, outline compositing, draft transactions and v1 migration."""
 from pathlib import Path
-import json,os,shutil,struct,subprocess,tempfile,zlib
+from datetime import date
+import base64,json,os,shutil,struct,subprocess,tempfile,zlib
 ROOT=Path(__file__).resolve().parents[1]
-BANNER_TOP, BANNER_BOTTOM = 56, 376
+BANNER_TOP, BANNER_BOTTOM, GRID_TOP = 56, 376, 464
 def tap(x,y):return f't,{x},{y},{x},{y}'
 def png(width,height,tone):
     def chunk(kind,data):return struct.pack('!I',len(data))+kind+data+struct.pack('!I',zlib.crc32(kind+data)&0xffffffff)
-    pixels=b''.join(b'\0'+bytes([tone])*width for _ in range(height))
+    rows=(bytes(tone(x,y) for x in range(width)) if callable(tone) else bytes([tone])*width for y in range(height))
+    pixels=b''.join(b'\0'+row for row in rows)
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!IIBBBBB',width,height,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as temp:
     work=Path(temp);card=work/'card';out=work/'build/simulator';out.mkdir(parents=True)
@@ -16,17 +18,21 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     shutil.copyfile(ROOT/'assets/fonts/PicoSans-Medium.ttf',card/'fonts/Alternate.ttf')
     shutil.copyfile(ROOT/'assets/banner/default-banner.png',card/'banner pic/默认背景.png')
     (card/'banner pic/dark.png').write_bytes(png(684,300,0));(card/'banner pic/broken.png').write_bytes(b'invalid png')
-    for i in range(8):
-        (card/f'banner pic/sub/background-{i}.png').write_bytes(png(68,30,32+i*16))
+    for i in range(7):
+        (card/f'banner pic/background-{i}.png').write_bytes(png(68,30,32+i*16))
+    (card/'banner pic/sub/not-listed.png').write_bytes(png(68,30,32))
     (out/'titles.txt').write_text('');env={**os.environ,'PICO_SIM_CARD_ROOT':str(card),'PICO_SIM_HOME_DAY':'20733'}
     def render(native='settings-21',events=''):
         p=subprocess.run([str(ROOT/'build/simulator/render'),native,'','0','48','build/simulator/frame.bin','build/simulator/titles.txt','0',','.join(['60']*30),'builtin',events,''],cwd=work,env=env,capture_output=True,text=True,timeout=30)
         assert p.returncode==0,p.stderr
         return json.loads(p.stdout),(out/'frame.bin').read_bytes()
-    def banner(frame):return frame[BANNER_TOP*342:BANNER_BOTTOM*342]
+    def banner(frame):
+        # The editor alone overlays a localized slot label at the bottom right.
+        return b''.join(frame[y*342:y*342+(272 if y>=320 else 342)]
+                        for y in range(BANNER_TOP,BANNER_BOTTOM))
     def tone(frame,x,y):return (frame[y*342+x//2]>>(4 if x%2 else 0))&15
     config=out/'nvs/if_content/banner_v1'
-    info,initial=render();assert info['banner_draft'][:5]==[0,1,96,2,0] and info['banner_draft'][11]==1
+    info,initial=render();assert info['banner_draft'][:5]==[1,0,66,1,1] and info['banner_draft'][11]==1
     home_info,home_frame=render('baseline-home')
     assert banner(initial)==banner(home_frame) and not config.exists()
     home_geometry=home_info['home_geometry']
@@ -34,76 +40,92 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     assert recent_top==BANNER_BOTTOM+320==696
     assert BANNER_BOTTOM<grid_top and grid_top+3*row_step+51<=recent_top
     assert tone(home_frame,342,BANNER_BOTTOM)<15 and tone(home_frame,342,recent_top)<15
-    assert tone(initial,0,BANNER_BOTTOM)==15 and tone(initial,342,BANNER_BOTTOM)<15
-    # Three parent controls: background enters a secondary choice; text/date independently hide.
-    assert render(events=tap(342,476))[0]['settings_page']==31
-    assert render(events=tap(342,800))[0]['settings_page']==23
-    assert render(events=tap(342,864))[0]['settings_page']==22
-    off=tap(590,736);info,text_off=render(events=off);assert info['banner_draft'][11]==0
-    assert render(events=off+';'+tap(342,800))[0]['settings_page']==21
-    info,blank=render(events=off+';'+tap(590,568));assert info['banner_draft'][1]==0 and set(banner(blank))=={255}
-    # All four alignments are live draft controls; the size slider lives in the font subpage.
+    assert tone(initial,0,BANNER_BOTTOM)<15 and tone(initial,342,BANNER_BOTTOM)<15
+    text_tab=tap(230,420)
+    background_tab=tap(100,420)
+    cancel=tap(532,417)
+    save=tap(612,417)
+    assert info['settings_page']==21 and info['banner_draft'][5]==0
+    assert initial[330*342+315:376*342]!=home_frame[330*342+315:376*342]
+    assert any(tone(initial,x,y)!=tone(home_frame,x,y) for x in range(570,637) for y in range(330,371))
+    slot_b,other=render('settings-47')
+    assert slot_b['banner_slot']==1 and banner(other)==banner(initial) and other!=initial
+    assert render(events=text_tab+';'+tap(342,596))[0]['settings_page']==23
+    assert render(events=text_tab+';'+tap(342,684))[0]['settings_page']==22
+    off=text_tab+';'+tap(590,508)
+    show=text_tab+';'+tap(480,508)
+    info,image_only=render(events=off)
+    assert info['banner_draft'][11]==0 and set(banner(image_only))!={255}
+    assert render(events=off+';'+tap(342,596))[0]['settings_page']==21
     for i in range(4):
-        info,_=render(events=tap(400+72*i,928));assert info['banner_draft'][3]==i and not config.exists()
-    font_entry=tap(342,864)
-    info,_=render(events=font_entry+';'+tap(612,300));assert info['quote_size']==120 and not config.exists()
-    info,_=render(events=font_entry+';p,432,300,432,300;m,432,300,612,300;c,432,300,612,300');assert info['quote_size']==96 and not config.exists()
-    info,_=render(events=font_entry+';'+tap(340,460));assert info['settings_page']==21 and info['banner_font'].endswith('Alternate.ttf') and not config.exists()
-    info,_=render(events=font_entry+';'+tap(340,460)+';'+font_entry+';'+tap(340,550))
-    assert info['settings_page']==21 and not info['banner_font'] and not config.exists()
-    # Folder browsing, broken image rejection, exact home/preview parity and opaque black halo fixture.
-    picker=tap(342,476)
-    info,grid=render(events=picker);assert info['settings_page']==31
-    paths=info['banner_items'];step=info['banner_draft'][8]
-    assert info['banner_draft'][10]==6
-    def tile(i):return 189+306*(i%2),366+step*(i//2)
+        info,_=render(events=text_tab+';'+tap(401+72*i,860))
+        assert info['banner_draft'][3]==i and not config.exists()
+    assert render(events=text_tab+';'+tap(615,772))[0]['quote_size']==68
+    assert render(events=text_tab+';'+tap(471,772))[0]['quote_size']==64
+    assert render(events=text_tab+';t,615,772,540,772')[0]['quote_size']==66
+    font_entry=text_tab+';'+tap(342,684)
+    fonts,_=render(events=font_entry)
+    font_top,font_step=fonts['settings_geometry'][6:8]
+    assert fonts['settings_page']==22
+    info,_=render(events=font_entry+';'+tap(340,font_top+20))
+    assert info['settings_page']==21 and info['banner_font'].endswith('Alternate.ttf') and not config.exists(), (info['settings_page'],info['banner_font'],info['settings_notice'],font_top,font_step)
+    info,_=render(events=font_entry+';'+tap(340,font_top+20)+';'+tap(342,684)+';'+tap(340,font_top+font_step+20))
+    assert info['settings_page']==21 and not info['banner_font']
+
+    grid_state,grid=render()
+    step=grid_state['banner_draft'][8]
+    assert grid_state['banner_draft'][6:8]==[6,10] and grid_state['banner_items'][0]==''
+    assert grid_state['banner_draft'][10]==6
+    def tile(i):return 189+306*(i%2),GRID_TOP+step*(i//2)
     def choose_tile(i):
         x,y=tile(i)
-        return tap(x,y+20)
-    index=next(i for i,p in enumerate(paths) if p.endswith('/sub'))
-    enter_sub=picker+';'+choose_tile(index)
-    sub,_=render(events=enter_sub);assert sub['settings_page']==31 and sub['banner_draft'][6:8]==[6,8]
-    second,_=render(events=enter_sub+';k,2,0,0,0');assert second['banner_draft'][6:8]==[2,8] and second['banner_draft'][9]==1
-    back,_=render(events=enter_sub+';k,2,0,0,0;k,0,0,0,0');assert back['banner_items']==sub['banner_items']
-    parent,_=render(events=enter_sub+';'+tap(600,316));assert parent['banner_items']==paths
-    assert render(events=picker+';'+tap(600,316))[0]['settings_page']==31
-    broken=next(i for i,p in enumerate(paths) if p.endswith('/broken.png'))
-    assert render(events=picker+';'+choose_tile(broken))[0]['settings_page']==31 and not config.exists()
-    dark=next(i for i,p in enumerate(paths) if p.endswith('/dark.png'))
+        return tap(x,y+30)
+    page_two='k,2,0,0,0'
+    second,_=render(events=page_two)
+    assert second['banner_draft'][6:8]==[4,10] and second['banner_draft'][9]==1
+    assert render(events=tap(610,1088))[0]['banner_items']==second['banner_items']
+    assert render(events=page_two+';k,0,0,0,0')[0]['banner_items']==grid_state['banner_items']
+    assert all('/sub' not in path and not path.endswith('broken.png')
+               for state in (grid_state,second) for path in state['banner_items'])
+    def selection(name):
+        for prefix,state in (('',grid_state),(page_two,second)):
+            for index,path in enumerate(state['banner_items']):
+                if path.endswith('/'+name):
+                    event=choose_tile(index)
+                    return (prefix+';' if prefix else '')+event, prefix, index
+        raise AssertionError(name)
+    choose,turn,dark=selection('dark.png')
     x,y=tile(dark)
     env['PICO_SIM_DEFER_BANNER_THUMBS']='1'
-    _,placeholder=render(events=picker)
+    _,placeholder=render(events=turn)
     del env['PICO_SIM_DEFER_BANNER_THUMBS']
-    assert tone(grid,x,y+step//3)==0 and tone(placeholder,x,y+step//3)!=0
-    choose=picker+';'+choose_tile(dark)
-    info,all_on=render(events=choose);assert len(set(all_on[BANNER_BOTTOM*342:(BANNER_BOTTOM+2)*342]))==1 and all_on[BANNER_BOTTOM*342]!=255;assert info['banner_draft'][:2]==[1,1] and info['banner_draft'][11]==1
-    _,selected=render(events=choose+';'+picker)
-    assert tone(selected,x-147,y+step//3)==0 and tone(grid,x-147,y+step//3)==15
-    info,date_only=render(events=choose+';'+off);assert info['banner_draft'][11]==0
-    info,text_only=render(events=choose+';'+tap(590,568));assert info['banner_draft'][1]==0
-    for frame in (all_on,date_only,text_only):assert any(tone(frame,x,y)==15 for y in range(BANNER_TOP,BANNER_BOTTOM) for x in range(36,648))
-    none=choose+';'+off+';'+tap(590,568);info,black=render(events=none);assert set(banner(black))=={0}
-    # Short height sliders support absolute taps, dragging, and cancellation without writes.
-    base=render(events=choose)[0]['banner_draft'][5]
-    assert render(events=choose+';'+tap(648,640))[0]['banner_draft'][5]==260
-    assert render(events=choose+';'+tap(216,640))[0]['banner_draft'][5]==4
-    drag=';p,400,640,400,640;m,400,640,560,640'
-    assert render(events=choose+drag)[0]['banner_draft'][5]==base
-    assert render(events=choose+drag+';c,400,640,560,640')[0]['banner_draft'][5]==base
-    info,_=render(events=choose+drag+';r,400,640,560,640')
-    assert info['banner_draft'][5]==212 and info['banner_draft'][12]==render(events=choose)[0]['banner_draft'][12]
-    assert render(events=choose+';'+tap(200,640))[0]['banner_draft'][5]==base
-    assert render(events=choose+';'+off+';'+tap(648,1016))[0]['banner_draft'][12]==render(events=choose)[0]['banner_draft'][12]
-    # Releasing a captured slider over Save must not accidentally persist the draft.
-    render(events=choose+';p,400,640,400,640;m,400,640,500,1098;t,400,640,500,1098')
+    _,ready=render(events=turn)
+    assert tone(ready,x,y+step//3)==0 and tone(placeholder,x,y+step//3)!=0
+    info,all_on=render(events=choose)
+    assert info['settings_page']==21 and info['banner_draft'][:2]==[1,0] and info['banner_draft'][11]==1
+    assert sum(tone(all_on,xx,y+step//3)==0 and tone(ready,xx,y+step//3)==15
+               for xx in range(x-145,x-65))>=3
+    info,black=render(events=choose+';'+off)
+    assert set(banner(black))=={0}
+    assert min(tone(black,xx,yy) for yy in range(340,366) for xx in range(645,675))==0
+    assert max(tone(black,xx,yy) for yy in range(340,366) for xx in range(645,675))>=13
+    assert any(tone(all_on,x,y)==15 for y in range(BANNER_TOP,BANNER_BOTTOM) for x in range(36,624))
+    base=render(events=choose+';'+text_tab)[0]['banner_draft'][12]
+    assert render(events=choose+';'+text_tab+';'+tap(471,948))[0]['banner_draft'][12]==base-8
+    assert render(events=choose+';'+text_tab+';'+tap(615,948))[0]['banner_draft'][12]==base+8
+    assert render(events=choose+';'+text_tab+';'+tap(615,948)+';'+tap(543,948))[0]['banner_draft'][12]==base
+    assert render(events=choose+';'+off+';'+show+';'+background_tab)[0]['banner_image'].endswith('/dark.png')
+    assert render(events=choose+(';'+'k,0,0,0,0' if turn else '')+';'+choose_tile(0))[0]['banner_draft'][0]==0
     assert not config.exists()
-    assert render(events=choose+';'+tap(342,476)+';'+tap(342,240))[0]['banner_draft'][0]==0
-    assert not config.exists()
-    # Cancel leaves storage untouched; final Save alone commits the complete layered state.
-    render(events=none+';'+tap(180,1098));assert not config.exists()
-    info,_=render(events=choose+';'+tap(500,1098));assert info['quote_settings_committed'] and info['route']==0
+    info,_=render(events=choose+';'+off+';'+cancel)
+    assert info['route']==0 and not config.exists()
+    assert render(events=choose+';t,612,417,520,417')[0]['route']==-1 and not config.exists()
+    info,_=render(events=choose+';'+save)
+    assert info['quote_settings_committed'] and info['route']==0
     assert config.exists() and banner(render('baseline-home')[1])==banner(all_on)
-    saved=config.read_bytes();render(events=off+';'+tap(180,1098));assert config.read_bytes()==saved
+    saved=config.read_bytes()
+    render(events=off+';'+cancel)
+    assert config.read_bytes()==saved
     if os.getenv('BANNER_LAYER_TEST') == '1':
         # Fresh renderer processes model cache reuse across deep wake.
         caches = [card/'.readpico'/f'banner-{kind}-v1.bin' for kind in ('background','text')]
@@ -115,7 +137,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
 
         fmt = '<IH6B192s160s288sH2x'
         values = list(struct.unpack(fmt, saved))
-        values[1] = values[-1] = 70  # Date and quote overlap deliberately.
+        values[1] = values[-1] = 70  # Exercise the quote height while ignoring the old date coordinate.
         config.write_bytes(struct.pack(fmt, *values))
         assert banner(render('baseline-home')[1]) == banner(render()[1])
         aligned = signatures()
@@ -155,13 +177,12 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     new_folder=card/'pictures/banner pic';new_folder.mkdir(parents=True)
     (new_folder/'new.png').write_bytes(png(684,300,187))
     assert banner(render('baseline-home')[1])==banner(all_on) and config.read_bytes()==saved
-    moved_picker,_=render(events=picker)
-    assert [path for path in moved_picker['banner_items'] if path]==['/sdcard/banner pic','/sdcard/pictures/banner pic/new.png']
-    legacy_picker,_=render(events=picker+';'+choose_tile(0))
-    assert '/sdcard/banner pic/dark.png' in legacy_picker['banner_items']
-    chosen,_=render(events=picker+';'+choose_tile(1))
+    moved_picker,_=render()
+    assert moved_picker['banner_draft'][6:8]==[2,2]
+    assert moved_picker['banner_items'][:2]==['','/sdcard/pictures/banner pic/new.png']
+    chosen,_=render(events=choose_tile(1))
     assert chosen['settings_page']==21 and config.read_bytes()==saved
-    (card/'banner pic/dark.png').unlink();info,missing=render('baseline-home');assert info['route']==-1 and banner(missing)==banner(initial)
+    (card/'banner pic/dark.png').unlink();info,missing=render('baseline-home');assert info['route']==-1 and banner(missing)!=banner(all_on) and tone(missing,50,160)==15
     # The quote can move across the full banner; actual ink remains within both bounds.
     current=list(struct.unpack('<IH6B192s160s288sH2x',saved));current[2]=0;current[3]=0
     for y in (0,296):
@@ -170,7 +191,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
         assert ys and min(ys)>=58 and max(ys)<BANNER_BOTTOM-2
         assert min(ys)<=62 if y==0 else max(ys)>=BANNER_BOTTOM-7
         before=info['banner_draft'][12]
-        info,_=render(events=tap(648 if y==0 else 216,1016));after=info['banner_draft'][12]
+        info,_=render(events=text_tab+';'+tap(615 if y==0 else 471,948));after=info['banner_draft'][12]
         assert after>before if y==0 else after<before
     # Explicit breaks are preserved in four actual lines at a fitting size, with exact Home/preview output.
     current=list(struct.unpack('<IH6B192s160s288sH2x',saved));current[2]=0;current[3]=0;current[4]=48;current[8]=b'one\ntwo\nthree\nfour';current[-1]=2
@@ -186,18 +207,89 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     for mode in (0,1):
         old[2]=mode;old[3]=0;old[-1]=b'/sdcard/banner pic/\xe5\xb1\xb1\xe6\xb0\xb4\xe7\xa4\xba\xe4\xbe\x8b.png'
         blob=struct.pack('<IH6B192s160s288s',*old);config.write_bytes(blob)
-        info,_=render();assert info['banner_draft'][11]==(not mode) and info['banner_draft'][1]==(not mode) and config.read_bytes()==blob
-    # Both localized footer capsules share the same width at every system text size.
+        info,_=render();assert info['banner_draft'][11]==(not mode) and info['banner_draft'][1]==0 and config.read_bytes()==blob
+    # The toolbar and final text row stay separate at every size in English.
+    config.write_bytes(saved)
     language=out/'nvs/read_pico/language';language.parent.mkdir(parents=True,exist_ok=True);language.write_bytes(b'\x01')
     for index in range(4):
         render('settings-5',tap(108+156*index,300))
-        info,frame=render();assert info['system_language']==1
-        left=[x for x in range(60,342) if tone(frame,x,1098)<8]
-        right=[x for x in range(342,624) if tone(frame,x,1098)<8]
-        assert left and right and max(left)-min(left)==max(right)-min(right)
-        assert max(left)<min(right)-16
+        info,frame=render(events=text_tab)
+        assert info['system_language']==1 and info['banner_draft'][5]==1
+        assert tone(frame,532,417)<8 and tone(frame,608,425)<8
+        for x in (473,545,617):
+            assert tone(frame,x,948+25)<15 and tone(frame,x-31,948+30)==15
     # 读取坏快照后保存按钮不能把临时默认值写回。/ Failed snapshot load must never save temporary defaults.
     config.write_bytes(b'broken snapshot')
-    info,_=render(events=tap(480,1098))
-    assert not info.get('quote_committed',False) and config.read_bytes()==b'broken snapshot'
-    print('PASS: Banner thumbnail grid, placeholders, selection outline, paging, folders, layered preview, Save/Cancel, missing-image fallback and v1 migration.')
+    info,_=render(events=save)
+    assert not info['quote_settings_committed'] and config.read_bytes()==b'broken snapshot'
+    # Both slots can hold banners. Editing and saving B leaves every byte of A untouched.
+    config.write_bytes(saved)
+    render('settings-46',tap(340,244))
+    home,_=render('baseline-home')
+    assert home['home_widgets']==[0,0]
+    assert render('baseline-home','l,340,200,340,200')[0]['home_quote_slot']==0
+    assert render('baseline-home','l,340,520,340,520')[0]['home_quote_slot']==1
+    assert render('settings-21','k,1,0,0,0')[0]['route']==0
+    assert render('settings-47',off+';'+cancel)[0]['route']==0
+    assert not (out/'nvs/if_content/banner_b').exists()
+    info,_=render('settings-47',choose_tile(1)+';'+save)
+    assert info['quote_settings_committed'] and info['banner_slot']==1 and config.read_bytes()==saved
+    assert (out/'nvs/if_content/banner_b').is_file()
+    assert render('settings-47')[0]['banner_image'].endswith('/new.png')
+    assert render('settings-21')[0]['banner_image'].endswith('/dark.png')
+
+    # The aspect boundaries are inclusive. Black bands outside each centered crop disappear
+    # in both the thumbnail and the actual preview.
+    (new_folder/'tall.png').write_bytes(png(150,100,lambda x,y:170 if 12<=y<88 else 0))
+    (new_folder/'wide.png').write_bytes(png(300,100,lambda x,y:170 if 36<=x<264 else 0))
+    (new_folder/'taller.png').write_bytes(png(149,100,170))
+    (new_folder/'wider.png').write_bytes(png(301,100,170))
+    jpeg=base64.b64decode(
+        '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwg'
+        'JC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAwAGABAREA/8QAFQABAQAAAAAAAAAAAAAA'
+        'AAAAAAX/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKAAAAAAAAAAAAAAAAAAAAAAAAP/2Q==')
+    app_segment=b'\xff\xef'+struct.pack('!H',24002)+bytes(24000)
+    (new_folder/'large-header.jpeg').write_bytes(jpeg[:2]+app_segment*3+jpeg[2:])
+    gallery,frame=render()
+    assert {Path(p).name for p in gallery['banner_items'] if p}=={'new.png','tall.png','wide.png','large-header.jpeg'}
+    for name in ('wide.png','tall.png','large-header.jpeg'):
+        i=next(i for i,p in enumerate(gallery['banner_items']) if p.endswith('/'+name))
+        cx,top=tile(i)
+        assert all(5<=tone(frame,xx,yy)<=13 for xx in (cx-70,cx,cx+70) for yy in (top+13,top+75))
+        chosen,cropped=render(events=choose_tile(i)+';'+off)
+        assert chosen['banner_image'].endswith('/'+name)
+        assert all(5<=tone(cropped,x,y)<=13 for x in (12,342,605) for y in (66,216,360))
+    for low,high in ((978,1010),(1010,1042)):
+        assert any(tone(frame,x,y)<15 for y in range(low,high) for x in range(36,620))
+
+    render('settings-45',tap(340,524))
+    render('settings-46',tap(340,524))
+    assert render('baseline-home')[0]['home_widgets']==[2,2]
+    hold_calendar='l,340,520,340,520'
+    render('baseline-home',hold_calendar+';'+tap(570,999))
+    assert (out/'nvs/if_content/home_week_b').read_bytes()==b'\x01'
+    assert not (out/'nvs/if_content/home_week_a').exists()
+    # August spans six weeks with either first weekday. Only B's right grid changes.
+    env['PICO_SIM_HOME_DAY']=str((date(2026,8,31)-date(1970,1,1)).days)
+    _,with_lunar=render('baseline-home')
+    assert all(any(tone(with_lunar,x,y)<8 for x in range(205,638)
+                   for y in range(57+376+row*40,57+376+(row+1)*40)) for row in range(6))
+    week_sunday=tap(570,999)
+    lunar_off=tap(570,1080)
+    close_calendar=tap(628,930)
+    _,without_lunar=render('baseline-home',hold_calendar+';'+week_sunday+';'+lunar_off+';'+close_calendar)
+    assert (out/'nvs/if_content/home_lunar_b').read_bytes()==b'\x01'
+    assert not (out/'nvs/if_content/home_lunar_a').exists()
+    assert banner(with_lunar)==banner(without_lunar)
+    assert all(with_lunar[y*342:y*342+96]==without_lunar[y*342:y*342+96] for y in range(376,696))
+    lunar_line_x=range(268,322)
+    lunar_line_y=range(376+57+40+28,376+57+40+36)
+    assert any(tone(with_lunar,x,y)<15 for x in lunar_line_x for y in lunar_line_y)
+    assert all(tone(without_lunar,x,y)==15 for x in lunar_line_x for y in lunar_line_y)
+    assert render('baseline-home')[1]==without_lunar
+    render('baseline-home',hold_calendar+';'+tap(420,1080))
+    assert render('baseline-home')[1]==with_lunar
+    render('baseline-home',hold_calendar+';r,410,1080,565,1080;a,565,999,410,999;'+close_calendar)
+    assert (out/'nvs/if_content/home_lunar_b').read_bytes()==b'\x01'
+    assert (out/'nvs/if_content/home_week_b').read_bytes()==b'\x00'
+    print('PASS: Banner previews and return routes; calendar six-week layout and per-slot lunar visibility.')

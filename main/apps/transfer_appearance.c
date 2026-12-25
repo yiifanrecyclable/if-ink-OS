@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
- * 中文：只在UI任务验证网页草稿；动态日期与文字独立保存，不推屏、不操作阅读数据。
- * English: Validate web drafts on the UI task; keep date/text independent, without presenting or altering reading data.
+ * 中文：在 UI 任务验证网页草稿并保存首页组件及壁纸，不推屏、不操作阅读数据。
+ * English: Validate web drafts and save Home widgets and wallpaper on the UI task without presenting or altering reading data.
  */
 #include "transfer_appearance.h"
 #include "content_library.h"
@@ -9,7 +9,6 @@
 #include "ui_wallpaper.h"
 #include "ui_kit.h"
 #include "book_cover.h"
-#include "book_reading_stats.h"
 #include "ttf_font.h"
 #include "../font/font_path_policy.h"
 #include "cJSON.h"
@@ -81,12 +80,10 @@ static esp_err_t response(read_pico_transfer_editor_reply_t *out,int status,cons
     char *text=cJSON_PrintUnformatted(root);cJSON_Delete(root);
     out->status=status;out->data=(uint8_t*)text;out->size=text?strlen(text):0;return text?ESP_OK:ESP_ERR_NO_MEM;
 }
-static void revision(const content_banner_config_t *cfg,char value[9]){
-    uint32_t hash=2166136261u;
-    const uint8_t *bytes=(const uint8_t*)cfg;
-    for(size_t i=0;i<sizeof(*cfg);++i)hash=(hash^bytes[i])*16777619u;
-    for(const char *p=app_settings_wallpaper_path();*p;++p)hash=(hash^(uint8_t)*p)*16777619u;
-    snprintf(value,9,"%08lx",(unsigned long)hash);
+static uint32_t revision_bytes(uint32_t hash,const void *data,size_t size){
+    const uint8_t *bytes=data;
+    for(size_t i=0;i<size;++i)hash=(hash^bytes[i])*16777619u;
+    return hash;
 }
 static bool safe_asset(const char *path){
     if(strncmp(path,"/sdcard/",8)||!path[8]||strlen(path)>238)return false;
@@ -116,27 +113,50 @@ static bool font_usable(const content_banner_config_t *cfg){
     if(ttf_font_open(saved)!=ESP_OK)ttf_font_open_builtin();
     ttf_set_weight(weight);return ok;
 }
-static void date_now(uint32_t *day,bool *valid){uint32_t days[30];*valid=book_reading_recent_days(days,day);}
 static cJSON *banner_json(const content_banner_config_t *cfg){
     cJSON *o=cJSON_CreateObject();if(!o)return NULL;
     cJSON_AddBoolToObject(o,"background",cfg->mode);cJSON_AddStringToObject(o,"image",cfg->image);
-    cJSON_AddBoolToObject(o,"show_date",cfg->show_date);cJSON_AddNumberToObject(o,"date_y",cfg->date_y);
     cJSON_AddBoolToObject(o,"show_text",cfg->show_text);cJSON_AddStringToObject(o,"text",cfg->text);
     cJSON_AddStringToObject(o,"font",cfg->font);cJSON_AddNumberToObject(o,"size",cfg->quote_px);
     cJSON_AddNumberToObject(o,"align",cfg->align);cJSON_AddNumberToObject(o,"valign",cfg->valign);cJSON_AddNumberToObject(o,"text_y",cfg->text_y);
     return o;
 }
+static bool snapshot(cJSON *widgets,char rev[9]){
+    const char *wallpaper=app_settings_wallpaper_path();
+    uint32_t hash=revision_bytes(2166136261u,wallpaper,strlen(wallpaper));
+    for(unsigned slot=0;slot<HOME_WIDGET_SLOT_COUNT;++slot){
+        content_banner_config_t banner;
+        if(content_widget_banner_load_checked(slot,&banner)!=ESP_OK)return false;
+        uint8_t kind=content_home_widget(slot), target=content_home_widget_target(slot);
+        bool sunday=content_home_calendar_sunday(slot), lunar=content_home_calendar_show_lunar(slot);
+        uint8_t preferences[]={kind,target,sunday,lunar};
+        hash=revision_bytes(hash,preferences,sizeof(preferences));
+        hash=revision_bytes(hash,&banner,sizeof(banner));
+        if(widgets){
+            cJSON *widget=cJSON_CreateObject(),*cfg=banner_json(&banner);
+            if(!widget||!cfg){cJSON_Delete(widget);cJSON_Delete(cfg);return false;}
+            cJSON_AddNumberToObject(widget,"kind",kind);
+            cJSON_AddNumberToObject(widget,"target",target);
+            cJSON_AddBoolToObject(widget,"sunday",sunday);
+            cJSON_AddBoolToObject(widget,"show_lunar",lunar);
+            cJSON_AddNumberToObject(widget,"text_y",ui_banner_text_y(&banner));
+            cJSON_AddItemToObject(widget,"banner",cfg);
+            cJSON_AddItemToArray(widgets,widget);
+        }
+    }
+    snprintf(rev,9,"%08lx",(unsigned long)hash);
+    return true;
+}
 static esp_err_t settings_reply(read_pico_transfer_editor_reply_t *out){
-    content_banner_config_t cfg;if(content_banner_load_checked(&cfg)!=ESP_OK)return response(out,500,"设置读取失败，请重试");
-    char rev[9],date[160];revision(&cfg,rev);
-    uint32_t day=0;bool valid=false;date_now(&day,&valid);ui_banner_date_line(day,valid,date,sizeof(date));
-    cJSON *o=cJSON_CreateObject(),*fonts=cJSON_CreateArray();if(!o||!fonts){cJSON_Delete(o);cJSON_Delete(fonts);return ESP_ERR_NO_MEM;}
+    char rev[9];
+    cJSON *o=cJSON_CreateObject();if(!o)return ESP_ERR_NO_MEM;
+    cJSON *widgets=cJSON_AddArrayToObject(o,"widgets"),*fonts=cJSON_AddArrayToObject(o,"fonts");
+    if(!widgets||!fonts||!snapshot(widgets,rev)){
+        cJSON_Delete(o);return response(out,500,"设置读取失败，请重试");
+    }
     cJSON_AddBoolToObject(o,"ok",true);cJSON_AddStringToObject(o,"revision",rev);
-    cJSON_AddItemToObject(o,"banner",banner_json(&cfg));cJSON_AddStringToObject(o,"wallpaper",app_settings_wallpaper_path());
-    cJSON_AddStringToObject(o,"date",date);cJSON_AddNumberToObject(o,"date_y",cfg.date_y==CONTENT_BANNER_DATE_AUTO?ui_banner_default_date_y(cfg.quote_px):cfg.date_y);
-    cJSON_AddNumberToObject(o,"text_y",ui_banner_text_y(&cfg));
-    cJSON_AddNumberToObject(o,"date_size",ui_banner_positions_size(date,cfg.quote_px).date_px);
-    cJSON_AddItemToObject(o,"fonts",fonts);DIR *dir=opendir("/sdcard/fonts");struct dirent *e;unsigned count=0;
+    cJSON_AddStringToObject(o,"wallpaper",app_settings_wallpaper_path());
+    DIR *dir=opendir("/sdcard/fonts");struct dirent *e;unsigned count=0;
     while(dir&&count<128&&(e=readdir(dir))){
         const char *ext=strrchr(e->d_name,'.');char path[160];struct stat st;
         if(!ext||strcasecmp(ext,".ttf")||
@@ -159,18 +179,45 @@ static bool unique_keys(const cJSON *o){
     return true;
 }
 static bool draft(const cJSON *o,content_banner_config_t *cfg){
-    memset(cfg,0,sizeof(*cfg));cfg->version=3;unsigned size,align,valign,date,text;
-    if(!boolean(o,"background",&cfg->mode)||!boolean(o,"show_date",&cfg->show_date)||!boolean(o,"show_text",&cfg->show_text)||
+    memset(cfg,0,sizeof(*cfg));cfg->version=3;unsigned size,align,valign,text;
+    if(!boolean(o,"background",&cfg->mode)||!boolean(o,"show_text",&cfg->show_text)||
        !string(o,"image",cfg->image,sizeof(cfg->image))||!string(o,"font",cfg->font,sizeof(cfg->font))||!string(o,"text",cfg->text,sizeof(cfg->text))||
-       !number(o,"size",120,&size)||!number(o,"align",3,&align)||!number(o,"valign",2,&valign)||!number(o,"date_y",65535,&date)||!number(o,"text_y",65535,&text))return false;
-    cfg->quote_px=size;cfg->align=align;cfg->valign=valign;cfg->date_y=date;cfg->text_y=text;return content_banner_valid(cfg);
+       !number(o,"size",120,&size)||!number(o,"align",3,&align)||!number(o,"valign",2,&valign)||!number(o,"text_y",65535,&text))return false;
+    cfg->quote_px=size;cfg->align=align;cfg->valign=valign;cfg->date_y=CONTENT_BANNER_DATE_AUTO;cfg->text_y=text;return content_banner_valid(cfg);
 }
 bool transfer_appearance_path_writable(const char *path){
     if(app_font_path_protected(path))return false;
-    content_banner_config_t cfg;if(content_banner_load_checked(&cfg)!=ESP_OK)return false;
-    const char *assets[]={cfg.mode?cfg.image:"",cfg.show_text?cfg.font:""};size_t n=strlen(path);
-    for(unsigned i=0;i<2;++i)if(assets[i][0]&&!strncasecmp(path,assets[i],n)&&(!assets[i][n]||assets[i][n]=='/'))return false;
+    size_t n=strlen(path);
+    for(unsigned slot=0;slot<HOME_WIDGET_SLOT_COUNT;++slot) {
+        content_banner_config_t cfg;
+        if(content_widget_banner_load_checked(slot,&cfg)!=ESP_OK)return false;
+        const char *assets[]={cfg.mode?cfg.image:"",cfg.show_text?cfg.font:""};
+        for(unsigned i=0;i<2;++i)if(assets[i][0]&&!strncasecmp(path,assets[i],n)&&(!assets[i][n]||assets[i][n]=='/'))return false;
+    }
     return true;
+}
+static esp_err_t widget_edit(const cJSON *o,unsigned slot,read_pico_transfer_editor_reply_t *out,
+    read_pico_transfer_cancel_fn cancelled,void *context){
+    char setting[16];
+    if(!string(o,"setting",setting,sizeof(setting)))return response(out,400,"组件设置无效");
+    if(cancelled&&cancelled(context))return response(out,503,"操作已取消，请重新读取设置核实");
+
+    unsigned value;
+    uint8_t flag;
+    esp_err_t result;
+    if(!strcmp(setting,"kind")&&number(o,"value",HOME_WIDGET_COUNT-1,&value))
+        result=content_home_widget_set(slot,(home_widget_t)value);
+    else if(!strcmp(setting,"sunday")&&boolean(o,"value",&flag))
+        result=content_home_calendar_set_sunday(slot,flag);
+    else if(!strcmp(setting,"show_lunar")&&boolean(o,"value",&flag))
+        result=content_home_calendar_set_show_lunar(slot,flag);
+    else if(!strcmp(setting,"target")&&number(o,"value",CONTENT_READING_TARGET_MAX,&value)&&content_reading_target_valid(value))
+        result=content_home_widget_target_set(slot,value);
+    else
+        return response(out,400,"组件设置无效");
+    if(result!=ESP_OK)return response(out,500,"保存失败，请重新读取设置核实");
+    out->changed=true;
+    return settings_reply(out);
 }
 // GET不得继承编辑/同步分支的临时配置栈帧。/ GET must not inherit the edit/sync branch's temporary configuration frame.
 static __attribute__((noinline)) esp_err_t appearance_edit(const char *op,const char *body,read_pico_transfer_editor_reply_t *out,
@@ -186,9 +233,8 @@ static __attribute__((noinline)) esp_err_t appearance_edit(const char *op,const 
         cJSON *reply=cJSON_CreateObject();cJSON_AddStringToObject(reply,"path",found?path:"");
         out->data=(uint8_t*)cJSON_PrintUnformatted(reply);cJSON_Delete(reply);out->status=200;out->size=out->data?strlen((char*)out->data):0;return out->data?ESP_OK:ESP_ERR_NO_MEM;
     }
-    content_banner_config_t current;
-    if(content_banner_load_checked(&current)!=ESP_OK){cJSON_Delete(o);return response(out,500,"设置读取失败，请重试");}
-    char rev[9],sent[9];revision(&current,rev);
+    char rev[9],sent[9];
+    if(!snapshot(NULL,rev)){cJSON_Delete(o);return response(out,500,"设置读取失败，请重试");}
     if(!string(o,"revision",sent,sizeof(sent))||strcmp(sent,rev)){cJSON_Delete(o);return response(out,409,"设备设置已经变化，请重新读取后再编辑");}
     if(!strcmp(op,"wallpaper")){
         char path[288];bool valid=string(o,"path",path,sizeof(path))&&readable_image(path);cJSON_Delete(o);
@@ -203,19 +249,36 @@ static __attribute__((noinline)) esp_err_t appearance_edit(const char *op,const 
         if(strcmp(app_settings_wallpaper_path(),path))return response(out,500,"保存结果未确认，请重新读取设置核实");
         out->changed=true;return settings_reply(out);
     }
+    unsigned slot;
+    if(!number(o,"slot",HOME_WIDGET_SLOT_COUNT-1,&slot)){
+        cJSON_Delete(o);return response(out,400,"请选择首页组件 A 或 B");
+    }
+    if(!strcmp(op,"widget")){
+        esp_err_t result=widget_edit(o,slot,out,cancelled,context);cJSON_Delete(o);return result;
+    }
+    bool preview=!strcmp(op,"preview");
+    if(!preview&&strcmp(op,"banner")){cJSON_Delete(o);return response(out,400,"不支持的操作");}
     char font_name[96]={0};uint8_t sync_font=0;
     (void)string(o,"font_name",font_name,sizeof(font_name));(void)boolean(o,"sync_font",&sync_font);
     content_banner_config_t cfg;bool valid=draft(o,&cfg);cJSON_Delete(o);
     if(!valid)return response(out,400,"请检查完整设置、文字长度、字号和位置");
     if(!font_usable(&cfg))return response(out,422,"所选字体无法读取或缺少当前文字，请更换字体");
-    if(cfg.mode&&!readable_image(cfg.image))return response(out,422,"背景图片无法读取、格式不支持或尺寸过大");
-    uint32_t day=0;bool have_date=false;date_now(&day,&have_date);uint8_t *pixels=NULL;bool fits=false;
-    if(!ui_banner_preview_config(&cfg,day,have_date,&pixels,&fits))return response(out,422,"背景图片或字体无法生成预览");
+    if(cfg.mode&&strcmp(cfg.image,CONTENT_BANNER_DEFAULT_IMAGE)){
+        if(!safe_asset(cfg.image))return response(out,422,"背景图片路径无效");
+        if(!ui_banner_image_candidate(cfg.image)){
+            // 识别同一个已保存的旧背景，让旧横幅仍可编辑文字。/ Keep text editing available for the same saved legacy image.
+            content_banner_config_t current;
+            if(content_widget_banner_load_checked(slot,&current)!=ESP_OK||
+               strcmp(current.image,cfg.image)||!readable_image(cfg.image))
+                return response(out,422,"背景图需可读取、横宽比在 3:2 至 3:1 之间，且文件不超过 2 MB");
+        }
+    }
+    uint8_t *pixels=NULL;bool fits=false;
+    if(!ui_banner_preview_config(&cfg,0,false,&pixels,&fits))return response(out,422,"背景图片或字体无法生成预览");
     if(!fits){free(pixels);return response(out,422,"文字超过四行或高度，请缩小字号或缩短内容");}
     if(cancelled&&cancelled(context)){free(pixels);return response(out,503,"操作已取消，请重新读取设置核实");}
-    if(!strcmp(op,"preview")){out->status=200;out->pixels=true;out->data=pixels;out->size=(size_t)UI_LOCK_WIDTH*UI_HOME_MODULE_HEIGHT/2;return ESP_OK;}
+    if(preview){out->status=200;out->pixels=true;out->data=pixels;out->size=(size_t)UI_LOCK_WIDTH*UI_HOME_MODULE_HEIGHT/2;return ESP_OK;}
     free(pixels);
-    if(strcmp(op,"banner"))return response(out,400,"不支持的操作");
     if(staged_font(cfg.font)){
         if(!sync_font)return response(out,422,"请确认将字体同步至fonts文件夹");
         char installed[sizeof(cfg.font)];
@@ -223,11 +286,11 @@ static __attribute__((noinline)) esp_err_t appearance_edit(const char *op,const 
         snprintf(cfg.font,sizeof(cfg.font),"%s",installed);
     }
     if(cancelled&&cancelled(context))return response(out,503,"操作已取消，请重新读取设置核实");
-    if(content_banner_save(&cfg)!=ESP_OK){
+    if(content_widget_banner_save(slot,&cfg)!=ESP_OK){
         return response(out,500,"保存失败，请重新读取设置核实");
     }
     content_banner_config_t saved;
-    if(content_banner_load_checked(&saved)!=ESP_OK||memcmp(&saved,&cfg,sizeof(cfg)))return response(out,500,"保存结果未确认，请重新读取设置核实");
+    if(content_widget_banner_load_checked(slot,&saved)!=ESP_OK||memcmp(&saved,&cfg,sizeof(cfg)))return response(out,500,"保存结果未确认，请重新读取设置核实");
     out->changed=true;return settings_reply(out);
 }
 esp_err_t transfer_appearance_dispatch(const char *op,const char *body,read_pico_transfer_editor_reply_t *out,

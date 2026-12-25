@@ -31,6 +31,7 @@ SCAN_DIRS = [
     ROOT / "components/sy7636a",
     ROOT / "components/sc7a20h",
     ROOT / "components/read_pico",
+    ROOT / "components/read_pico_media_paths.h",
     ROOT / "components/read_pico_pmu",
     ROOT / "components/pico_weread",
 ]

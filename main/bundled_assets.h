@@ -3,5 +3,9 @@
  * English: Install optional bundled artwork when media is ready; never alter preferences.
  */
 #pragma once
+#include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 esp_err_t bundled_assets_install(void);
+/// 返回内建横幅 PNG，调用方释放。/ Return the bundled banner PNG, owned by the caller.
+uint8_t *bundled_banner_png(size_t *size);

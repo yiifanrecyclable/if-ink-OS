@@ -290,7 +290,8 @@ class Preview:
             if route==3 and info.get('cloud_settings_requested'):
                 target='settings-20';self.state['open_cloud_config']=True
             if route==3 and info.get('onedrive_settings_requested'):target='settings-36'
-            if route==3 and info.get('home_quote_requested'):target='home-quote'
+            if route==3 and info.get('home_quote_requested'):
+                target='home-quote-b' if info.get('home_quote_slot')==1 else 'home-quote'
             if route==3 and info.get('dictionary_setup',[0,0])[1]:target='settings-34'
             if route==6 and not self.cloud.snapshot()['busy']:self.cloud.start()
             if route == 1 and info.get('book_path'):
@@ -344,11 +345,13 @@ class Preview:
         if native.startswith('settings-') and info.get('cloud_command')==5:self.state['message']='请使用页面下方的坚果云连接配置。';self.state['open_cloud_config']=True
         if info.get('settings_page', -1) >= 0:
             self.state['screen'] = next((v["id"] for v in VIEWS.values() if v["native"]==f"settings-{info['settings_page']}"),"settings-0")
+            if info['settings_page']==21 and info.get('banner_slot')==1:self.state['screen']='home-quote-b'
             if info['settings_page']==20:self.state['open_cloud_config']=True
         if info.get('cloud_backup_used') or info.get('quote_settings_committed') or info.get('markdown_committed'):
             self.state.update(events=[],root_view=None)
             self.replay_origin=None
         self.state['document_zoom']=info.get('document_zoom',False)
+        self.state['history_target_slider']=info.get('history_target_slider')
         self.state['image_top']=info.get('image_top',0)
         self.state['toc_count']=info.get('toc_count',0)
         self.state['document_image_ready']=info.get('document_image_ready',False)

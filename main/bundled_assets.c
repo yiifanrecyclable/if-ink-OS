@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -56,6 +57,20 @@ static esp_err_t install_asset(const char *directory,const char *target,const ch
     if (!lstat(target, &st)) { (void)unlink(part); return S_ISREG(st.st_mode) ? ESP_OK : ESP_ERR_INVALID_STATE; }
     if (errno != ENOENT || rename(part, target)) { (void)unlink(part); return ESP_FAIL; }
     return ESP_OK;
+}
+
+uint8_t *bundled_banner_png(size_t *size) {
+    *size=0;
+    uint8_t *data=malloc(BUNDLED_BANNER_SIZE);
+    if(!data)return NULL;
+    uLongf bytes=BUNDLED_BANNER_SIZE;
+    if(uncompress(data,&bytes,bundled_banner_z,sizeof(bundled_banner_z))!=Z_OK||
+       bytes!=BUNDLED_BANNER_SIZE||crc32(0,data,bytes)!=BUNDLED_BANNER_CRC){
+        free(data);
+        return NULL;
+    }
+    *size=bytes;
+    return data;
 }
 
 esp_err_t bundled_assets_install(void) {

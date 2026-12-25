@@ -20,6 +20,20 @@ esp_err_t document_store_validate(const char *staging_path);
 /// Import a staged WiFi MD through the same transaction; grayscale PNGs must already exist in attachments.
 esp_err_t document_store_import_local(const char *staging_path, const char *destination);
 esp_err_t document_store_scan(document_entry_t **entries, size_t *count);
+/// 启动路径可读取目录，未完成的同步或移动事务留给正常读取路径恢复。/ Startup can read the catalog while deferring interrupted sync or move recovery.
+bool document_store_prepare_ready(void);
+/// 可在目录项之间超时退出，调用方须释放未完成的清单。/ May time out between directory entries. The caller owns any partial list.
+esp_err_t document_store_scan_until(document_entry_t **entries, size_t *count, int64_t deadline_us);
+typedef struct document_store_cursor document_store_cursor_t;
+typedef struct {
+    esp_err_t (*append)(document_entry_t *entry, void *context);
+    void *context;
+} document_catalog_visitor_t;
+/// 可分段读取目录，返回 NOT_FINISHED 时在下一次空闲继续。/ Read the directory in slices, resuming on NOT_FINISHED.
+esp_err_t document_store_cursor_open(document_store_cursor_t **cursor);
+esp_err_t document_store_cursor_step(document_store_cursor_t *cursor, document_catalog_visitor_t *visitor,
+                                    int64_t deadline_us);
+void document_store_cursor_close(document_store_cursor_t *cursor);
 /// 只读文件属性和文档摘要。/ Read file attributes and document summary only.
 esp_err_t document_store_read_entry(const char *path, document_entry_t *entry);
 /// 文档入库变更代号，独立于图书清单。/ Document import revision, independent of the book catalog.

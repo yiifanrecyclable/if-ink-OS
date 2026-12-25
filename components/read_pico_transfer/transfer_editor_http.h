@@ -65,7 +65,7 @@ static esp_err_t editor_handler(httpd_req_t *req){
         char query[64]={0};
         if(httpd_req_get_url_query_str(req,query,sizeof(query))!=ESP_OK||
             httpd_query_key_value(query,"op",job->operation,sizeof(job->operation))!=ESP_OK||
-            (strcmp(job->operation,"preview")&&strcmp(job->operation,"banner")&&strcmp(job->operation,"wallpaper")&&strcmp(job->operation,"font-match")&&strcmp(job->operation,"font-release"))||
+            (strcmp(job->operation,"preview")&&strcmp(job->operation,"banner")&&strcmp(job->operation,"widget")&&strcmp(job->operation,"wallpaper")&&strcmp(job->operation,"font-match")&&strcmp(job->operation,"font-release"))||
             !req->content_len||!recv_small_body(req,job->body,sizeof(job->body))){editor_release(job);return respond_error(req,400);}
     }
     portENTER_CRITICAL(&s_lock);bool queued=!s_stopping&&!job->cancelled;

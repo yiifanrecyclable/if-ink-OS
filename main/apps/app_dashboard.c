@@ -145,6 +145,7 @@ typedef enum { HOME_READY, HOME_RECENTS, HOME_BANNER, HOME_BOOKS } home_load_t;
 static home_load_t s_home_load;
 static bool s_home_prepared_once;
 static bool s_home_wake_banner;
+static unsigned s_home_banner_next;
 static int64_t s_home_next_ms;
 static bool s_books_cache_valid;
 static bool s_cached_sd_present;
@@ -683,86 +684,130 @@ static int home_heatmap_row_month(uint32_t end_day, int row) {
     return -1;
 }
 
-// 日期与热力图共用本地日快照；格言独立于状态栏签名，长按使用共用输入界面。
-// Date and heatmap share the local day snapshot; the independent quote opens the common editor on hold.
-static uint8_t *s_quote_bitmap;
-// 仅复用本次介质会话的最终Banner，不缓存阅读记录或进度。
-// Reuse only the final Banner in this media session, never history or progress.
+// 每个位置保留自己的横幅位图和配置。/ Each home slot owns its banner bitmap and settings.
 typedef struct {
     content_banner_config_t config;
-    uint32_t day, media_epoch;
-    bool day_valid, builtin_font;
+    uint32_t media_epoch;
     int weight, language;
-    char active_font[TTF_FONT_PATH_MAX], system_font[TTF_FONT_PATH_MAX];
+    bool builtin_font;
+    char font[TTF_FONT_PATH_MAX];
     struct { off_t size; time_t modified; } files[3];
 } home_banner_key_t;
-static home_banner_key_t s_quote_key;
-static bool s_quote_key_valid;
-static void clear_quote_bitmap(void){free(s_quote_bitmap);s_quote_bitmap=NULL;s_quote_key_valid=false;}
+static struct {
+    uint8_t *bitmap;
+    bool valid;
+    home_banner_key_t key;
+} s_home_banners[HOME_WIDGET_SLOT_COUNT];
+static home_widget_t s_home_widgets[HOME_WIDGET_SLOT_COUNT]={HOME_WIDGET_BANNER,HOME_WIDGET_READING};
+static content_banner_config_t s_home_banner_config[HOME_WIDGET_SLOT_COUNT];
+static uint8_t s_home_targets[HOME_WIDGET_SLOT_COUNT]={90,90};
+static bool s_home_calendar_sunday[HOME_WIDGET_SLOT_COUNT];
+static bool s_home_calendar_show_lunar[HOME_WIDGET_SLOT_COUNT];
+
+static int home_widget_top(unsigned slot) {
+    return UI_STATUS_HEIGHT+(int)slot*UI_HOME_MODULE_HEIGHT;
+}
+static home_geometry_t home_record_geometry(unsigned slot) {
+    home_geometry_t g=home_geometry();
+    const int shift=home_widget_top(slot)-HOME_RECORD_TOP;
+    g.week_y+=shift;
+    g.grid_y+=shift;
+    return g;
+}
+static void clear_home_banner(unsigned slot) {
+    free(s_home_banners[slot].bitmap);
+    s_home_banners[slot].bitmap=NULL;
+    s_home_banners[slot].valid=false;
+}
+static void clear_quote_bitmap(void) {
+    for(unsigned slot=0;slot<HOME_WIDGET_SLOT_COUNT;++slot)clear_home_banner(slot);
+}
+static void load_home_widgets(void) {
+    for(unsigned slot=0;slot<HOME_WIDGET_SLOT_COUNT;++slot){
+        s_home_widgets[slot]=content_home_widget(slot);
+        switch(s_home_widgets[slot]){
+        case HOME_WIDGET_BANNER: content_widget_banner_load(slot,&s_home_banner_config[slot]);break;
+        case HOME_WIDGET_READING: s_home_targets[slot]=content_home_widget_target(slot);break;
+        case HOME_WIDGET_CALENDAR:
+            s_home_calendar_sunday[slot]=content_home_calendar_sunday(slot);
+            s_home_calendar_show_lunar[slot]=content_home_calendar_show_lunar(slot);
+            break;
+        default: break;
+        }
+        if(s_home_widgets[slot]!=HOME_WIDGET_BANNER)clear_home_banner(slot);
+    }
+}
 static bool quote_bitmap_key(const content_banner_config_t *cfg,home_banner_key_t *key){
     memset(key,0,sizeof(*key));key->config=*cfg;
-    key->day=s_reading_end_day;key->day_valid=s_reading_days_valid;
     key->media_epoch=book_index_cache_epoch();key->weight=ttf_get_weight();
     key->language=app_settings_language();key->builtin_font=ttf_font_is_builtin();
-    ui_snprintf(key->active_font,sizeof(key->active_font),"%s",ttf_font_path());
-    ui_snprintf(key->system_font,sizeof(key->system_font),"%s",app_font_system_choice());
-    const char *paths[]={cfg->mode?cfg->image:"",cfg->show_text?cfg->font:"",key->builtin_font?"":key->active_font};
+    ui_snprintf(key->font,sizeof(key->font),"%s",ttf_font_path());
+    const char *paths[]={cfg->mode?cfg->image:"",cfg->show_text?cfg->font:"",key->builtin_font?"":key->font};
     for(unsigned i=0;i<3;++i){
         if(!paths[i][0])continue;
-        struct stat st;if(stat(paths[i],&st)||!S_ISREG(st.st_mode))return false;
+        struct stat st;
+        if(stat(paths[i],&st)||!S_ISREG(st.st_mode)){
+            if(i==0&&!strcmp(paths[i],CONTENT_BANNER_DEFAULT_IMAGE))continue;
+            return false;
+        }
         key->files[i].size=st.st_size;key->files[i].modified=st.st_mtime;
     }
     return true;
 }
-static void prepare_quote_bitmap(void){
-    SHELF_PERF_SCOPE(banner_perf,SP_HOME_BANNER,0,0);
-    bool fits;content_banner_config_t cfg;content_banner_load(&cfg);
-    home_banner_key_t key;bool reusable=quote_bitmap_key(&cfg,&key);
-    if(reusable&&s_quote_key_valid&&s_quote_bitmap&&!memcmp(&key,&s_quote_key,sizeof(key))){banner_perf.b=1;return;}
-    clear_quote_bitmap();
+static void prepare_banner(unsigned slot) {
+    SHELF_PERF_SCOPE(banner_perf,SP_HOME_BANNER,(int)slot,0);
+    const content_banner_config_t *cfg=&s_home_banner_config[slot];
+    home_banner_key_t key;
+    bool reusable=quote_bitmap_key(cfg,&key);
+    if(reusable&&s_home_banners[slot].valid&&s_home_banners[slot].bitmap&&
+       !memcmp(&key,&s_home_banners[slot].key,sizeof(key))){banner_perf.b=1;return;}
+    clear_home_banner(slot);
+    bool fits;
 #ifdef IFINK_BANNER_LAYER_TEST
-    int layer_hits = 0;
-    if (reusable && ui_banner_home_layers(&cfg, s_reading_end_day, s_reading_days_valid,
-                                        &s_quote_bitmap, &layer_hits)) {
-        s_quote_key = key;
-        s_quote_key_valid = true;
-        banner_perf.b = 4 + layer_hits;
+    int layer_hits=0;
+    if(reusable&&!(s_home_widgets[0]==HOME_WIDGET_BANNER&&s_home_widgets[1]==HOME_WIDGET_BANNER)&&
+       ui_banner_home_layers(cfg,0,false,&s_home_banners[slot].bitmap,&layer_hits)){
+        s_home_banners[slot].key=key;s_home_banners[slot].valid=true;
+        banner_perf.b=4+layer_hits;
         return;
     }
 #endif
-    if(ui_banner_preview_config(&cfg,s_reading_end_day,s_reading_days_valid,&s_quote_bitmap,&fits)){
-        if(reusable){s_quote_key=key;s_quote_key_valid=true;}
-    }else{
-        // 降级图或分配失败不能成为长期命中，下一次进入必须重试。
-        // Retry fallback/failed images on next entry instead of caching a degraded result.
-        banner_perf.b=2;cfg.mode=0;
-        (void)ui_banner_preview_config(&cfg,s_reading_end_day,s_reading_days_valid,&s_quote_bitmap,&fits);
+    if(ui_banner_preview_config(cfg,0,false,&s_home_banners[slot].bitmap,&fits)) {
+        if(reusable){s_home_banners[slot].key=key;s_home_banners[slot].valid=true;}
+    } else {
+        // 图片缺失时仍显示格言，并在卡重新挂载时重试。/ Keep the quote on missing artwork and retry on media recovery.
+        banner_perf.b=2;
+        content_banner_config_t fallback=*cfg;
+        fallback.mode=0;
+        (void)ui_banner_preview_config(&fallback,0,false,&s_home_banners[slot].bitmap,&fits);
     }
 }
-static void draw_home_banner(uint8_t *fb) {
-    SHELF_PERF_SCOPE(banner_paint,SP_HOME_BANNER_PAINT,0,0);
-    if(s_quote_bitmap && (s_home_load == HOME_READY || s_home_wake_banner)){
-        ui_bitmap_draw(fb,(EpdRect){0,UI_STATUS_HEIGHT,UI_LOCK_WIDTH,UI_HOME_MODULE_HEIGHT},s_quote_bitmap);
+static void prepare_quote_bitmap(void){
+    for(unsigned slot=0;slot<HOME_WIDGET_SLOT_COUNT;++slot)
+        if(s_home_widgets[slot]==HOME_WIDGET_BANNER)prepare_banner(slot);
+}
+static void draw_home_banner(uint8_t *fb,unsigned slot) {
+    SHELF_PERF_SCOPE(banner_paint,SP_HOME_BANNER_PAINT,(int)slot,0);
+    const int top=home_widget_top(slot);
+    if(s_home_banners[slot].bitmap && (s_home_load==HOME_READY || s_home_wake_banner)){
+        ui_bitmap_draw(fb,(EpdRect){0,top,UI_LOCK_WIDTH,UI_HOME_MODULE_HEIGHT},s_home_banners[slot].bitmap);
         return;
     }
-    char date[160];ui_banner_date_line(s_reading_end_day,s_reading_days_valid,date,sizeof(date));
-    content_banner_config_t cfg;content_banner_load(&cfg);
-    ui_banner_positions_t p=ui_banner_positions(date);p.quote_align=cfg.align;p.quote_valign=cfg.valign;
-    if(cfg.date_y!=CONTENT_BANNER_DATE_AUTO)p.date_top=UI_STATUS_HEIGHT+cfg.date_y;
-    if(cfg.show_date)ui_text_fixed_ink_top(fb,342,p.date_top,p.date_px,date,EPD_DRAW_ALIGN_CENTER);
-    if(cfg.text_y!=CONTENT_BANNER_TEXT_AUTO){p.quote_top=UI_STATUS_HEIGHT+cfg.text_y;p.free_y=true;}
-    if(cfg.show_text)ui_banner_quote_draw(fb,cfg.text,false,p);
+    ui_banner_widget_text(fb,&s_home_banner_config[slot],top);
 }
 
+#include "home_calendar_ui.h"
 #include "dashboard_history_ui.h"
 
 static void home_exit(app_ctx_t *ctx) {
 #ifdef IFINK_NAV_HEATMAP_WHITE
-    if (!s_history_open && s_reading_days_valid &&
+    if (!s_history_open && s_calendar_editor<0 && s_reading_days_valid &&
         !ui_standard_font_visible(STANDARD_FONT_HOME) && !ui_standard_font_visible(STANDARD_DICTIONARY_HOME)) {
-        const home_geometry_t g = home_geometry();
-        display_capture_home_heatmap(ctx->hl, home_heatmap_cell(g, 0, 0), g.col_step, g.row_step,
-                                    HOME_HEAT_COLS, HOME_HEAT_ROWS);
+        for(unsigned slot=0;slot<HOME_WIDGET_SLOT_COUNT;++slot)if(s_home_widgets[slot]==HOME_WIDGET_READING) {
+            const home_geometry_t g=home_record_geometry(slot);
+            display_capture_home_heatmap(ctx->hl,home_heatmap_cell(g,0,0),g.col_step,g.row_step,HOME_HEAT_COLS,HOME_HEAT_ROWS);
+            break;
+        }
     }
 #endif
     ui_standard_font_leave(STANDARD_FONT_HOME);
@@ -802,34 +847,13 @@ static void draw_recent_row(uint8_t *fb, home_geometry_t g, size_t row) {
     ui_text_vc(fb,646,y+g.row_height/2,UI_TEXT_BODY,"›",EPD_DRAW_ALIGN_RIGHT,false);
 }
 
-static void render(app_ctx_t *ctx, uint8_t *fb) {
-    s_cover_refresh = (EpdRect){0};
-    SHELF_PERF_SCOPE(nav_render_perf,SP_NAV_RENDER,0,s_history_open);
-    if(s_history_open){history_render(fb);return;}
-    (void)ctx;
-    ui_clear_page(fb);
-    // 最近阅读分左右列，图书封面窄列、文档列表宽列。/ Recent reads use a narrow cover column and a wide document column.
-    epd_fill_rect((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
-    ui_nav_status(fb);
-    draw_home_banner(fb);
-    home_geometry_t g=home_geometry();
-    epd_fill_rect((EpdRect){36,g.recent_rule,612,2},0x68,fb);
-    if (s_home_load != HOME_READY) {
-        ui_text_vc(fb,UI_LOCK_WIDTH/2,(g.list_y+g.content_end)/2,UI_TEXT_BODY,UI_MSG("加载中"),EPD_DRAW_ALIGN_CENTER,false);
-    } else {
-        draw_featured_book(fb,g);
-        epd_fill_rect((EpdRect){240,g.list_y,2,g.rows*g.row_height+1},0x68,fb);
-        for(int i=1;i<g.rows;++i)epd_fill_rect((EpdRect){HOME_DOCUMENT_X,g.list_y+i*g.row_height,HOME_DOCUMENT_WIDTH,1},0x88,fb);
-        for (size_t i=0; i<(size_t)g.rows && recent_list_path(i); ++i) draw_recent_row(fb,g,i);
-        if(!recent_list_path(0))draw_recent_title(fb,s_has_documents?UI_MSG("暂无阅读文档"):UI_MSG("暂无其他阅读图书"),HOME_DOCUMENT_X,g.list_y+g.row_height/2,HOME_DOCUMENT_WIDTH-36,false);
-    }
-    content_banner_config_t banner;content_banner_load(&banner);
-    epd_fill_rect((EpdRect){banner.mode?0:36,HOME_RECORD_TOP,banner.mode?UI_LOCK_WIDTH:612,2},0x68,fb);
-    SHELF_PERF_SCOPE(history_paint,SP_HOME_HISTORY_PAINT,0,0);
+static void draw_home_record(uint8_t *fb,unsigned slot) {
+    home_geometry_t g=home_record_geometry(slot);
+    SHELF_PERF_SCOPE(history_paint,SP_HOME_HISTORY_PAINT,(int)slot,0);
     ui_text_fixed_vc(fb,648,g.week_y,HOME_HEAT_LABEL_PX,UI_MSG("更多"),EPD_DRAW_ALIGN_RIGHT,false);
-    unsigned target_minutes=content_reading_target_minutes();
+    const unsigned target_minutes=s_home_targets[slot];
     if (!s_reading_days_valid) {
-        ui_text_vc(fb, UI_LOCK_WIDTH/2, HOME_RECORD_TOP+UI_HOME_MODULE_HEIGHT/2, 22, UI_MSG("完成日期与时间设置后显示阅读记录"), EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_vc(fb, UI_LOCK_WIDTH/2, home_widget_top(slot)+UI_HOME_MODULE_HEIGHT/2, 22, UI_MSG("完成日期与时间设置后显示阅读记录"), EPD_DRAW_ALIGN_CENTER, false);
     } else {
         static const char *const weekdays[] = {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"};
         for (int col = 0; col < 7; ++col)
@@ -859,8 +883,44 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             }
         }
     }
-    shelf_perf_end(&history_paint);
+}
+
+static void render(app_ctx_t *ctx, uint8_t *fb) {
+    s_cover_refresh = (EpdRect){0};
+    SHELF_PERF_SCOPE(nav_render_perf,SP_NAV_RENDER,0,s_history_open);
+    if(s_history_open){history_render(fb);return;}
+    (void)ctx;
+    ui_clear_page(fb);
+    // 最近阅读分左右列，图书封面窄列、文档列表宽列。/ Recent reads use a narrow cover column and a wide document column.
+    epd_fill_rect((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
+    ui_nav_status(fb);
+    home_geometry_t g=home_geometry();
+    epd_fill_rect((EpdRect){36,g.recent_rule,612,2},0x68,fb);
+    if (s_home_load != HOME_READY) {
+        ui_text_vc(fb,UI_LOCK_WIDTH/2,(g.list_y+g.content_end)/2,UI_TEXT_BODY,UI_MSG("加载中"),EPD_DRAW_ALIGN_CENTER,false);
+    } else {
+        draw_featured_book(fb,g);
+        epd_fill_rect((EpdRect){240,g.list_y,2,g.rows*g.row_height+1},0x68,fb);
+        for(int i=1;i<g.rows;++i)epd_fill_rect((EpdRect){HOME_DOCUMENT_X,g.list_y+i*g.row_height,HOME_DOCUMENT_WIDTH,1},0x88,fb);
+        for (size_t i=0; i<(size_t)g.rows && recent_list_path(i); ++i) draw_recent_row(fb,g,i);
+        if(!recent_list_path(0))draw_recent_title(fb,s_has_documents?UI_MSG("暂无阅读文档"):UI_MSG("暂无其他阅读图书"),HOME_DOCUMENT_X,g.list_y+g.row_height/2,HOME_DOCUMENT_WIDTH-36,false);
+    }
+    for(unsigned slot=0;slot<HOME_WIDGET_SLOT_COUNT;++slot){
+        switch(s_home_widgets[slot]){
+        case HOME_WIDGET_BANNER: draw_home_banner(fb,slot);break;
+        case HOME_WIDGET_READING: draw_home_record(fb,slot);break;
+        case HOME_WIDGET_CALENDAR:
+            draw_home_calendar(fb,home_widget_top(slot),s_home_calendar_sunday[slot],s_home_calendar_show_lunar[slot]);
+            break;
+        default: break;
+        }
+    }
+    bool edge=(s_home_widgets[0]==HOME_WIDGET_BANNER&&s_home_banner_config[0].mode)||
+              (s_home_widgets[1]==HOME_WIDGET_BANNER&&s_home_banner_config[1].mode);
+    epd_fill_rect((EpdRect){edge?0:36,HOME_RECORD_TOP,edge?UI_LOCK_WIDTH:612,2},0x68,fb);
+
     ui_nav_draw(fb, 0);
+    if(s_calendar_editor>=0)draw_home_calendar_editor(fb);
     if (ui_standard_font_visible(STANDARD_FONT_HOME) || ui_standard_font_visible(STANDARD_DICTIONARY_HOME))
         ui_standard_font_draw(fb);
 }
@@ -946,7 +1006,9 @@ static void on_enter(app_ctx_t *ctx) {
 #ifdef IFINK_NAV_HEATMAP_WHITE
     display_discard_home_heatmap();
 #endif
-    s_history_open=false;
+    s_history_target_open=s_history_open=false;
+    s_calendar_editor=-1;
+    load_home_widgets();
     s_home_wake_banner=false;
     s_home_date_due_ms = ctx->now_ms + 1000;
     s_home_force_full_once = app_settings_home_full_refresh();
@@ -970,13 +1032,19 @@ static bool advance_home_entry(void) {
             read_pico_sd_info_t sd = {0};
             if (read_pico_sd_get_info(&sd) == ESP_ERR_NOT_FINISHED) return false;
             refresh_recent_documents();
+            s_home_banner_next=0;
             s_home_load = HOME_BANNER;
             break;
         }
-        case HOME_BANNER:
-            prepare_quote_bitmap();
-            s_home_load = HOME_BOOKS;
+        case HOME_BANNER: {
+            while(s_home_banner_next<HOME_WIDGET_SLOT_COUNT&&s_home_widgets[s_home_banner_next]!=HOME_WIDGET_BANNER)
+                ++s_home_banner_next;
+            if(s_home_banner_next<HOME_WIDGET_SLOT_COUNT)prepare_banner(s_home_banner_next++);
+            while(s_home_banner_next<HOME_WIDGET_SLOT_COUNT&&s_home_widgets[s_home_banner_next]!=HOME_WIDGET_BANNER)
+                ++s_home_banner_next;
+            if(s_home_banner_next==HOME_WIDGET_SLOT_COUNT)s_home_load=HOME_BOOKS;
             break;
+        }
         case HOME_BOOKS:
             prepare_home_books();
             s_home_load = HOME_READY;
@@ -1007,7 +1075,7 @@ void app_dashboard_prepare_wake(int64_t deadline_us) {
         return;
     }
     while (esp_timer_get_time() < deadline_us && advance_home_entry()) {}
-    s_home_wake_banner = s_home_load == HOME_BOOKS;
+    s_home_wake_banner = s_home_load == HOME_BANNER || s_home_load == HOME_BOOKS;
     if (s_home_load == HOME_READY && esp_timer_get_time() < deadline_us)
         (void)prepare_featured_cover(false);
 }
@@ -1042,6 +1110,7 @@ static void on_media_ready(app_ctx_t *ctx) {
     ui_standard_font_media_changed(STANDARD_DICTIONARY_HOME,true);
     (void)ctx;
     clear_quote_bitmap();
+    load_home_widgets();
     if (!s_home_prepared_once) s_home_load = HOME_RECENTS;
     else prepare_quote_bitmap();
     s_books_cache_valid = false;
@@ -1053,7 +1122,6 @@ static bool refresh_home_date(int64_t now_ms) {
     s_home_date_due_ms = now_ms + 1000;
     if (book_reading_local_day() == s_reading_end_day) return false;
     s_reading_days_valid = book_reading_recent_days(s_reading_days, &s_reading_end_day);
-    prepare_quote_bitmap();
     return true;
 }
 
@@ -1063,7 +1131,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     if (!cover_idle) book_cover_warm_tick(ctx->now_ms, false);
     if (ui_standard_font_visible(STANDARD_FONT_HOME) || ui_standard_font_visible(STANDARD_DICTIONARY_HOME))
         return ui_standard_font_tick(ctx);
-    if(s_history_open)return APP_REDRAW_NONE;
+    if(s_history_open||s_calendar_editor>=0)return APP_REDRAW_NONE;
     if (ctx->touch && ctx->touch->touched) return APP_REDRAW_NONE;
     if (s_home_load != HOME_READY) return finish_home_entry(ctx);
     if (refresh_home_date(ctx->now_ms)) return APP_REDRAW_PAGE;
@@ -1129,7 +1197,9 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         }
     }
     book_recent_index_flush();
-    if (cover_idle) book_cover_warm_tick(ctx->now_ms, true);
+    if (cover_idle && !app_book_finish_startup_cover(ctx->now_ms)) {
+        book_cover_warm_tick(ctx->now_ms, true);
+    }
     return APP_REDRAW_NONE;
 }
 
@@ -1137,9 +1207,21 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (ui_standard_font_visible(STANDARD_FONT_HOME) || ui_standard_font_visible(STANDARD_DICTIONARY_HOME))
         return ui_standard_font_gesture(ctx,ev);
     if(s_history_open)return history_gesture(ctx,ev);
-    if(ev->type==UI_GESTURE_LONG_PRESS&&ev->y0>=HOME_RECORD_TOP&&ev->y0<HOME_RECENT_TOP){history_show();return APP_REDRAW_PAGE;}
-    if (ev->type == UI_GESTURE_LONG_PRESS && ev->x0 >= 36 && ev->x0 < 648 && ev->y0 >= UI_STATUS_HEIGHT && ev->y0 < HOME_RECORD_TOP) {
-        app_device_settings_request_home_quote(); ui_nav_request(ctx, 3); return APP_REDRAW_NONE;
+    if(s_calendar_editor>=0)return home_calendar_gesture(ev);
+    if(ev->y0>=UI_STATUS_HEIGHT && ev->y0<HOME_RECENT_TOP) {
+        const unsigned slot=(ev->y0-UI_STATUS_HEIGHT)/UI_HOME_MODULE_HEIGHT;
+        if(ev->type==UI_GESTURE_LONG_PRESS){
+            switch(s_home_widgets[slot]){
+            case HOME_WIDGET_READING: history_show(slot);return APP_REDRAW_PAGE;
+            case HOME_WIDGET_CALENDAR: s_calendar_editor=(int)slot;return APP_REDRAW_PAGE;
+            case HOME_WIDGET_BANNER: app_device_settings_request_home_quote(slot);ui_nav_request(ctx,3);return APP_REDRAW_NONE;
+            default: break;
+            }
+        }
+        if(ev->type==UI_GESTURE_TAP&&s_home_widgets[slot]==HOME_WIDGET_READING&&
+           ui_rect_hit(history_more_rect(home_record_geometry(slot)),ev->x0,ev->y0)){
+            history_show(slot);return APP_REDRAW_PAGE;
+        }
     }
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     int tab = ui_nav_hit(ev->x0, ev->y0);
@@ -1149,7 +1231,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     home_geometry_t g=home_geometry();
-    if(ui_rect_hit(history_more_rect(g),ev->x0,ev->y0)){history_show();return APP_REDRAW_PAGE;}
     if (ev->x0 >= HOME_DOCUMENT_X && ev->x0 < 648 && ev->y0 >= g.list_y &&
         ev->y0 < g.list_y + g.rows*g.row_height) {
         size_t i = (ev->y0-g.list_y)/g.row_height;
@@ -1168,6 +1249,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     if (ui_standard_font_visible(STANDARD_FONT_HOME) || ui_standard_font_visible(STANDARD_DICTIONARY_HOME))
         return key==UI_KEY_2?ui_standard_font_back():APP_REDRAW_NONE;
+    if(s_calendar_editor>=0){if(key!=UI_KEY_2)return APP_REDRAW_NONE;s_calendar_editor=-1;return APP_REDRAW_PAGE;}
     if(s_history_open){
         if(s_history_target_open)return key==UI_KEY_2?history_back():APP_REDRAW_NONE;
         if(key==UI_KEY_1)return history_turn(-1);
@@ -1183,6 +1265,7 @@ static app_redraw_t on_key_long(app_ctx_t *ctx,int key) {
     if (ui_standard_font_visible(STANDARD_FONT_HOME) || ui_standard_font_visible(STANDARD_DICTIONARY_HOME))
         return key==UI_KEY_2?ui_standard_font_back():APP_REDRAW_NONE;
     (void)ctx;
+    if(key==UI_KEY_2&&s_calendar_editor>=0){s_calendar_editor=-1;return APP_REDRAW_PAGE;}
     if (key != UI_KEY_2 || !s_history_open) return APP_REDRAW_NONE;
     s_history_target_open = s_history_open = false;
     return APP_REDRAW_PAGE;

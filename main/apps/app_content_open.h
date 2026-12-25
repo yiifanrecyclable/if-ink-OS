@@ -21,8 +21,10 @@ bool app_device_settings_bluetooth_visible(void);
 bool app_book_request_open(const char *path);
 bool app_book_request_open_from_home(const char *path);
 void app_book_request_shelf_from_home(void);
-/// 利用现有索引和时间预算预热书架第一页。/ Preload the first shelf page using the existing index and a time budget.
-void app_book_prepare_startup_covers(int64_t deadline_us);
+/// 在启动预算内准备图书和文档首屏。/ Prepare the first Books and Documents pages within the startup budget.
+void app_book_prepare_startup_content(int64_t deadline_us);
+/// 首页空闲时补一张尚未读取的书架首屏封面。/ Fill one remaining first-page cover while Home is idle.
+bool app_book_finish_startup_cover(int64_t now_ms);
 void app_book_request_excerpts(void);
 bool app_image_request_open(const char *path);
 void app_files_request_folder(int folder);
@@ -36,5 +38,6 @@ const char *app_book_sleep_resume_path(void);
 bool app_book_draw_reading_cover(uint8_t *fb);
 esp_err_t app_book_flush_pending(void);
 /// 首页长按请求统一格言编辑；返回首页并独立于状态栏签名。/ Home requests quote editing, separate from the status signature.
-void app_device_settings_request_home_quote(void);
+void app_device_settings_request_home_quote(unsigned slot);
 bool app_device_settings_home_quote_requested(void);
+int app_device_settings_home_quote_slot(void);

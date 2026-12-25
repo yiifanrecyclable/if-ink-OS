@@ -13,6 +13,8 @@ bool ui_wallpaper_probe_image(const char *path,bool screen_ratio);
 /// 按原比例居中裁切并铺满区域；预览与锁屏共用。
 /// Center-crop an SD image at its original aspect ratio to cover preview and lock screen.
 bool ui_wallpaper_draw(uint8_t *framebuffer, const char *path, EpdRect area);
+/// 从源图按横幅比例居中取样。/ Sample a centered crop at the banner aspect ratio.
+bool ui_wallpaper_draw_banner(uint8_t *framebuffer, const char *path, EpdRect area);
 /// Composite a transparent PNG over an existing frame. Repaint the area if decoding fails.
 bool ui_reading_cover_draw(uint8_t *framebuffer, const char *path, EpdRect area);
 

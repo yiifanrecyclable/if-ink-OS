@@ -7,6 +7,10 @@
 
 /* ---- JPEG 帧头 / JPEG frame header ---- */
 
+static inline bool book_jpeg_is_sof(unsigned marker) {
+    return marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+}
+
 // 读 SOF 标记与帧尺寸，只走标记段、不解码。
 // 0xC0 是基线，0xC2 是渐进式；ROM TJpgDec 只解基线，所以渐进式要交给 JPEGDEC。
 // Walk the marker segments and read the SOF marker plus the frame size. 0xC0 is baseline and
@@ -27,7 +31,7 @@ static inline bool book_jpeg_frame(const uint8_t *data, size_t size, uint8_t *so
         if (length < 2) return false;
         // SOF0..SOF15，跳过 DHT(0xC4)、JPG(0xC8)、DAC(0xCC)。
         // SOF0..SOF15, skipping DHT (0xC4), JPG (0xC8) and DAC (0xCC).
-        if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+        if (book_jpeg_is_sof(marker)) {
             if (at + 9 > size || (components && (length < 8 || at + 10 > size))) return false;
             if (height) *height = ((unsigned)data[at + 5] << 8) | data[at + 6];
             if (width) *width = ((unsigned)data[at + 7] << 8) | data[at + 8];

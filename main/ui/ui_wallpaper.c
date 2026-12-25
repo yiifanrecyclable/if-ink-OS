@@ -18,6 +18,8 @@
 #endif
 
 #include "book_cover.h"
+#include "bundled_assets.h"
+#include "content_library.h"
 #include "../assets/lock_fallback_text.h"
 #include "esp_heap_caps.h"
 #include "ui_image_dither.h"
@@ -77,7 +79,7 @@ static bool avatar_content_crop(const uint8_t *gray, unsigned width, unsigned he
     return true;
 }
 
-static bool draw_image(uint8_t *fb, const char *path, EpdRect area, int radius) {
+static bool draw_image(uint8_t *fb, const char *path, EpdRect area, int radius, bool crop_at_decode) {
     if (!fb || !path || strncmp(path, "/sdcard/", 8) ||
         area.width <= 0 || area.height <= 0 ||
         area.x < 0 || area.y < 0 ||
@@ -87,18 +89,31 @@ static bool draw_image(uint8_t *fb, const char *path, EpdRect area, int radius) 
     bool png = ext && !strcasecmp(ext, ".png");
     if (!ext || (!png && strcasecmp(ext, ".jpg") && strcasecmp(ext, ".jpeg"))) return false;
     struct stat st;
-    if (stat(path, &st) || st.st_size <= 0 || st.st_size > 2 * 1024 * 1024) return false;
-    FILE *file = fopen(path, "rb");
-    if (!file) return false;
-    uint8_t *encoded = heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    bool ok = encoded && fread(encoded, 1, (size_t)st.st_size, file) == (size_t)st.st_size;
-    fclose(file);
+    size_t bytes=0;
+    uint8_t *encoded=NULL;
+    bool ok=false;
+    if (!stat(path,&st)&&st.st_size>0&&st.st_size<=2*1024*1024) {
+        FILE *file=fopen(path,"rb");
+        if(file){
+            bytes=(size_t)st.st_size;
+            encoded=heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+            ok=encoded&&fread(encoded,1,bytes,file)==bytes;
+            fclose(file);
+        }
+    }
+    if (!ok&&!strcmp(path,CONTENT_BANNER_DEFAULT_IMAGE)) {
+        free(encoded);
+        encoded=bundled_banner_png(&bytes);
+        ok=encoded!=NULL;
+    }
     unsigned source_w = 0, source_h = 0;
-    if (ok) ok = book_image_dimensions(encoded, (size_t)st.st_size, png, &source_w, &source_h);
+    if (ok) ok = book_image_dimensions(encoded, bytes, png, &source_w, &source_h);
     unsigned width = (unsigned)area.width, height = (unsigned)area.height;
     bool source_wider = ok && (uint64_t)source_w * height > (uint64_t)source_h * width;
-    if (source_wider) width = (unsigned)(((uint64_t)height * source_w + source_h - 1) / source_h);
-    else if (ok) height = (unsigned)(((uint64_t)width * source_h + source_w - 1) / source_w);
+    if (!crop_at_decode && ok) {
+        if (source_wider) width = (unsigned)(((uint64_t)height * source_w + source_h - 1) / source_h);
+        else height = (unsigned)(((uint64_t)width * source_h + source_w - 1) / source_w);
+    }
     if (!width) width = 1;
     if (!height) height = 1;
     // 保持原始宽高比，并受解码器边长限制；宽图只缩一次，避免过度降采样。
@@ -121,7 +136,7 @@ static bool draw_image(uint8_t *fb, const char *path, EpdRect area, int radius) 
     }
     uint8_t *gray = ok ? heap_caps_malloc((size_t)width * height, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
     if (!gray) ok = false;
-    if (ok) ok = book_image_grayscale(encoded, (size_t)st.st_size, png, width, height, gray);
+    if (ok) ok = book_image_grayscale(encoded, bytes, png, width, height, gray);
     free(encoded);
     if (!ok) { free(gray); return false; }
     ui_wallpaper_crop_t center = ui_wallpaper_center_crop(width, height,
@@ -144,7 +159,11 @@ static bool draw_image(uint8_t *fb, const char *path, EpdRect area, int radius) 
 }
 
 bool ui_wallpaper_draw(uint8_t *fb, const char *path, EpdRect area) {
-    return draw_image(fb, path, area, 0);
+    return draw_image(fb, path, area, 0, false);
+}
+
+bool ui_wallpaper_draw_banner(uint8_t *fb, const char *path, EpdRect area) {
+    return draw_image(fb, path, area, 0, true);
 }
 
 typedef struct { uint8_t *fb; EpdRect area; } reading_cover_draw_t;
@@ -185,7 +204,7 @@ bool ui_reading_cover_draw(uint8_t *fb, const char *path, EpdRect area) {
 
 bool ui_wallpaper_draw_rounded(uint8_t *fb, const char *path, EpdRect area, int radius) {
     if (radius < 0 || radius > area.width / 2 || radius > area.height / 2) return false;
-    return draw_image(fb, path, area, radius);
+    return draw_image(fb, path, area, radius, false);
 }
 
 bool ui_wallpaper_probe_image(const char *path,bool screen_ratio){

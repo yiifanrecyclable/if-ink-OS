@@ -26,19 +26,21 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='responsive-ui-') as tm
         # Use native UI to choose a face; ordering is MoonStarsKai then PicoSans.
         info,_=render('settings-5');top,step=info['settings_geometry'][6:8]
         render('settings-5',tap(300,top+(step if face else 0)+(step-12)//2))
-        heights=[];body_sizes=[];home_rows=[];reader=None;banner=None;capsule=None
+        heights=[];type_sizes=[];home_rows=[];reader=None;banner=None;capsule=None
         for i,size in enumerate(sizes):
             state,frame=render('settings-5',tap(108+i*156,300))
             assert state['system_size']==size and state['settings_page']==5
             # Square corners of a circle must not select an adjacent preset.
             assert render('settings-5',tap(58,250))[0]['system_size']==size
-            info,frame=render('settings-0');g=info['settings_geometry'];heights.append(g[4]);body_sizes.append(info['ui_body_px'])
+            info,frame=render('settings-0');g=info['settings_geometry'];heights.append(g[4])
+            type_sizes.append((info['ui_title_px'],info['ui_body_px'],info['ui_caption_px']))
             assert render('settings-0',tap(300,g[0]+g[4]//2))[0]['settings_page']==5
             tab=tap(505,g[1])
-            for row,page in ((0,2),(2,14),(3,24),(4,27),(5,11),(6,13)):
+            for index,page in ((0,2),(1,35),(2,34),(4,14),(5,24),(6,27),(7,11),(8,13)):
+                turn,row=divmod(index,g[3])
                 y=g[0]+row*g[4]+g[4]//2
-                state,_=render('settings-0',tab+';'+tap(300,y))
-                assert state['settings_page']==page
+                state,_=render('settings-0',tab+';'+(tap(610,g[2])+';')*turn+tap(300,y))
+                assert state['settings_page']==page,(size,index,page,state['settings_page'])
             language=info['system_language']
             touch=tap(300,g[0]+3*g[4]//2)
             state,_=render('settings-0',touch)
@@ -74,8 +76,9 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='responsive-ui-') as tm
             for view in ('files-0','files-1','book-0','book-8','settings-9','settings-20','transfer-2'):
                 render(view)
             state,_=render('settings-20','u,300,850,300,500')
-            assert state['settings_geometry'][9]<=state['settings_geometry'][10]
+            assert state['settings_geometry'][9]<=state['settings_geometry'][10],(face,size,state['settings_geometry'])
         assert heights==sorted(heights) and heights[-1]>heights[0]
-        assert home_rows==sorted(home_rows,reverse=True) and home_rows[0]>home_rows[-1]
-        assert body_sizes==[28,34,39,45],body_sizes
+        # Several font sizes can fit the same number of rows in the fixed Home section.
+        assert home_rows==sorted(home_rows,reverse=True),home_rows
+        assert type_sizes==[(39,33,27),(43,37,31),(47,41,35),(51,45,39)],type_sizes
 print('PASS: four sizes, language toggle in place, circular hits, responsive list heights and clicks, fixed status/banner/capsule, reading independence and scrollable help')

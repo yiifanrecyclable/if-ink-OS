@@ -6,7 +6,7 @@ def add(key, label, group, native, aux=0, mask=0):
 
 add('baseline-home','首页','主界面','baseline-home')
 add('upgrade-splash','在线升级启动页','启动与锁屏','upgrade-splash')
-add('settings-31','Banner 背景','设置子页','settings-31')
+add('settings-31','横幅背景','设置子页','settings-31')
 add('documents','内容 · 文档','主界面','book-8')
 add('book-0','内容 · 图书','主界面','book-0')
 add('book-intro','阅读前导页','阅读','book-10')
@@ -61,7 +61,10 @@ add('cloud','坚果云目录示例','新功能原型','cloud')
 add('shelf','同步 MD 列表','新功能原型','shelf')
 
 # 首页格言复用生产输入界面。/ Home quotes reuse the production input editor.
-add("home-quote","首页格言","设置子页","settings-21")
+add("home-quote","图文横幅 A","设置子页","settings-21")
+add("home-quote-b","图文横幅 B","设置子页","settings-47")
+add("settings-45","首页组件A","设置子页","settings-45")
+add("settings-46","首页组件B","设置子页","settings-46")
 
 add("settings-22","首页文字字体","设置子页","settings-22")
 add("settings-23","首页文字编辑","设置子页","settings-23")

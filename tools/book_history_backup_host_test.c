@@ -113,10 +113,11 @@ static FILE *legacy_backup(void) {
 
 int main(void) {
     assert(content_reading_target_minutes()==90);
-    for(unsigned goal=30;goal<=180;goal+=30){assert(content_reading_target_valid(goal));assert(content_reading_target_set(goal)==ESP_OK);assert(content_reading_target_minutes()==goal);}
+    for(unsigned goal=30;goal<=180;goal+=10){assert(content_reading_target_valid(goal));assert(content_reading_target_set(goal)==ESP_OK);assert(content_reading_target_minutes()==goal);}
     assert(!content_reading_target_valid(0)&&!content_reading_target_valid(31)&&!content_reading_target_valid(181));
     assert(content_reading_target_set(91)==ESP_ERR_INVALID_ARG&&content_reading_target_minutes()==180);
     uint8_t bad_goal=91;assert(!valid_record(6,NVS_TYPE_U8,"read_target",&bad_goal,1));
+    assert(content_reading_target_set(170)==ESP_OK);
 
     const char *path = "/sdcard/books/one.epub";
     uint32_t seq = 9;
@@ -166,6 +167,17 @@ int main(void) {
     assert(content_book_pin_set(path,false)==ESP_ERR_INVALID_RESPONSE);
     assert(put(6,pin_record_key,NVS_TYPE_STR,path,path_len)==ESP_OK);
     assert(counts[0]==14);
+    assert(content_home_widget(0)==HOME_WIDGET_BANNER&&content_home_widget(1)==HOME_WIDGET_READING);
+    assert(content_home_widget_set(0,HOME_WIDGET_CALENDAR)==ESP_OK);
+    assert(content_home_widget_set(1,HOME_WIDGET_CALENDAR)==ESP_OK);
+    assert(content_home_calendar_set_sunday(1,true)==ESP_OK);
+    assert(content_home_calendar_show_lunar(0)&&content_home_calendar_show_lunar(1));
+    assert(content_home_calendar_set_show_lunar(1,false)==ESP_OK);
+    assert(content_home_widget_target_set(0,120)==ESP_OK&&content_home_widget_target(1)==170);
+    content_banner_config_t second_banner;
+    assert(content_widget_banner_load_checked(1,&second_banner)==ESP_OK);
+    snprintf(second_banner.text,sizeof(second_banner.text),"%s","Banner B");
+    assert(content_widget_banner_save(1,&second_banner)==ESP_OK);
     assert(content_home_quote_valid("阅读每一天") && content_home_quote_valid(""));
     assert(content_home_quote_valid("one\ntwo\nthree\nfour")&&!content_home_quote_valid("one\ntwo\nthree\nfour\nfive"));
     assert(!content_home_quote_valid("bad\r") && !content_home_quote_valid("\xc0\xaf"));
@@ -239,11 +251,17 @@ int main(void) {
     stats[8]=99;
     assert(put(1,"stats",NVS_TYPE_BLOB,stats,sizeof(stats))==ESP_OK);
     assert(put(3,"f_deadbeef",NVS_TYPE_U8,&favorite,1)==ESP_OK);
+    assert(content_home_calendar_set_show_lunar(1,true)==ESP_OK);
     // 旧备份不含移出状态，恢复时清除机器上后加的隐藏记录。/ Legacy restore clears later removals.
     snprintf(key,sizeof(key),"h_%08x",path_hash);
     assert(put(5,key,NVS_TYPE_STR,path,path_len)==ESP_OK);
     assert(book_history_backup_restore(f)==ESP_OK);
-    assert(content_reading_target_minutes()==180);
+    assert(content_reading_target_minutes()==170);
+    assert(content_home_widget(0)==HOME_WIDGET_CALENDAR&&content_home_widget(1)==HOME_WIDGET_CALENDAR);
+    assert(!content_home_calendar_sunday(0)&&content_home_calendar_sunday(1));
+    assert(content_home_calendar_show_lunar(0)&&!content_home_calendar_show_lunar(1));
+    assert(content_home_widget_target(0)==120&&content_home_widget_target(1)==170);
+    assert(content_widget_banner_load_checked(1,&second_banner)==ESP_OK&&!strcmp(second_banner.text,"Banner B"));
     content_markdown_sizes(md_sizes);assert(!memcmp(md_sizes,wanted,4));
     assert(!strcmp((const char *)find_record(0,"last")->data,stale));
     assert(find_record(1,"stats")->data[8]==99 && !find_record(1,"heatmap"));
