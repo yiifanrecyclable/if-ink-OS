@@ -29,11 +29,23 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='input-pages-') as tmp:
         return json.loads(result.stdout),(build/'frame.bin').read_bytes()
     # Every page uses byte-identical key rows; captions/candidates and commit labels may vary.
     layout=render('settings-0')[0]['settings_geometry'];signature_y=layout[0]+2*layout[4]+layout[4]//2
-    cloud=render('settings-20')[0]['settings_geometry'];folder_y,account_y,password_y=[y+cloud[4]//2 for y in cloud[11:14]]
-    entries=[('settings-19','',0),('settings-23','',0),('settings-0',tap(340,signature_y),0),('settings-20',tap(340,folder_y),0),('settings-20',tap(340,account_y),0),('settings-20',tap(340,password_y),0),('files-2','',0),('book-7','',0),('book-6','',0),('transfer-3','',0)]
+    cloud=render('settings-20')[0]['settings_geometry']
+    account_y,password_y,folder_y=[y+cloud[4]//2 for y in cloud[11:14]]
+    assert render('settings-20',tap(340,folder_y))[0]['settings_page']==40
+    assert render('settings-20',f't,340,{account_y},340,{password_y}')[0]['settings_page']==20
+    assert render('settings-20',tap(20,account_y))[0]['settings_page']==20
+    entries=[
+        ('settings-19',language,19),('settings-23',language,23),
+        ('settings-0',events(tap(340,signature_y),language),19),
+        ('settings-20',tap(340,account_y),19),('settings-20',tap(340,password_y),19),
+        ('files-2',language,2),('book-7',language,7),('book-6',language,6),('transfer-3','',3),
+    ]
     crop=None
-    for native,steps,aux in entries:
-        info,frame=render(native,steps,aux)
+    for native,steps,page in entries:
+        info,frame=render(native,steps)
+        field=next(field for prefix,field in (('settings','settings_page'),('files','files_view'),
+                   ('book','book_view'),('transfer','transfer_view')) if native.startswith(prefix))
+        assert info[field]==page,(native,info[field])
         keys=frame[768*342:1098*342]
         if crop is None:crop=keys
         assert keys==crop,('keyboard rows moved or changed',native)
@@ -60,7 +72,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='input-pages-') as tmp:
     # Exercise clearing, canceling, opening, returning and tab changes through the shared keyboard.
     (card/'books/Other.txt').write_text('Chapter\n\nAnother book.\n')
     (card/'markdown/Other.md').write_text('# Another note\n\nText.\n')
-    search=tap(539,92);clear_search=tap(476,92)
+    search=tap(539,92);clear_search=tap(412,92)
     docs=tap(260,92);books=tap(110,92)
     for native,field,query,selected,tab_roundtrip in (
         ('book-0','book_items','abc','abc.txt',events(docs,books)),
@@ -92,15 +104,15 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='input-pages-') as tmp:
     info,_=render('transfer-3',events(letters('dummy'),cancel));assert info['transfer_view']==2
     info,_=render('settings-20',events(tap(340,password_y),letters('dummy'),cancel));assert info['settings_page']==20
     # Banner编辑器只改草稿；最终保存统一写入快照。/ Banner input changes only its draft; final Save persists one snapshot.
-    assert render('settings-21',tap(340,800))[0]['settings_page']==23
-    assert render('settings-21',tap(340,864))[0]['settings_page']==22
+    text_tab=tap(230,420)
+    assert render('settings-21',events(text_tab,tap(342,596)))[0]['settings_page']==23
+    assert render('settings-21',events(text_tab,tap(342,684)))[0]['settings_page']==22
     config=build/'nvs/if_content/banner_v1'
-    info,_=render('settings-22',tap(340,460));assert info['settings_page']==21 and not info['banner_font'] and not config.exists()
     info,_=render('settings-23',events(banner_clear,language,letters('abc'),cancel));assert info['settings_page']==21 and not config.exists()
     info,_=render('settings-23',events(banner_clear,language,letters('abc'),done));assert info['settings_page']==21 and info['banner_text']=='abc' and not config.exists()
-    info,_=render('settings-23',events(banner_clear,language,letters('abc'),done,tap(500,1098)));assert info['quote_settings_committed'] and config.exists();saved=config.read_bytes()
+    info,_=render('settings-23',events(banner_clear,language,letters('abc'),done,tap(612,417)));assert info['quote_settings_committed'] and config.exists();saved=config.read_bytes()
     info,_=render('settings-23',events(banner_clear,done));assert info['settings_page']==21 and info['banner_text']=='' and config.read_bytes()==saved
-    info,_=render('settings-23',events(banner_clear,language,letters('w'*50),done));assert info['route']==-1 and info['settings_page']==23 and config.read_bytes()==saved
+    info,_=render('settings-23',events(banner_clear,language,letters('w'*100),done));assert info['route']==-1 and info['settings_page']==23 and config.read_bytes()==saved
     info,_=render('settings-23',events(banner_clear,language,letters('ok'),done));assert info['settings_page']==21 and info['banner_text']=='ok' and config.read_bytes()==saved
     # 四行输入保留显式换行，界面返回草稿后仍需最终保存。/ Four-line input retains explicit breaks and remains a draft until final Save.
     smaller=bytearray(config.read_bytes());smaller[8]=48;smaller[652:654]=(2).to_bytes(2,"little");config.write_bytes(smaller)
@@ -108,4 +120,4 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='input-pages-') as tmp:
     steps=events(banner_clear,language,letters('one'),newline,letters('two'),newline,letters('three'),newline,letters('four'),done)
     info,_=render('settings-23',steps);assert info['settings_page']==21 and info['banner_text']=='one\ntwo\nthree\nfour'
     info,_=render('settings-23',events(banner_clear,language,letters('a'),newline,newline,newline,newline,done));assert info['banner_text']=='a\n\n\n'
-    print('PASS: 10 native input entries have identical bottom key rows; UTF-8 phrases, settings persistence, cancellation, rename validation, search and WiFi validation verified on a private card.')
+    print('PASS: native editors share keyboard geometry; UTF-8 phrases, persistence, cancellation, rename, search and WiFi validated on a private card.')

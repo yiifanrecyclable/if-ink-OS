@@ -23,6 +23,8 @@ typedef struct {
 /// UI任务读取摘要；允许重建时才遍历历史。结果只在下一次索引操作前有效。
 /// UI-task summary lookup. Walk the history only when allowed to rebuild. Valid until the next index operation.
 const book_recent_view_t *book_recent_index_get(bool rebuild);
+/// 启动时在预算内重建，超时丢弃不完整摘要。/ Rebuild within the startup budget; discard partial results on timeout.
+const book_recent_view_t *book_recent_index_prepare(int64_t deadline_us);
 /// 只接纳已提交的单条写入，由持久进度写入方在同一锁内调用。
 /// Accept one committed write from the progress writer under the same lock.
 void book_recent_index_note(const char *path, const book_progress_t *progress, unsigned before, unsigned after);

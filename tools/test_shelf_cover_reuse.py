@@ -58,7 +58,7 @@ static const shelf_entry_t *shelf_entry_at(int index) {
     return index >= 0 && index < s_visible_count ? &s_shelf[index] : NULL;
 }
 static bool s_scan_pending;
-enum { SHELF, MANAGE, DOCUMENTS };
+enum { SHELF, MANAGE, DOCUMENTS, READING };
 static const char *ttf_font_path(void) { return "/sdcard/fonts/system.ttf"; }
 static int ttf_get_weight(void) { return 400; }
 #define MALLOC_CAP_SPIRAM 1
@@ -69,12 +69,12 @@ static size_t heap_caps_get_largest_free_block(int caps){(void)caps;return large
 static int shelf_grid_side(void) { return 3; }
 static int shelf_rows(void) { return 9; }
 static uint8_t *load_cover_gray(const char *path, const char *title, const char *author,
-                               bool decode, bool *pending, unsigned *width, unsigned *height) {
-    (void)title; (void)author; (void)width; (void)height;
-    assert(decode);
+                               bool startup_preview, unsigned *width, unsigned *height) {
+    (void)title; (void)author;
+    assert(!startup_preview);
     ++loads;
-    *pending = !strcmp(path,"D");
-    if (*pending) return NULL;
+    if (!strcmp(path,"D")) return NULL;
+    *width = *height = 1;
     uint8_t *bitmap = malloc(1);
     assert(bitmap);
     *bitmap = (uint8_t)*path;
@@ -86,7 +86,7 @@ cover_type = book[book.rindex('typedef struct {', 0, book.index('} shelf_cover_t
 unit += '\n' + cover_type + '\n'
 unit += book[book.index('typedef enum { READER_COVERS_OPEN,'):book.index('static bool trim_reader_covers(')]
 unit += '\n'.join(extract(name) for name in ('release_spare_covers', 'invalidate_covers', 'trim_reader_covers',
-                                              'shelf_cover_identity', 'prepare_covers', 'shelf_cover_tick'))
+                                              'load_shelf_cover', 'shelf_cover_identity', 'prepare_covers', 'shelf_cover_tick'))
 unit += r'''
 static bool s_document_mode, s_reader_return_home;
 static int s_reader_panel, page_count = 2;

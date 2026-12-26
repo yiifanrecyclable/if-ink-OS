@@ -4,43 +4,41 @@
 #include "app_font_context.h"
 #include "app_registry.h"
 #include "app_transfer_mode.h"
-#include "assets/firmware_logo.h"
-#include "content_library.h"
 #include "display.h"
 #include "read_pico_transfer.h"
 #include "settings.h"
 #include "standard_font_install.h"
-#include "ui_bitmap.h"
 #include "ui_download_wifi.h"
 #include "ui_gesture.h"
 #include "ui_kit.h"
 #include "ui_menu.h"
 #include "ui_nav.h"
+#include "ui_prepare_splash.h"
 #include "ui_time_zone.h"
 
 extern const app_desc_t app_transfer;
 
 typedef enum {
     WELCOME, LANGUAGE, WIFI, RESOURCES, SAVE_ERROR, TIME_ZONE, TIME_ZONE_REGION, TIME_ZONE_CITY,
-    FOLDERS,
+    FOLDERS, CLOUD,
 } setup_page_t;
 typedef enum { NO_JOB, FONT, CHECK_INPUT, INPUT } setup_job_t;
+typedef enum { STAY, BACK, FINISH } resource_exit_t;
 static setup_page_t s_page;
 static setup_job_t s_job;
+static resource_exit_t s_resource_exit;
 static int64_t s_welcome_until, s_welcome_retry_at;
 static unsigned s_welcome_redraws;
 static unsigned s_percent;
-static bool s_skip_requested, s_download_failed, s_save_failed, s_wifi_attempt_failed;
+static bool s_wifi_skipped, s_wifi_back, s_download_failed, s_save_failed, s_wifi_attempt_failed;
+static setup_page_t s_wifi_origin;
 static standard_font_file_t s_font, s_input;
 static ui_download_wifi_t s_wifi;
-static const EpdRect primary = {36,924,612,80};
-static const EpdRect secondary = {36,1032,612,80};
+static const EpdRect primary = {36,976,612,80};
 static const EpdRect language_buttons[] = {{36,651,294,80},{354,651,294,80}};
-static const EpdRect language_next = {36,782,612,80};
-static const EpdRect zone_modify = {36,782,294,80};
-static const EpdRect zone_next = {354,782,294,80};
-static const EpdRect zone_region_button = {36,190,612,74};
-enum { ZONE_ROWS = 8, ZONE_PAGER_Y = 1080 };
+static const EpdRect zone_modify = {36,782,612,80};
+static const EpdRect zone_region_button = {36,663,612,60};
+enum { ZONE_ROWS = 5, ZONE_PAGER_Y = 1050 };
 static app_language_t s_language_draft;
 static app_time_zone_t s_zone_draft;
 static app_time_zone_region_t s_zone_region;
@@ -64,11 +62,13 @@ static void centered(uint8_t *fb, int y, int role, const char *text) {
 
 static void open_wifi(app_ctx_t *ctx) {
     ui_download_wifi_cancel(&s_wifi);
+    s_wifi_origin = s_page;
     app_transfer_request_first_setup_wifi();
     ctx->request_app = &app_transfer;
 }
 
-void app_first_setup_skip_wifi(void) { s_skip_requested = true; }
+void app_first_setup_skip_wifi(void) { s_wifi_skipped = true; }
+void app_first_setup_back_from_wifi(void) { s_wifi_back = true; }
 
 static app_redraw_t finish(app_ctx_t *ctx) {
     ui_download_wifi_cancel(&s_wifi);
@@ -90,9 +90,15 @@ static void show_network_step(void) {
     }
 }
 
+static bool save_step(first_setup_state_t state) {
+    s_save_failed = app_settings_set_first_setup(state) != ESP_OK;
+    return !s_save_failed;
+}
+
 static void on_enter(app_ctx_t *ctx) {
     (void)ctx;
     s_job = NO_JOB;
+    s_resource_exit = STAY;
     s_welcome_until = 0;
     s_welcome_retry_at = 0;
     s_welcome_redraws = 0;
@@ -107,8 +113,14 @@ static void on_enter(app_ctx_t *ctx) {
     case FIRST_SETUP_WELCOME: s_page = WELCOME; break;
     case FIRST_SETUP_TIME_ZONE: s_page = TIME_ZONE; break;
     case FIRST_SETUP_FOLDERS: s_page = FOLDERS; break;
-    default: show_network_step(); break;
+    case FIRST_SETUP_CLOUD: s_page = CLOUD; break;
+    default:
+        if (s_wifi_skipped) s_page = RESOURCES;
+        else if (s_wifi_back) s_page = s_wifi_origin;
+        else show_network_step();
+        break;
     }
+    s_wifi_skipped = s_wifi_back = false;
 }
 
 static void resource_row(uint8_t *fb, int y, const char *label, standard_font_file_t file,
@@ -133,14 +145,7 @@ static void resource_row(uint8_t *fb, int y, const char *label, standard_font_fi
     }
 }
 
-static void draw_setup_brand(uint8_t *fb) {
-    const EpdRect logo = {(UI_LOCK_WIDTH-FIRMWARE_LOGO_SIZE)/2,282,FIRMWARE_LOGO_SIZE,FIRMWARE_LOGO_SIZE};
-    ui_bitmap_draw(fb,logo,firmware_logo);
-    centered(fb,520,UI_TEXT_TITLE,"if-ink OS");
-}
-
 static void draw_welcome(uint8_t *fb) {
-    draw_setup_brand(fb);
     if (s_page == WELCOME) {
         centered(fb,691,UI_TEXT_BODY,UI_MSG("欢迎使用"));
         return;
@@ -148,16 +153,10 @@ static void draw_welcome(uint8_t *fb) {
     centered(fb,610,UI_TEXT_BODY,"语言 / Language");
     ui_draw_button(fb,language_buttons[0],"简体中文",s_language_draft == APP_LANGUAGE_ZH);
     ui_draw_button(fb,language_buttons[1],"English",s_language_draft == APP_LANGUAGE_EN);
-    ui_draw_button(fb,language_next,s_language_draft == APP_LANGUAGE_EN ? "Next" : "下一步",false);
-    if (s_save_failed) {
-        centered(fb,914,UI_TEXT_CAPTION,UI_MSG("设置未保存，请重试"));
-        ui_draw_button(fb,secondary,UI_MSG("进入首页"),false);
-    }
+    if (s_save_failed) ui_draw_button(fb,primary,UI_MSG("进入首页"),false);
 }
 
 static void draw_time_zone_summary(uint8_t *fb) {
-    draw_setup_brand(fb);
-    ui_nav_close_in(fb,ui_nav_subpage_close_rect());
     centered(fb,610,UI_TEXT_BODY,UI_MSG("时区"));
     char offset[16], label[96];
     app_zone_format_offset(app_zone_offset(s_zone_draft,time(NULL)),offset,sizeof(offset));
@@ -165,16 +164,14 @@ static void draw_time_zone_summary(uint8_t *fb) {
     ui_snprintf(label,sizeof(label),"%s%s%s",name ? name : "",name ? " " : "",offset);
     centered(fb,691,UI_TEXT_TITLE,label);
     ui_draw_button(fb,zone_modify,UI_MSG("修改"),false);
-    ui_draw_button(fb,zone_next,UI_MSG("下一步"),false);
-    if (s_save_failed) centered(fb,914,UI_TEXT_CAPTION,UI_MSG("设置未保存，请重试"));
 }
 
 static EpdRect setup_zone_city_rect(unsigned row) {
-    return (EpdRect){36,274+94*row,612,92};
+    return (EpdRect){36,724+59*row,612,58};
 }
 
 static EpdRect setup_zone_region_rect(unsigned row) {
-    return (EpdRect){36,166+104*row,612,102};
+    return (EpdRect){36,660+65*row,612,64};
 }
 
 static unsigned setup_zone_pages(void) {
@@ -183,17 +180,17 @@ static unsigned setup_zone_pages(void) {
 
 static void draw_time_zone(uint8_t *fb) {
     if (s_page == TIME_ZONE_REGION) {
-        ui_nav_subpage_header(fb, UI_MSG("选择地区"), ui_text_effective_px(UI_TEXT_TITLE));
+        centered(fb,610,UI_TEXT_TITLE,UI_MSG("选择地区"));
         for (unsigned i = 0; i < APP_ZONE_REGION_COUNT; ++i)
             ui_time_zone_draw_link(fb, setup_zone_region_rect(i), ui_time_zone_region_name(i));
         return;
     }
 
-    ui_nav_subpage_header(fb, UI_MSG("选择时区"), ui_text_effective_px(UI_TEXT_TITLE));
+    centered(fb,593,UI_TEXT_TITLE,UI_MSG("选择时区"));
     time_t now = time(NULL);
     char label[96];
     ui_time_zone_label(s_zone_draft, now, label, sizeof(label));
-    centered(fb,163,UI_TEXT_CAPTION,label);
+    centered(fb,642,UI_TEXT_CAPTION,label);
     ui_time_zone_draw_link(fb, zone_region_button, ui_time_zone_region_name(s_zone_region));
     unsigned first = s_zone_page * ZONE_ROWS;
     unsigned count = app_zone_city_count(s_zone_region);
@@ -205,80 +202,83 @@ static void draw_time_zone(uint8_t *fb) {
 }
 
 static void draw_folder_guide(uint8_t *fb) {
-    const struct {
-        const char *path;
-        const char *usage;
-    } rows[] = {
-        {"books", UI_MSG("EPUB、TXT 书籍")},
-        {"markdown", UI_MSG("Markdown 文档（.md）")},
-        {"fonts", UI_MSG("TTF 字体，放在本目录顶层")},
-        {"dictionaries", UI_MSG("离线词典（.ifdict）")},
-        {"excerpts", UI_MSG("阅读摘录，保存时自动生成")},
-        {PICO_PICTURES_REL, UI_MSG("JPG、JPEG、PNG 图片")},
-        {PICO_BANNER_REL, UI_MSG("首页横幅背景图")},
-        {PICO_WALLPAPER_REL, UI_MSG("锁屏壁纸")},
-        {PICO_READING_COVERS_REL, UI_MSG("用于透明书封的 PNG 图片")},
+    const char *const folders[] = {UI_MSG("书籍"), UI_MSG("文档"), UI_MSG("字体"), UI_MSG("图片")};
+    const char *const instructions[] = {
+        UI_MSG("请将 epub、txt 文档放入 books 文件夹"),
+        UI_MSG("将 md 文档放入 markdown 文件夹"),
+        UI_MSG("将 ttf 字体文件放入 fonts 文件夹"),
+        UI_MSG("将各种图片文件放入 pictures 文件夹"),
     };
-    centered(fb,96,UI_TEXT_TITLE,UI_MSG("存储卡文件夹"));
-    ui_hairline(fb,UI_SUBPAGE_RULE_Y,0,UI_LOCK_WIDTH,UI_GRAY_SECTION_LINE);
-    centered(fb,169,UI_TEXT_CAPTION,UI_MSG("请将文件放入 TF 卡的对应文件夹"));
-    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
-        const int y = 225 + (int)i * 88;
-        int path_px = ui_text_fit_px(UI_TEXT_BODY,rows[i].path,612,42);
-        int usage_px = ui_text_fit_px(UI_TEXT_CAPTION,rows[i].usage,612,34);
-        ui_text_fixed_vc(fb,36,y,path_px,rows[i].path,EPD_DRAW_ALIGN_LEFT,false);
-        ui_text_fixed_vc_gray(fb,36,y+37,usage_px,rows[i].usage,EPD_DRAW_ALIGN_LEFT,4,UI_INK_WHITE);
+    centered(fb,610,UI_TEXT_TITLE,UI_MSG("存储卡文件夹"));
+    for (int i = 0; i < 4; ++i) {
+        const int x = 36 + (2*i+1)*612/8;
+        ui_draw_icon(fb,x,692,62,UI_ICON_FOLDER,UI_GRAY_BLACK);
+        int px = ui_text_fit_px(UI_TEXT_BODY,folders[i],145,48);
+        ui_text_fixed_vc(fb,x,760,px,folders[i],EPD_DRAW_ALIGN_CENTER,false);
+        centered(fb,820+55*i,UI_TEXT_BODY,instructions[i]);
     }
-    if (s_save_failed) centered(fb,1003,UI_TEXT_CAPTION,UI_MSG("设置未保存，请重试"));
-    ui_draw_button(fb,secondary,UI_MSG("下一步"),false);
+}
+
+static void draw_cloud_guide(uint8_t *fb) {
+    centered(fb,634,UI_TEXT_BODY,UI_MSG("我们更推荐您使用内置的网盘服务，"));
+    centered(fb,688,UI_TEXT_BODY,UI_MSG("只需简单的设置，"));
+    centered(fb,742,UI_TEXT_BODY,UI_MSG("之后所有的拉取系统都将自动为您分类存放"));
+    ui_draw_cloud_app_icon(fb,216,880,false);
+    ui_draw_cloud_app_icon(fb,468,880,true);
+    ui_text_vc(fb,216,968,UI_TEXT_BODY,UI_MSG("坚果云"),EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_vc(fb,468,968,UI_TEXT_BODY,"OneDrive",EPD_DRAW_ALIGN_CENTER,false);
+}
+
+static void draw_resource_rows(uint8_t *fb) {
+    resource_row(fb,670,UI_MSG("标准字库"),s_font,s_job == FONT,standard_font_size());
+    if (chinese())
+        resource_row(fb,806,UI_MSG("拼音词库"),s_input,s_job == CHECK_INPUT || s_job == INPUT,
+                     input_dictionary_online_size());
+}
+
+static void draw_network_step(uint8_t *fb) {
+    if (s_page == SAVE_ERROR) {
+        centered(fb,690,UI_TEXT_TITLE,UI_MSG("设置未保存，请重试"));
+        ui_draw_button(fb,primary,UI_MSG("进入首页"),false);
+    } else if (s_page == WIFI) {
+        centered(fb,610,UI_TEXT_TITLE,UI_MSG("连接 WiFi"));
+        centered(fb,697,UI_TEXT_BODY,chinese() ? UI_MSG("联网后可下载标准字库和拼音词库") :
+                                                UI_MSG("联网后可下载标准字库"));
+        if (s_wifi.phase != DOWNLOAD_WIFI_IDLE)
+            centered(fb,810,UI_TEXT_CAPTION,UI_MSG("正在连接已保存的 WiFi…"));
+        else if (s_wifi_attempt_failed)
+            centered(fb,810,UI_TEXT_CAPTION,UI_MSG("没有可用的 WiFi"));
+        ui_draw_button(fb,primary,UI_MSG("连接 WiFi"),false);
+    } else {
+        centered(fb,610,UI_TEXT_TITLE,UI_MSG("下载阅读资源"));
+        draw_resource_rows(fb);
+        if (s_download_failed)
+            centered(fb,936,UI_TEXT_CAPTION,UI_MSG("下载未完成，可重试或稍后安装"));
+        if (s_job == NO_JOB && downloadable())
+            ui_draw_button(fb,primary,s_download_failed ? UI_MSG("重试") : UI_MSG("开始下载"),false);
+    }
 }
 
 static void render(app_ctx_t *ctx, uint8_t *fb) {
     (void)ctx;
     ui_clear_page(fb);
     ui_nav_status(fb);
-    if (s_page <= LANGUAGE) { draw_welcome(fb); return; }
-    if (s_page == TIME_ZONE) { draw_time_zone_summary(fb); return; }
-    if (s_page == TIME_ZONE_CITY || s_page == TIME_ZONE_REGION) { draw_time_zone(fb); return; }
-    if (s_page == FOLDERS) { draw_folder_guide(fb); return; }
-    if (s_page == SAVE_ERROR) {
-        centered(fb,430,UI_TEXT_TITLE,UI_MSG("设置未保存，请重试"));
-        ui_draw_button(fb,primary,UI_MSG("重试"),false);
-        ui_draw_button(fb,secondary,UI_MSG("进入首页"),false);
-        return;
-    }
-    if (s_page == WIFI) {
-        centered(fb,315,UI_TEXT_TITLE,UI_MSG("连接 WiFi"));
-        centered(fb,430,UI_TEXT_BODY,chinese() ? UI_MSG("联网后可下载标准字库和拼音词库") :
-                                                UI_MSG("联网后可下载标准字库"));
-        if (s_wifi.phase != DOWNLOAD_WIFI_IDLE)
-            centered(fb,555,UI_TEXT_CAPTION,UI_MSG("正在连接已保存的 WiFi…"));
-        else if (s_wifi_attempt_failed)
-            centered(fb,555,UI_TEXT_CAPTION,UI_MSG("没有可用的 WiFi"));
-        ui_draw_button(fb,primary,UI_MSG("连接 WiFi"),false);
-        ui_draw_button(fb,secondary,UI_MSG("跳过，进入首页"),false);
-        return;
-    }
-    centered(fb,200,UI_TEXT_TITLE,UI_MSG("下载阅读资源"));
-    resource_row(fb,360,UI_MSG("标准字库"),s_font,s_job == FONT,standard_font_size());
-    if (chinese())
-        resource_row(fb,550,UI_MSG("拼音词库"),s_input,s_job == CHECK_INPUT || s_job == INPUT,
-                     input_dictionary_online_size());
-    if (s_download_failed)
-        centered(fb,795,UI_TEXT_CAPTION,UI_MSG("下载未完成，可重试或稍后安装"));
-    if (s_job != NO_JOB) {
-        ui_draw_button(fb,secondary,UI_MSG("跳过，进入首页"),false);
-    } else if (downloadable()) {
-        ui_draw_button(fb,primary,s_download_failed ? UI_MSG("重试") : UI_MSG("开始下载"),false);
-        ui_draw_button(fb,secondary,UI_MSG("跳过，进入首页"),false);
-    } else {
-        ui_draw_button(fb,secondary,UI_MSG("进入首页"),false);
-    }
+    ui_setup_brand_draw(fb);
+    if (s_page <= LANGUAGE) draw_welcome(fb);
+    else if (s_page == TIME_ZONE) draw_time_zone_summary(fb);
+    else if (s_page == TIME_ZONE_CITY || s_page == TIME_ZONE_REGION) draw_time_zone(fb);
+    else if (s_page == FOLDERS) draw_folder_guide(fb);
+    else if (s_page == CLOUD) draw_cloud_guide(fb);
+    else draw_network_step(fb);
+    if (s_save_failed && s_page != SAVE_ERROR)
+        centered(fb,s_page == FOLDERS ? 1048 : s_page == CLOUD ? 1034 : 913,
+                 UI_TEXT_CAPTION,UI_MSG("设置未保存，请重试"));
+    ui_setup_nav_draw(fb,s_page != WELCOME);
 }
 
 static EpdRect area_hint(app_ctx_t *ctx) {
     (void)ctx;
-    return s_page == LANGUAGE ? (EpdRect){30,568,624,302} : (EpdRect){36,320,612,320};
+    return (EpdRect){36,645,612,261};
 }
 
 static void start_resources(void) {
@@ -292,10 +292,21 @@ static void start_resources(void) {
     }
 }
 
+static app_redraw_t leave_resources(app_ctx_t *ctx, resource_exit_t destination) {
+    if (s_job != NO_JOB) {
+        s_resource_exit = destination;
+        standard_font_cancel();
+        return APP_REDRAW_NONE;
+    }
+    if (destination == FINISH) return finish(ctx);
+    s_page = WIFI;
+    return APP_REDRAW_PAGE;
+}
+
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     if (ctx->pressed || ctx->released || (ctx->touch && ctx->touch->touched))
         return APP_REDRAW_NONE;
-    if (s_page == WELCOME) {
+    if (s_page == WELCOME && s_welcome_until >= 0) {
         if (display_resume_clean_pending() && s_welcome_redraws < 2) {
             if (ctx->now_ms < s_welcome_retry_at) return APP_REDRAW_NONE;
             ++s_welcome_redraws;
@@ -305,16 +316,10 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         if (!s_welcome_until) s_welcome_until = ctx->now_ms + 2000;
         if (ctx->now_ms >= s_welcome_until) {
             s_page = LANGUAGE;
-            epd_fill_rect(area_hint(ctx),UI_GRAY_WHITE,ctx->fb);
-            draw_welcome(ctx->fb);
-            return APP_REDRAW_AREA;
+            return APP_REDRAW_PAGE;
         }
     }
     if (s_job == NO_JOB) {
-        if (s_skip_requested) {
-            s_skip_requested = false;
-            return finish(ctx);
-        }
         if (s_page != WIFI || s_wifi.phase == DOWNLOAD_WIFI_IDLE) return APP_REDRAW_NONE;
         if (ui_download_wifi_tick(&s_wifi,ctx->now_ms)) {
             s_page = RESOURCES;
@@ -335,15 +340,15 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         s_percent = percent;
         EpdRect area = area_hint(ctx);
         epd_fill_rect(area,UI_GRAY_WHITE,ctx->fb);
-        resource_row(ctx->fb,360,UI_MSG("标准字库"),s_font,s_job == FONT,standard_font_size());
-        if (chinese())
-            resource_row(ctx->fb,550,UI_MSG("拼音词库"),s_input,s_job != FONT,input_dictionary_online_size());
+        draw_resource_rows(ctx->fb);
         return APP_REDRAW_AREA;
     }
-    if (s_skip_requested) {
-        s_skip_requested = false;
+    if (s_resource_exit != STAY) {
+        resource_exit_t destination = s_resource_exit;
+        s_resource_exit = STAY;
         s_job = NO_JOB;
-        return finish(ctx);
+        files_changed();
+        return leave_resources(ctx,destination);
     }
     if (s_job == CHECK_INPUT && status.state == STANDARD_FONT_CHECKED && input_dictionary_online_size()) {
         s_job = INPUT;
@@ -365,15 +370,6 @@ static bool tapped(EpdRect area, const ui_gesture_event_t *ev) {
     return ui_rect_hit(area,ev->x0,ev->y0) && ui_rect_hit(area,ev->x,ev->y);
 }
 
-static app_redraw_t skip(app_ctx_t *ctx) {
-    if (s_job != NO_JOB) {
-        s_skip_requested = true;
-        standard_font_cancel();
-        return APP_REDRAW_NONE;
-    }
-    return finish(ctx);
-}
-
 static app_redraw_t setup_zone_turn(int direction) {
     int next = (int)s_zone_page + direction;
     if (next < 0 || (unsigned)next >= setup_zone_pages()) return APP_REDRAW_NONE;
@@ -385,21 +381,15 @@ static app_redraw_t setup_zone_back(void) {
     s_save_failed = false;
     if (s_page == TIME_ZONE_REGION) s_page = TIME_ZONE_CITY;
     else if (s_page == TIME_ZONE_CITY) s_page = TIME_ZONE;
-    else s_page = LANGUAGE;
+    else if (save_step(FIRST_SETUP_WELCOME)) s_page = LANGUAGE;
     return APP_REDRAW_PAGE;
 }
 
 static app_redraw_t setup_zone_gesture(const ui_gesture_event_t *ev) {
-    if (ui_nav_subpage_close_hit(ev)) return setup_zone_back();
     if (s_page == TIME_ZONE) {
         if (tapped(zone_modify,ev)) {
             s_save_failed = false;
             s_page = TIME_ZONE_CITY;
-        } else if (tapped(zone_next,ev)) {
-            s_save_failed = app_settings_set_time_zone(s_zone_draft) != ESP_OK ||
-                            app_settings_set_first_setup(FIRST_SETUP_FOLDERS) != ESP_OK;
-            if (s_save_failed) (void)app_settings_take_save_error();
-            else s_page = FOLDERS;
         } else return APP_REDRAW_NONE;
         return APP_REDRAW_PAGE;
     }
@@ -433,17 +423,77 @@ static app_redraw_t setup_zone_gesture(const ui_gesture_event_t *ev) {
     return APP_REDRAW_NONE;
 }
 
+static app_redraw_t previous_page(app_ctx_t *ctx) {
+    switch (s_page) {
+    case WELCOME: return APP_REDRAW_NONE;
+    case LANGUAGE:
+        s_save_failed = false;
+        s_welcome_until = -1;
+        s_page = WELCOME;
+        break;
+    case TIME_ZONE:
+    case TIME_ZONE_CITY:
+    case TIME_ZONE_REGION: return setup_zone_back();
+    case FOLDERS:
+        if (save_step(FIRST_SETUP_TIME_ZONE)) s_page = TIME_ZONE;
+        break;
+    case CLOUD:
+        if (save_step(FIRST_SETUP_FOLDERS)) s_page = FOLDERS;
+        break;
+    case WIFI:
+        if (save_step(FIRST_SETUP_CLOUD)) {
+            ui_download_wifi_cancel(&s_wifi);
+            s_page = CLOUD;
+        }
+        break;
+    case RESOURCES: return leave_resources(ctx,BACK);
+    case SAVE_ERROR: s_page = RESOURCES; break;
+    }
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t next_page(app_ctx_t *ctx) {
+    switch (s_page) {
+    case WELCOME: s_page = LANGUAGE; break;
+    case LANGUAGE:
+        s_save_failed = app_settings_set_language(s_language_draft) != ESP_OK;
+        if (s_save_failed) (void)app_settings_take_save_error();
+        else if (save_step(FIRST_SETUP_TIME_ZONE)) {
+            s_page = TIME_ZONE;
+            app_font_activate_system();
+            files_changed();
+        }
+        break;
+    case TIME_ZONE:
+        s_save_failed = app_settings_set_time_zone(s_zone_draft) != ESP_OK;
+        if (s_save_failed) (void)app_settings_take_save_error();
+        else if (save_step(FIRST_SETUP_FOLDERS)) s_page = FOLDERS;
+        break;
+    case TIME_ZONE_REGION: s_page = TIME_ZONE_CITY; break;
+    case TIME_ZONE_CITY: s_page = TIME_ZONE; break;
+    case FOLDERS:
+        if (save_step(FIRST_SETUP_CLOUD)) s_page = CLOUD;
+        break;
+    case CLOUD:
+        if (save_step(FIRST_SETUP_NETWORK)) show_network_step();
+        break;
+    case WIFI:
+        ui_download_wifi_cancel(&s_wifi);
+        files_changed();
+        s_page = RESOURCES;
+        break;
+    case RESOURCES: return leave_resources(ctx,FINISH);
+    case SAVE_ERROR: return finish(ctx);
+    }
+    return APP_REDRAW_PAGE;
+}
+
 static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+    if (ev->type != UI_GESTURE_TAP || s_resource_exit != STAY) return APP_REDRAW_NONE;
+    if (tapped(ui_setup_nav_rect(false),ev)) return previous_page(ctx);
+    if (tapped(ui_setup_nav_rect(true),ev)) return next_page(ctx);
     if (s_page == TIME_ZONE || s_page == TIME_ZONE_CITY || s_page == TIME_ZONE_REGION)
         return setup_zone_gesture(ev);
-    if (s_page == FOLDERS) {
-        if (!tapped(secondary,ev)) return APP_REDRAW_NONE;
-        s_save_failed = app_settings_set_first_setup(FIRST_SETUP_NETWORK) != ESP_OK;
-        if (s_save_failed) (void)app_settings_take_save_error();
-        else show_network_step();
-        return APP_REDRAW_PAGE;
-    }
     if (s_page == LANGUAGE) {
         for (int i = 0; i < 2; ++i) {
             if (!tapped(language_buttons[i],ev)) continue;
@@ -451,36 +501,19 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             s_save_failed = false;
             return APP_REDRAW_PAGE;
         }
-        if (tapped(language_next,ev)) {
-            s_save_failed = app_settings_set_language(s_language_draft) != ESP_OK ||
-                            app_settings_set_first_setup(FIRST_SETUP_TIME_ZONE) != ESP_OK;
-            if (!s_save_failed) {
-                s_page = TIME_ZONE;
-                app_font_activate_system();
-                files_changed();
-            }
-            return APP_REDRAW_PAGE;
-        }
-        if (!s_save_failed) return APP_REDRAW_NONE;
-    }
-    if (s_page == WELCOME) return APP_REDRAW_NONE;
-    if (tapped(secondary,ev)) {
-        if (s_page == SAVE_ERROR || s_page == LANGUAGE) {
-            ctx->request_app = app_home_page();
-            return APP_REDRAW_NONE;
-        }
-        return skip(ctx);
     }
     if (!tapped(primary,ev)) return APP_REDRAW_NONE;
-    if (s_page == SAVE_ERROR) return finish(ctx);
-    if (s_page == WIFI || (s_page == RESOURCES && s_job == NO_JOB && downloadable() && !standard_font_wifi_ready())) {
+    if (s_page == SAVE_ERROR || (s_page == LANGUAGE && s_save_failed)) {
+        ctx->request_app = app_home_page();
+    } else if (s_page == WIFI) {
         open_wifi(ctx);
-        return APP_REDRAW_NONE;
-    }
-    if (s_page == RESOURCES && s_job == NO_JOB && downloadable()) {
-        s_download_failed = false;
-        start_resources();
-        return APP_REDRAW_PAGE;
+    } else if (s_page == RESOURCES && s_job == NO_JOB && downloadable()) {
+        if (!standard_font_wifi_ready()) open_wifi(ctx);
+        else {
+            s_download_failed = false;
+            start_resources();
+            return APP_REDRAW_PAGE;
+        }
     }
     return APP_REDRAW_NONE;
 }
@@ -509,7 +542,8 @@ static esp_err_t prepare_sleep(app_ctx_t *ctx) {
 
 static bool prevent_idle_sleep(app_ctx_t *ctx) {
     (void)ctx;
-    return s_page == WELCOME || s_job != NO_JOB || s_wifi.phase != DOWNLOAD_WIFI_IDLE;
+    return (s_page == WELCOME && s_welcome_until >= 0) || s_job != NO_JOB ||
+           s_wifi.phase != DOWNLOAD_WIFI_IDLE;
 }
 
 static bool menu_handle_enabled(app_ctx_t *ctx) {

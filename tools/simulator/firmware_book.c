@@ -258,7 +258,7 @@ bool simulator_toc_drag(void){return s_toc_jump_drag;}
 // 宿主每帧完成有限个空闲书架任务；硬件仍逐本处理。
 // Settle bounded idle shelf jobs per host frame; hardware still handles one book at a time.
 static void simulator_settle_shelf(app_ctx_t *ctx){
- if(getenv("PICO_SIM_SHELF_STARTUP"))return;
+ if(getenv("PICO_SIM_SHELF_STARTUP")||getenv("PICO_SIM_READER_WAKE_PREPARE"))return;
  if(s_view!=SHELF&&s_view!=MANAGE)return;
  if(app_settings_shelf_list()){
      if(s_view==SHELF && !s_sort_open)
@@ -308,6 +308,11 @@ size_t simulator_book(uint8_t *fb,int view,int panel,int page,int px,const char 
    if(!load_chapter(&ctx,s_chapter,page<0?resume_offset:0,false))return 0;
    if(page>=0)s_page=(size_t)page;
    if(s_page>=book_layout_page_count())s_page=book_layout_page_count()-1;prepare_inline_image();
+   if(view==READING&&getenv("PICO_SIM_READER_WAKE_PREPARE")) {
+       app_font_activate_system();
+       app_book_prepare_startup_content(esp_timer_get_time()+5000000);
+       app_font_restore_reading(s_font_path);
+   }
  }
  if(panel==READER_PANEL_FONT_PICKER)ttf_font_picker_begin(book_store_revision(),book_index_cache_epoch());
  if(view==TOC)app_font_activate_system();

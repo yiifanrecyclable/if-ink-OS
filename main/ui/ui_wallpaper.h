@@ -17,6 +17,8 @@ bool ui_wallpaper_draw(uint8_t *framebuffer, const char *path, EpdRect area);
 bool ui_wallpaper_draw_banner(uint8_t *framebuffer, const char *path, EpdRect area);
 /// Composite a transparent PNG over an existing frame. Repaint the area if decoding fails.
 bool ui_reading_cover_draw(uint8_t *framebuffer, const char *path, EpdRect area);
+bool ui_reading_cover_draw_lock(uint8_t *framebuffer);
+wallpaper_rotation_status_t ui_reading_cover_check_subtree(const char *directory);
 
 /// 居中填满圆角区域并裁切四角，用于设置页头像。
 /// Center-crop into a rounded area for the settings avatar.

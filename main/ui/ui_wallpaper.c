@@ -28,6 +28,7 @@
 #include "ui_wallpaper_rotation.h"
 #include "settings.h"
 #include "esp_random.h"
+#include "wallpaper_preferences.h"
 
 static bool inside_rounded(EpdRect area, int radius, int x, int y) {
     if (radius <= 0) return true;
@@ -183,10 +184,9 @@ static void reading_cover_row(void *context, unsigned row, const uint8_t *pixels
     }
 }
 
-bool ui_reading_cover_draw(uint8_t *fb, const char *path, EpdRect area) {
-    if (!fb || !reading_cover_card_path_valid(path) || area.width <= 0 || area.height <= 0 ||
-        area.x < 0 || area.y < 0 || area.x + area.width > UI_LOCK_WIDTH ||
-        area.y + area.height > UI_LOCK_HEIGHT) return false;
+static bool reading_cover_decode(const char *path, unsigned width, unsigned height,
+                                 book_png_alpha_row_fn draw, void *context) {
+    if (!reading_cover_card_path_valid(path)) return false;
     struct stat st;
     if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 2 * 1024 * 1024)
         return false;
@@ -195,10 +195,71 @@ bool ui_reading_cover_draw(uint8_t *fb, const char *path, EpdRect area) {
     uint8_t *encoded = heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bool read = encoded && fread(encoded, 1, (size_t)st.st_size, file) == (size_t)st.st_size;
     fclose(file);
-    reading_cover_draw_t draw = {fb, area};
-    bool ok = read && book_png_alpha_rows(encoded, (size_t)st.st_size,
-        (unsigned)area.width, (unsigned)area.height, reading_cover_row, &draw);
+    bool ok = read && book_png_alpha_rows(encoded, (size_t)st.st_size, width, height, draw, context);
     free(encoded);
+    return ok;
+}
+
+bool ui_reading_cover_draw(uint8_t *fb, const char *path, EpdRect area) {
+    if (!fb || area.width <= 0 || area.height <= 0 || area.x < 0 || area.y < 0 ||
+        area.x + area.width > UI_LOCK_WIDTH || area.y + area.height > UI_LOCK_HEIGHT) return false;
+    reading_cover_draw_t draw = {fb, area};
+    return reading_cover_decode(path, area.width, area.height, reading_cover_row, &draw);
+}
+
+static void discard_cover_row(void *context, unsigned row, const uint8_t *pixels) {
+    (void)context;
+    (void)row;
+    (void)pixels;
+}
+
+static bool check_reading_cover(const char *path, void *context) {
+    (void)context;
+    return reading_cover_decode(path, UI_LOCK_WIDTH, UI_LOCK_HEIGHT, discard_cover_row, NULL);
+}
+
+wallpaper_rotation_status_t ui_reading_cover_check_subtree(const char *directory) {
+    if (!reading_cover_directory_valid(directory)) return WALLPAPER_ROTATION_INVALID;
+    char selected[WALLPAPER_PREF_PATH_BYTES];
+    wallpaper_rotation_status_t status;
+    wallpaper_rotation_pick_checked(directory, NULL, 0, check_reading_cover, NULL,
+                                    selected, sizeof(selected), &status);
+    return status;
+}
+
+enum { READING_LOCK_FRAME_BYTES = UI_LOCK_WIDTH * UI_LOCK_HEIGHT / 2 };
+typedef struct { uint8_t *fb; uint8_t *base; } cover_rotation_draw_t;
+
+static bool draw_rotating_cover(const char *path, void *context) {
+    cover_rotation_draw_t *draw = context;
+    // 候选解码失败可能留下半张书封，下一张从原始正文重新合成。
+    // A failed decode may leave partial pixels. Composite each candidate over the original page.
+    memcpy(draw->fb, draw->base, READING_LOCK_FRAME_BYTES);
+    return ui_reading_cover_draw(draw->fb, path, (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT});
+}
+
+bool ui_reading_cover_draw_lock(uint8_t *fb) {
+    const char *path = app_settings_reading_cover_path();
+    if (!fb || !path[0]) return false;
+    if (!app_settings_reading_cover_rotating())
+        return ui_reading_cover_draw(fb, path, (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT});
+
+    uint8_t *base = heap_caps_malloc(READING_LOCK_FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!base) return false;
+    memcpy(base, fb, READING_LOCK_FRAME_BYTES);
+    wallpaper_preferences_t prefs = {0};
+    if (reading_cover_preferences_load(&prefs) != ESP_OK || strcmp(path, prefs.path)) prefs.last[0] = '\0';
+    cover_rotation_draw_t draw = {fb, base};
+    char selected[WALLPAPER_PREF_PATH_BYTES];
+    bool ok = wallpaper_rotation_pick(path, prefs.last, esp_random(), draw_rotating_cover,
+                                      &draw, selected, sizeof(selected));
+    if (!ok) memcpy(fb, base, READING_LOCK_FRAME_BYTES);
+    free(base);
+    if (ok && strcmp(selected, prefs.last)) {
+        strlcpy(prefs.path, path, sizeof(prefs.path));
+        strlcpy(prefs.last, selected, sizeof(prefs.last));
+        (void)reading_cover_preferences_save(&prefs);
+    }
     return ok;
 }
 

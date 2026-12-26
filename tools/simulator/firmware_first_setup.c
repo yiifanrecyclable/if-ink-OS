@@ -106,5 +106,6 @@ bool simulator_first_setup_demo_preparing(void) {
 
 bool simulator_first_setup_demo_tick(void) {
     return simulator_first_setup_demo_preparing() ||
-           (s_demo_app == &app_first_setup && (s_page == WELCOME || s_job != NO_JOB));
+           (s_demo_app == &app_first_setup && ((s_page == WELCOME && s_welcome_until >= 0) ||
+                                              s_job != NO_JOB));
 }

@@ -210,5 +210,17 @@ with tempfile.TemporaryDirectory(prefix="shelf-index-ui-", dir=ROOT / "build") a
     fallback = render(view="book-8", **startup)
     assert fallback["document_count"] == 26 and not fallback["document_preview_rows"], fallback
     assert fallback["document_items"] == complete["document_items"]
+    # Leaving a prepared resumed book can immediately paint the same shelf covers as an idle shelf.
+    resumed = render("t,58,90,58,90", view="book-1", path="/sdcard/books/sub/B00.txt",
+                     PICO_SIM_READER_WAKE_PREPARE="1")
+    assert resumed["book_view"] == 0 and resumed["shelf_indexed"], resumed
+    resumed_covers = pixels(36, 175, 640, 1010)
+    ready = render()
+    assert resumed["book_items"] == ready["book_items"], resumed
+    assert resumed_covers == pixels(36, 175, 640, 1010)
+    resumed_doc = render("t,58,90,58,90", view="book-1", path="/sdcard/markdown/A00.md",
+                         PICO_SIM_READER_WAKE_PREPARE="1", PICO_SIM_PAUSE_DOCUMENT_LOADING="1")
+    assert resumed_doc["book_view"] == 8 and resumed_doc["document_first"], resumed_doc
     print("PASS native shelf: paging, layout, EPUB metadata, grouped refresh, cross-boot cache, title cleanup and overrides")
     print("PASS startup Documents: verified first page, direct opening, nested reconciliation and damaged cache fallback")
+    print("PASS reader wake preparation: first shelf covers and Documents are available on return")

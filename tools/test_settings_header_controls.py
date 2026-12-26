@@ -81,6 +81,16 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
             assert outcome(frame(view,event,mode))==before,(view,mode,event)
         by_key=outcome(frame(view,'k,1,0,0,0',mode))
         assert by_key!=before and outcome(frame(view,tap(58,90),mode))==by_key,(view,mode,by_key,before)
+    frame('transfer-1',mode=1)
+    def qr_pixels():
+        data=raw.read_bytes()
+        return b''.join(data[y*342+111:y*342+231] for y in range(306,546))
+    current_qr=qr_pixels()
+    assert any(b!=255 for b in current_qr)
+    env['PICO_SIM_TRANSFER_QR_ON_UPLOAD_END']='1'
+    frame('transfer-1',mode=1)
+    assert qr_pixels()==current_qr, 'QR was stale when the address changed as an upload ended'
+    del env['PICO_SIM_TRANSFER_QR_ON_UPLOAD_END']
     # 检查最大字号下的实际墨迹与阅读页同款通长线。/ Check real glyph ink and the same edge-to-edge rule at XL.
     (nvs/'sys_size').write_bytes(b'\xa0')
     assert not frame('book-1',path='/sdcard/books/Title.txt')['reader_fullscreen']
@@ -147,6 +157,27 @@ with tempfile.TemporaryDirectory(prefix='settings-header-',dir=ROOT/'build') as 
         y=225
         assert (personal[y*342+x//2]!=0xff)==(x==189)
         assert (device[y*342+x//2]!=0xff)==(x==495)
+    # 用生产刷新回调核对分组下划线、列表及翻页器，再点击可见首行。
+    # Check the visible group underline, list and pager through the production redraw callback, then tap the first row.
+    next_page=tap(620,pager_y)
+    if rows < 9:
+        root(choose_device+';'+next_page)
+        device_next=raw.read_bytes()
+    env['PICO_SIM_SETTINGS_LIVE_REFRESH']='1'
+    first_row=tap(340,top+step//2)
+    assert root(choose_device+';'+first_row)['settings_page']==2
+    assert root(choose_device)['settings_geometry'][14:]==[1,0]
+    body=slice(129*342,1136*342)
+    assert raw.read_bytes()[body]==device[body], 'device tab switched without repainting the list'
+    if rows < 9:
+        assert root(choose_device+';'+next_page)['settings_geometry'][14:]==[1,1]
+        assert raw.read_bytes()[body]==device_next[body]
+        assert root(choose_device+';'+next_page+';'+tap(64,pager_y))['settings_geometry'][14:]==[1,0]
+        assert raw.read_bytes()[body]==device[body]
+    assert root(choose_device+';'+choose_personal)['settings_geometry'][14:]==[0,0]
+    assert raw.read_bytes()[body]==personal[body]
+    assert root(choose_device+';'+choose_personal+';'+first_row)['settings_page']==5
+    del env['PICO_SIM_SETTINGS_LIVE_REFRESH']
     refresh=choose_device+';'+tap(340,top+3*step+step//2)
     assert root(refresh)['settings_page']==0
     assert (nvs/'home_full').read_bytes()==b'\x01'

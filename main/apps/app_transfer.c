@@ -56,6 +56,7 @@
 #include "ui_text_input.h"
 #include "ui_menu.h"
 #include "ui_nav.h"
+#include "ui_prepare_splash.h"
 #include "ui_wifi_qr.h"
 #include "ui_standard_font.h"
 #include "standard_font_install.h"
@@ -198,7 +199,11 @@ static void prepare_qr(void) {
 
 typedef enum { TRANSFER_METHODS, TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASSWORD } transfer_view_t;
 #define NETWORK_ROWS (network_rows())
-static int network_rows(void) { int n=ui_list_visible_rows(UI_PAGE_Y(465),852,ui_list_row_height(true));return n>4?4:n; }
+static int network_rows(void) {
+    if (s_first_setup_wifi) return 4;
+    int n = ui_list_visible_rows(UI_PAGE_Y(465),852,ui_list_row_height(true));
+    return n > 4 ? 4 : n;
+}
 #define PASSWORD_MAX 64
 static transfer_view_t s_view;
 static read_pico_transfer_network_t s_networks[READ_PICO_TRANSFER_SCAN_MAX], s_selected;
@@ -299,14 +304,21 @@ static void clear_password(void) {
 }
 
 static EpdRect network_control_rect(int id) {
-    if (id >= 0 && id < NETWORK_ROWS) return (EpdRect){36,UI_PAGE_Y(465 + id * ui_list_row_height(true)), 612, ui_list_row_height(true)};
-    if (id == 6) return (EpdRect){501,UI_PAGE_Y(244), 123, 56};
     if (s_forget_confirm && (id == 11 || id == 12)) return ui_nav_action_button(id-11, 2);
-    if (id == 11) return (EpdRect){501,UI_PAGE_Y(315), 123, 52};
+    if (s_first_setup_wifi) {
+        if (id >= 0 && id < NETWORK_ROWS) return (EpdRect){36,698 + id*64,612,64};
+        if (id == 6) return (EpdRect){384,632,110,60};
+        if (id == 11) return (EpdRect){506,632,142,60};
+    } else {
+        if (id >= 0 && id < NETWORK_ROWS) return (EpdRect){36,UI_PAGE_Y(465 + id * ui_list_row_height(true)), 612, ui_list_row_height(true)};
+        if (id == 6) return (EpdRect){501,UI_PAGE_Y(244), 123, 56};
+        if (id == 11) return (EpdRect){501,UI_PAGE_Y(315), 123, 52};
+    }
     bool paged = s_network_count > NETWORK_ROWS;
-    if (id == 7) return paged ? (EpdRect){36,UI_PAGE_Y(873), 64, 66} : (EpdRect){0};
-    if (id == 8) return paged ? (EpdRect){112,UI_PAGE_Y(873), 460, 66} : (EpdRect){36,UI_PAGE_Y(873), 612, 66};
-    if (id == 9) return paged ? (EpdRect){584,UI_PAGE_Y(873), 64, 66} : (EpdRect){0};
+    int action_y = s_first_setup_wifi ? 962 : UI_PAGE_Y(873);
+    if (id == 7) return paged ? (EpdRect){36,action_y,64,66} : (EpdRect){0};
+    if (id == 8) return paged ? (EpdRect){112,action_y,460,66} : (EpdRect){36,action_y,612,66};
+    if (id == 9) return paged ? (EpdRect){584,action_y,64,66} : (EpdRect){0};
     return (EpdRect){0};
 }
 
@@ -349,10 +361,60 @@ static void network_button(uint8_t *fb, int id, const char *label) {
                EPD_DRAW_ALIGN_CENTER, false);
 }
 
-static EpdRect first_setup_skip_rect(void) { return (EpdRect){36,1096,612,74}; }
+static void draw_setup_networks(uint8_t *fb) {
+    ui_nav_status(fb);
+    ui_setup_brand_draw(fb);
+    ui_text_vc(fb,342,593,UI_TEXT_TITLE,UI_MSG("无线网络"),EPD_DRAW_ALIGN_CENTER,false);
+    if (s_saved_configured) {
+        int px = ui_text_fit_px(UI_TEXT_CAPTION,s_saved_ssid,330,40);
+        ui_text_fixed_vc(fb,42,662,px,s_saved_ssid,EPD_DRAW_ALIGN_LEFT,false);
+        network_button(fb,6,s_status.network_ready ? UI_MSG("断开") : UI_MSG("连接"));
+        network_button(fb,11,UI_MSG("遗忘网络"));
+    } else {
+        ui_text_vc(fb,342,662,UI_TEXT_CAPTION,UI_MSG("请从下方列表选择 2.4 GHz WiFi"),
+                   EPD_DRAW_ALIGN_CENTER,false);
+    }
+    if (s_scan_pending || !s_network_count) {
+        const char *message = s_scan_pending ? UI_MSG("正在扫描 2.4 GHz WiFi") :
+            s_scan_error == ESP_OK ? UI_MSG("没有发现可用网络") : UI_MSG("扫描没有完成");
+        ui_text_vc(fb,342,827,UI_TEXT_CAPTION,message,EPD_DRAW_ALIGN_CENTER,false);
+    }
+    for (int row = 0; !s_scan_pending && row < NETWORK_ROWS; ++row) {
+        size_t index = s_network_page * NETWORK_ROWS + row;
+        if (index >= s_network_count) break;
+        const read_pico_transfer_network_t *network = &s_networks[index];
+        EpdRect rect = network_control_rect(row);
+        int y = rect.y + rect.height/2;
+        if (s_pressed == row) epd_fill_rect(rect,UI_GRAY_ITEM_LINE,fb);
+        ui_hairline(fb,rect.y,rect.x,rect.width,UI_GRAY_ITEM_LINE);
+        ui_nav_wifi_icon(fb,61,y,24,UI_GRAY_BLACK);
+        int px = ui_text_fit_px(UI_TEXT_BODY,network->ssid,346,45);
+        ui_text_fixed_vc(fb,88,y,px,network->ssid,EPD_DRAW_ALIGN_LEFT,false);
+        const char *security = !network->supported ? UI_MSG("暂不支持") :
+            network->requires_password ? UI_MSG("需要密码") : UI_MSG("开放网络");
+        px = ui_text_fit_px(UI_TEXT_CAPTION,security,176,33);
+        ui_text_fixed_vc(fb,636,y,px,security,EPD_DRAW_ALIGN_RIGHT,false);
+    }
+    ui_hairline(fb,954,36,612,UI_GRAY_SECTION_LINE);
+    if (s_network_count > NETWORK_ROWS) {
+        network_button(fb,7,"‹");
+        network_button(fb,9,"›");
+    }
+    network_button(fb,8,s_scan_error == ESP_OK ? UI_MSG("重新扫描") : UI_MSG("重试扫描"));
+    if (s_network_message[0]) {
+        int px = ui_text_fit_px(UI_TEXT_CAPTION,s_network_message,612,32);
+        ui_text_fixed_vc(fb,342,1055,px,s_network_message,EPD_DRAW_ALIGN_CENTER,false);
+    }
+    if (s_forget_confirm) draw_forget_card(fb);
+    else ui_setup_nav_draw(fb,true);
+}
 
 static void draw_networks(uint8_t* fb) {
     ui_clear_page(fb);
+    if (s_first_setup_wifi) {
+        draw_setup_networks(fb);
+        return;
+    }
     epd_fill_rect((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
     transfer_header(fb, UI_MSG("无线网络"));
     ui_text(fb, 42,UI_PAGE_Y(182), 24, UI_MSG("当前网络"), EPD_DRAW_ALIGN_LEFT, false);
@@ -419,10 +481,7 @@ static void draw_networks(uint8_t* fb) {
     fit_label(message, 21, 600);
     ui_text(fb, 42,UI_PAGE_Y(1014), 21, message, EPD_DRAW_ALIGN_LEFT, false);
     if (s_forget_confirm) draw_forget_card(fb);
-    if (s_first_setup_wifi) {
-        if (!s_forget_confirm)
-            ui_draw_button(fb,first_setup_skip_rect(),UI_MSG("跳过，进入首页"),false);
-    } else ui_nav_draw(fb, 3);
+    ui_nav_draw(fb, 3);
 }
 
 static void draw_password(uint8_t *fb){
@@ -641,7 +700,9 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
         app_redraw_t redraw = provisioning_action(origin);
         if (redraw == APP_REDRAW_PAGE) return redraw;
         render(ctx, ctx->fb);
-        s_area = ui_rect_union(old_rect, (EpdRect){UI_MARGIN,UI_PAGE_Y(240), ui_content_width(), 744});
+        EpdRect controls = s_first_setup_wifi ? (EpdRect){36,632,612,450} :
+            (EpdRect){UI_MARGIN,UI_PAGE_Y(240),ui_content_width(),744};
+        s_area = ui_rect_union(old_rect, controls);
         s_settle = false;
         return APP_REDRAW_AREA;
     }
@@ -1110,14 +1171,15 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     s_settle = next.changed_count != s_status.changed_count || next.done_count != s_status.done_count ||
         (s_status.state == READ_PICO_TRANSFER_UPLOADING && next.state != READ_PICO_TRANSFER_UPLOADING);
     s_status = next;
-    if (network_changed) prepare_qr();
-    if (s_settle) {
+    // 二维码在状态区之外；网络变化时，整页刷新优先于上传完成的局刷。
+    // The QR lives outside the status area, so a network change takes priority.
+    if (network_changed) {
+        prepare_qr();
         s_free = book_store_free_bytes(&s_root);
-        draw_status(ctx->fb);
-        s_area = status_rect();
-        return APP_REDRAW_AREA;
+        s_settle = false;
+        return APP_REDRAW_PAGE;
     }
-    if (network_changed) { s_free = book_store_free_bytes(&s_root); return APP_REDRAW_PAGE; }
+    if (s_settle) s_free = book_store_free_bytes(&s_root);
     draw_status(ctx->fb);
     s_area = status_rect();
     return APP_REDRAW_AREA;
@@ -1195,6 +1257,7 @@ static app_redraw_t transfer_back(app_ctx_t *ctx) {
     if (s_usb_entry || usb_storage_active()) return stop_usb_for_navigation(ctx, false);
     if (s_view == TRANSFER_PASSWORD) return cancel_password();
     if (s_font_wifi && !s_forget_confirm) {
+        if (s_first_setup_wifi) app_first_setup_back_from_wifi();
         s_font_wifi_returned = true;
         ctx->request_return = true;
         return APP_REDRAW_NONE;
@@ -1219,12 +1282,15 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     if (s_usb_return_pending || s_status.state == READ_PICO_TRANSFER_UPLOADING) return APP_REDRAW_NONE;
     if(s_view==TRANSFER_PASSWORD)return password_gesture(ctx,ev);
     if(s_view==TRANSFER_NETWORKS&&s_forget_confirm)return forget_card_gesture(ev);
-    if (s_first_setup_wifi && ev->type == UI_GESTURE_TAP &&
-        ui_rect_hit(first_setup_skip_rect(),ev->x0,ev->y0) &&
-        ui_rect_hit(first_setup_skip_rect(),ev->x,ev->y)) {
-        app_first_setup_skip_wifi();
-        ctx->request_return = true;
-        return APP_REDRAW_NONE;
+    if (s_first_setup_wifi && ev->type == UI_GESTURE_TAP) {
+        EpdRect previous = ui_setup_nav_rect(false), next = ui_setup_nav_rect(true);
+        if (ui_rect_hit(previous,ev->x0,ev->y0) && ui_rect_hit(previous,ev->x,ev->y))
+            return transfer_back(ctx);
+        if (ui_rect_hit(next,ev->x0,ev->y0) && ui_rect_hit(next,ev->x,ev->y)) {
+            app_first_setup_skip_wifi();
+            ctx->request_return = true;
+            return APP_REDRAW_NONE;
+        }
     }
     if (ev->type == UI_GESTURE_TAP && !s_first_setup_wifi && !s_usb_entry && !usb_storage_active()) {
         int tab = ui_nav_hit(ev->x0, ev->y0);
@@ -1235,7 +1301,7 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
             return APP_REDRAW_NONE;
         }
     }
-    if (ui_nav_subpage_close_hit(ev)) return transfer_back(ctx);
+    if (!s_first_setup_wifi && ui_nav_subpage_close_hit(ev)) return transfer_back(ctx);
     if (s_view == TRANSFER_METHODS) return method_gesture(ctx, ev);
     if (s_view != TRANSFER_HOME) return provisioning_gesture(ctx, ev);
     int old = s_pressed;

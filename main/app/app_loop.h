@@ -23,10 +23,10 @@ typedef struct {
     bool sensor_ready;
     /// 开机停在哪一页。断电续跑自检时是自检页，平时是概览页。/ First page: self-test when resuming a power-cut run, otherwise overview.
     const app_desc_t* first_app;
-    /// 深睡直接续读不重复装载系统字体。/ Direct reader resume skips redundant system-face loading.
+    /// 深睡时直接打开上次的阅读位置。/ Deep-sleep resume opens the previous reading position.
     bool reader_resume;
-    /// 启动画面已推屏后，首页可用的预热截止时间（微秒）。/ Home preparation deadline after the startup notice was shown, in microseconds.
-    int64_t home_wake_deadline_us;
+    /// 唤醒提示实际呈现的时刻（微秒）。/ Time when the wake notice was presented, in microseconds.
+    int64_t wake_notice_shown_us;
     /// 在线升级启动页完成显示的时刻（微秒，0 表示未显示）。/ Time the online-update splash became visible, in microseconds (0 if skipped).
     int64_t upgrade_splash_shown_us;
 } app_loop_config_t;

@@ -18,6 +18,7 @@ TEST = r'''
 #include "book_recent_index.h"
 #include "book_title.h"
 #include "shelf_perf.h"
+#include "esp_timer.h"
 
 static int walks, commits;
 static unsigned documents;
@@ -104,7 +105,8 @@ int main(int argc,char **argv) {
         book_recent_index_flush();
     } else if (!strcmp(command,"miss")) {
         assert(!book_recent_index_get(false) && walks==0);
-        const book_recent_view_t *view=book_recent_index_get(true);
+        assert(!book_recent_index_prepare(esp_timer_get_time()-1) && walks==0);
+        const book_recent_view_t *view=book_recent_index_prepare(esp_timer_get_time()+2500000);
         assert(view && walks==1);
         book_recent_index_flush();
     } else if (!strcmp(command,"hit")) {

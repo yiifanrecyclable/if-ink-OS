@@ -1246,8 +1246,7 @@ static uint64_t shelf_cover_identity(const shelf_entry_t *item) {
 }
 
 static void prepare_covers(app_ctx_t* ctx) {
-    if ((s_view != SHELF && s_view != MANAGE) || s_scan_pending)
-        return;
+    if ((s_view != SHELF && s_view != MANAGE && s_view != READING) || s_scan_pending) return;
     uint32_t epoch_now = book_index_cache_epoch();
     if (s_shelf_cover_epoch != epoch_now) {
         invalidate_covers();
@@ -2580,7 +2579,7 @@ bool app_book_draw_reading_cover(uint8_t *fb) {
     ui_fade_region(fb, page, 0xa0);
     epd_set_rotation(previous);
     unlock_draw();
-    return ui_reading_cover_draw(fb, cover, (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT});
+    return ui_reading_cover_draw_lock(fb);
 }
 
 static void draw_landscape_body(uint8_t *fb, size_t page, bool example) {
@@ -4596,21 +4595,28 @@ static bool shelf_try_index(void) {
 }
 
 static void prepare_startup_covers(int64_t deadline_us) {
-    if (s_view != SHELF || !record_store_ready() || app_settings_shelf_list() ||
+    if ((s_view != SHELF && s_view != READING) || !record_store_ready() ||
         esp_timer_get_time() >= deadline_us) return;
-    s_book_options = content_options_load(false, app_settings_shelf_recent_sort());
-    if (!shelf_try_index() || esp_timer_get_time() >= deadline_us) return;
-
     app_ctx_t ctx = {.leaf=0};
+    s_book_options = content_options_load(false, app_settings_shelf_recent_sort());
+    if (s_view == READING) shelf_index_checkpoint(&ctx, false);
+    bool ready = !s_scan_pending && (s_shelf_cache_valid || (s_shelf_paged && s_shelf_disk_valid)) &&
+                 s_store_revision == book_store_revision() && s_shelf_titles == book_title_revision() &&
+                 s_shelf_progress_valid && s_shelf_progress_revision == progress_kv_revision() &&
+                 !s_shelf_progress_path[0] && shelf_load_page(0);
+    if ((!ready && !shelf_try_index()) || app_settings_shelf_list() || esp_timer_get_time() >= deadline_us) return;
+
     prepare_covers(&ctx);
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     const book_cover_size_t size = shelf_grid_side() == 2 ? BOOK_COVER_LARGE : BOOK_COVER_SMALL;
+    const size_t reserve = s_view == READING ? READER_COVER_FREE_RESERVE : SHELF_SPARE_RESERVE;
+    const uint32_t media = record_store_media_epoch();
     // 先读已有缩略图，剩余预算再补缺图。/ Read existing thumbnails first, then fill misses if time remains.
     unsigned fitted = 0, previewed = 0;
     for (int row = 0; row < shelf_rows(); ++row) {
         if (deadline_us-esp_timer_get_time() < 100000 ||
-            !record_store_ready() || s_shelf_disk_media != record_store_media_epoch() ||
-            heap_caps_get_free_size(caps) < SHELF_SPARE_RESERVE+book_cover_capacity(size)) return;
+            !record_store_ready() || media != record_store_media_epoch() ||
+            heap_caps_get_free_size(caps) < reserve+book_cover_capacity(size)) return;
         const shelf_entry_t *entry = shelf_entry_at(row);
         if ((s_cover_pending_mask & (1u << row)) && entry && book_cover_fitted_file_exists(entry->path,size)) {
             fitted |= 1u << row;
@@ -4621,8 +4627,8 @@ static void prepare_startup_covers(int64_t deadline_us) {
         unsigned remaining = s_cover_pending_mask & ~previewed & (pass == 0 ? fitted : ~fitted);
         while (remaining) {
             if (deadline_us-esp_timer_get_time() < (pass == 0 ? 300000 : 600000) ||
-                heap_caps_get_free_size(caps) < SHELF_SPARE_RESERVE+book_cover_capacity(size) ||
-                !record_store_ready() || s_shelf_disk_media != record_store_media_epoch()) return;
+                heap_caps_get_free_size(caps) < reserve+book_cover_capacity(size) ||
+                !record_store_ready() || media != record_store_media_epoch()) return;
             const int row = __builtin_ctz(remaining);
             remaining &= ~(1u << row);
             shelf_cover_t *slot = &s_covers[row];
@@ -4650,6 +4656,7 @@ void app_book_prepare_startup_content(int64_t deadline_us) {
     }
     prepare_startup_covers(deadline_us);
     s_cover_next_ms = esp_timer_get_time()/1000+450;
+    if (s_view == READING) s_stats_last_ms = 0;
 }
 
 bool app_book_finish_startup_cover(int64_t now_ms) {

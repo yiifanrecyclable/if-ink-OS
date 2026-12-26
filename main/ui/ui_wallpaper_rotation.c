@@ -73,7 +73,12 @@ static void walk(pool_t *pool,const char *directory,unsigned depth){
 static pool_t collect(const char *directory){
     pool_t pool={0};
     if(!wallpaper_rotation_directory_valid(directory)){pool.status=WALLPAPER_ROTATION_INVALID;return pool;}
-    walk(&pool,directory,0);return pool;
+    char root[288];snprintf(root,sizeof(root),"%s",directory);
+    size_t n=strlen(root);while(n&&root[n-1]=='/')root[--n]='\0';
+    struct stat st;
+    if(lstat(root,&st)){pool.status=WALLPAPER_ROTATION_IO;return pool;}
+    if(!S_ISDIR(st.st_mode)){pool.status=WALLPAPER_ROTATION_INVALID;return pool;}
+    walk(&pool,root,0);return pool;
 }
 unsigned wallpaper_rotation_count(const char *directory){
     pool_t pool=collect(directory);unsigned n=pool.status==WALLPAPER_ROTATION_OK?pool.count:0;free(pool.items);return n;

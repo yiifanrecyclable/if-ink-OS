@@ -188,6 +188,7 @@ void ui_blit_bmp(
 void ui_draw_icon(
     uint8_t* framebuffer, int cx, int cy, int size, ui_icon_t icon, uint8_t gray
 );
+void ui_draw_cloud_app_icon(uint8_t *fb, int cx, int cy, bool onedrive);
 
 void ui_draw_round_checkbox(uint8_t *fb, int cx, int cy, bool checked, uint8_t ink);
 

@@ -24,6 +24,9 @@ static bool reader_active;
 static unsigned home_prewarms;
 static unsigned prepare_splash_draws, startup_home_prepares, startup_shelf_prepares;
 static bool setup_completed;
+static bool expect_reader_prepare;
+static unsigned restored_reading_font;
+static int enters, fulls;
 static app_redraw_t finish_setup(app_ctx_t *ctx) {
     ctx->request_app = app_home_page();
     return APP_REDRAW_NONE;
@@ -43,6 +46,7 @@ void ui_prepare_splash_draw(uint8_t *fb, const char *version) {
 }
 void app_dashboard_prepare_startup(int64_t deadline_us) {
     assert(deadline_us == esp_timer_get_time()+2500000);
+    if (expect_reader_prepare) assert(enters==1 && !fulls);
     ++startup_home_prepares;
 }
 void app_book_prepare_startup_content(int64_t deadline_us) {
@@ -55,6 +59,10 @@ esp_err_t app_book_flush_pending(void){return pending_error;}
 bool app_book_reader_active(void){return reader_active;}
 const char *app_book_sleep_resume_path(void){return NULL;}
 bool app_font_activate_system(void){return true;}
+void app_font_restore_reading(const char *path) {
+    assert(!strcmp(path,"other") && startup_home_prepares==1 && startup_shelf_prepares==1);
+    ++restored_reading_font;
+}
 EpdRect ui_power_dialog_rect(void) {return (EpdRect){72,240,540,700};}
 void ui_power_dialog_draw(uint8_t* fb) {(void)fb;++power_dialog_draws;}
 ui_power_action_t ui_power_dialog_handle(const ui_gesture_event_t* event) {
@@ -69,8 +77,8 @@ void book_index_cache_invalidate_all(void){++cache_invalidations;}
 static jmp_buf done;
 typedef struct { int x, y, count, error; } sample_t;
 static sample_t samples[32];
-static int sample_count, step, ticks, enters, exits, touch_calls, keys[3], events[16];
-static int menus, highlights, restores, fulls, mode, tick_consumed[32];
+static int sample_count, step, ticks, exits, touch_calls, keys[3], events[16];
+static int menus, highlights, restores, mode, tick_consumed[32];
 static int long_keys;
 static app_redraw_t long_key(app_ctx_t* c, int k) { assert(k==UI_KEY_2); ++long_keys; c->request_menu=true; return APP_REDRAW_NONE; }
 static app_redraw_t response;
@@ -166,7 +174,7 @@ static void ready(app_ctx_t*c) {(void)c;media_ready++;}
 EpdRect ui_content_refresh_area(void) {return (EpdRect){0,0,684,1000};}
 const app_desc_t* app_home_page(void) {return &first;}
 void app_dashboard_prepare_wake(int64_t deadline_us) {
-    assert(deadline_us == 2500000 && !fulls);
+    assert(deadline_us == 2510000 && !fulls);
     ++home_prewarms;
 }
 const app_desc_t* app_at(int i) {return i==0?&first:i==1?&second:NULL;}
@@ -239,13 +247,22 @@ static void home_case(void) {
 }
 int main(void) {
     {
-        app_loop_config_t config={.first_app=&second,.reader_resume=true,.home_wake_deadline_us=2500000};
+        app_loop_config_t config={.first_app=&second,.reader_resume=true,.wake_notice_shown_us=10000};
         reset();reader_active=true;run_config(&config);
         assert(enters==1&&!exits&&!home_prewarms);
         reset();reader_active=false;second.on_exit=leave;run_config(&config);
         assert(enters==2&&exits==1&&home_prewarms==1);
         reset();home_prewarms=0;config.first_app=&first;config.reader_resume=false;run_config(&config);
         assert(enters==1&&!exits&&home_prewarms==1);
+        reset();
+        config.first_app = &second;
+        config.reader_resume = true;
+        reader_active = font_due = expect_reader_prepare = true;
+        startup_home_prepares = startup_shelf_prepares = restored_reading_font = 0;
+        add(0,0,0,0);add(0,0,0,0);
+        run_config(&config);
+        assert(enters==1 && !exits && startup_home_prepares==1 && startup_shelf_prepares==1 && restored_reading_font==1);
+        expect_reader_prepare = false;
     }
     {
         app_ctx_t wake_ctx={0};app_desc_t wake_page={0};fulls=mode=0;resume_pending=true;

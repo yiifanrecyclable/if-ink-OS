@@ -16,6 +16,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "zlib.h"
 
 #ifdef ESP_PLATFORM
@@ -109,8 +110,9 @@ static void insert(const char *path, const book_progress_t *progress, bool updat
     if (update) fill_title(entry);
 }
 
-static bool collect(const char *path, const book_progress_t *progress, void *unused) {
-    (void)unused;
+static bool collect(const char *path, const book_progress_t *progress, void *context) {
+    const int64_t deadline = *(const int64_t *)context;
+    if (deadline && esp_timer_get_time() >= deadline) return false;
     insert(path, progress, false);
     return true;
 }
@@ -150,19 +152,21 @@ static bool load(uint32_t sequence) {
            verify_entries(view->documents, view->document_count, false, true);
 }
 
-static bool rebuild_index(uint32_t sequence) {
+static bool rebuild_index(uint32_t sequence, int64_t deadline) {
     memset(s_file, 0, sizeof(*s_file));
     s_file->magic = RECENT_MAGIC;
     s_file->sequence = sequence;
     s_file->view.all_books = 1;
-    if (book_progress_snapshot_list(collect, NULL) != ESP_OK) return false;
+    if (book_progress_snapshot_list(collect, &deadline) != ESP_OK ||
+        (deadline && esp_timer_get_time() >= deadline)) return false;
     for (uint32_t i = 0; i < s_file->view.book_count; ++i) fill_title(&s_file->view.books[i]);
     for (uint32_t i = 0; i < s_file->view.document_count; ++i) fill_title(&s_file->view.documents[i]);
+    if (deadline && esp_timer_get_time() >= deadline) return false;
     s_dirty = true;
     return true;
 }
 
-const book_recent_view_t *book_recent_index_get(bool rebuild) {
+static const book_recent_view_t *recent_index_get(bool rebuild, int64_t deadline) {
     record_store_lock();
     const uint32_t media = record_store_media_epoch();
     const unsigned progress = progress_kv_revision(), titles = book_title_revision();
@@ -189,7 +193,7 @@ const book_recent_view_t *book_recent_index_get(bool rebuild) {
                 if (s_valid) perf.a = 1;
             }
             if (!s_valid && rebuild) {
-                s_valid = rebuild_index(sequence);
+                s_valid = rebuild_index(sequence, deadline);
                 perf.a = s_valid ? 2 : -1;
             }
             if (s_valid) {
@@ -204,6 +208,13 @@ const book_recent_view_t *book_recent_index_get(bool rebuild) {
     s_documents = documents;
     record_store_unlock();
     return s_valid ? &s_file->view : NULL;
+}
+
+const book_recent_view_t *book_recent_index_get(bool rebuild) { return recent_index_get(rebuild, 0); }
+
+const book_recent_view_t *book_recent_index_prepare(int64_t deadline_us) {
+    if (esp_timer_get_time() >= deadline_us) return NULL;
+    return recent_index_get(true, deadline_us);
 }
 
 void book_recent_index_note(const char *path, const book_progress_t *progress, unsigned before, unsigned after) {

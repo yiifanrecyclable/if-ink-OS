@@ -45,10 +45,14 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='input-lock-') as tmp:
     test.write_text('#define main keyboard_tests\n#include "'+str(ROOT/'tools/text_input_host_test.c')+'"\n#undef main\n'+
         '#include "ui_standard_font.h"\n'
         'static void ui_dictionary_catalog_leave(void) {}\n'
-        'static void ui_dictionary_catalog_interrupt(void) {}\n' 
+        'static void ui_dictionary_catalog_interrupt(void) {}\n'
         'void ui_standard_font_leave(standard_font_owner_t owner){assert(owner==STANDARD_FONT_SETTINGS||owner==STANDARD_INPUT_SETTINGS);}\n'
         'void ui_standard_font_interrupt(standard_font_owner_t owner){assert(owner==STANDARD_FONT_SETTINGS||owner==STANDARD_INPUT_SETTINGS);}\n'
-        'static ui_text_input_t s_text_input; static char s_editor[257]; static bool s_quote_dragging; static int s_banner_height_drag;\n'
+        'static ui_text_input_t s_text_input; static char s_editor[257], s_notice[128];\n'
+        'static bool s_sync_pending, s_sync_active, s_reset_confirm;\n'
+        'static bool cloud_settings_page(void) {return false;}\n'
+        'static void cloud_close(void) {}\nstatic void cloud_leave(void) {}\n'
+        'static void home_widget_picker_clear(void) {}\nstatic void app_time_service_stop(void) {}\n'
         'enum { SETTINGS_TEXT_EDIT=19 }; static int s_page=SETTINGS_TEXT_EDIT;\n'
         'static void quote_preview_clear(void) {}\nstatic void online_close(void) {}\nstatic void app_files_wallpaper_close(void) {}\n'
         'static void ttf_name_preview_pause(void) {}\nstatic void banner_picker_clear(void) {}\n'+callback('settings_exit')+'\n'+callback('on_before_lock')+r"""

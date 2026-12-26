@@ -10,3 +10,6 @@ typedef struct { char path[WALLPAPER_PREF_PATH_BYTES],last[WALLPAPER_PREF_PATH_B
 esp_err_t wallpaper_preferences_load(wallpaper_preferences_t *out);
 /// 写非当前槽并同步/读回校验，失败保留上一完整副本。/ Sync and verify the inactive slot, retaining the last complete copy on failure.
 esp_err_t wallpaper_preferences_save(const wallpaper_preferences_t *value);
+/// 书封轮播位置使用独立双槽。/ Reading-cover rotation uses separate slots.
+esp_err_t reading_cover_preferences_load(wallpaper_preferences_t *out);
+esp_err_t reading_cover_preferences_save(const wallpaper_preferences_t *value);

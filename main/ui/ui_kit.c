@@ -19,9 +19,19 @@
 #include "ttf_font.h"
 #include "ui_font.h"
 #include "settings.h"
+#include "ui_bitmap.h"
+#include "assets/nutstore_app_icon.h"
+#include "assets/onedrive_app_icon.h"
 
 #define UI_SEL_INSET 4
 #define UI_SEL_RING 3
+
+void ui_draw_cloud_app_icon(uint8_t *fb, int cx, int cy, bool onedrive) {
+    const int width = onedrive ? ONEDRIVE_APP_ICON_WIDTH : NUTSTORE_APP_ICON_WIDTH;
+    const int height = onedrive ? ONEDRIVE_APP_ICON_HEIGHT : NUTSTORE_APP_ICON_HEIGHT;
+    ui_bitmap_draw(fb, (EpdRect){cx - width/2, cy - height/2, width, height},
+                   onedrive ? onedrive_app_icon : nutstore_app_icon);
+}
 
 static bool s_system_text_scale = true;
 static bool s_system_ttf;

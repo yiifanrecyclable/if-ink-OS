@@ -39,6 +39,10 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     grid_top,row_step,recent_top=home_geometry[3],home_geometry[6],home_geometry[10]
     assert recent_top==BANNER_BOTTOM+320==696
     assert BANNER_BOTTOM<grid_top and grid_top+3*row_step+51<=recent_top
+    def check_module_rules(frame):
+        for y in (BANNER_BOTTOM,recent_top):
+            assert frame[y*342:(y+2)*342] == bytes([0x66])*684
+    check_module_rules(home_frame)
     assert tone(home_frame,342,BANNER_BOTTOM)<15 and tone(home_frame,342,recent_top)<15
     assert tone(initial,0,BANNER_BOTTOM)<15 and tone(initial,342,BANNER_BOTTOM)<15
     text_tab=tap(230,420)
@@ -52,6 +56,30 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     assert slot_b['banner_slot']==1 and banner(other)==banner(initial) and other!=initial
     assert render(events=text_tab+';'+tap(342,596))[0]['settings_page']==23
     assert render(events=text_tab+';'+tap(342,684))[0]['settings_page']==22
+    # 核对局刷后、模拟器补画前的画面。/ Check the partial-refresh frame before the simulator repaints it.
+    env['PICO_SIM_SETTINGS_LIVE_REFRESH']='1'
+    edit=text_tab+';'+tap(342,596)
+    clear=tap(464,462)
+    switch_language=tap(65,1152)
+    type_a=tap(42,975)
+    enter=edit+';'+clear+';'+switch_language+';'+type_a
+    for native,persisted in (('settings-21',config),('settings-47',out/'nvs/if_content/banner_b')):
+        _,opened=render(native,edit)
+        _,cleared=render(native,edit+';'+clear)
+        info,typed=render(native,enter)
+        assert info['settings_page']==23
+        assert opened[210*342:410*342]!=cleared[210*342:410*342], (native,'clear did not repaint the field')
+        assert cleared[210*342:410*342]!=typed[210*342:410*342], (native,'typing did not repaint the field')
+        assert cleared[1104*342:1200*342]!=typed[1104*342:1200*342], (native,'keyboard mode did not repaint')
+        info,_=render(native,enter+';'+tap(619,1152))
+        assert info['settings_page']==21 and info['banner_text']=='a'
+        info,_=render(native,enter+';'+tap(60,110))
+        assert info['settings_page']==21 and info['banner_text']!='a' and not persisted.exists()
+        info,_=render(native,enter+';'+tap(619,1152)+';'+save)
+        assert info['quote_settings_committed'] and info['route']==0 and persisted.exists()
+        assert render(native)[0]['banner_text']=='a'
+        persisted.unlink()
+    del env['PICO_SIM_SETTINGS_LIVE_REFRESH']
     off=text_tab+';'+tap(590,508)
     show=text_tab+';'+tap(480,508)
     info,image_only=render(events=off)
@@ -225,8 +253,9 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     # Both slots can hold banners. Editing and saving B leaves every byte of A untouched.
     config.write_bytes(saved)
     render('settings-46',tap(340,244))
-    home,_=render('baseline-home')
+    home,both_banners=render('baseline-home')
     assert home['home_widgets']==[0,0]
+    check_module_rules(both_banners)
     assert render('baseline-home','l,340,200,340,200')[0]['home_quote_slot']==0
     assert render('baseline-home','l,340,520,340,520')[0]['home_quote_slot']==1
     assert render('settings-21','k,1,0,0,0')[0]['route']==0
@@ -272,6 +301,7 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build',prefix='banner-layers-') as te
     # August spans six weeks with either first weekday. Only B's right grid changes.
     env['PICO_SIM_HOME_DAY']=str((date(2026,8,31)-date(1970,1,1)).days)
     _,with_lunar=render('baseline-home')
+    check_module_rules(with_lunar)
     assert all(any(tone(with_lunar,x,y)<8 for x in range(205,638)
                    for y in range(57+376+row*40,57+376+(row+1)*40)) for row in range(6))
     week_sunday=tap(570,999)

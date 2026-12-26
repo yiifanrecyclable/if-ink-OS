@@ -66,7 +66,8 @@ static uint8_t s_ime_disabled;
 #define NVS_KEY_SYS_FONT "sys_font"
 #define NVS_KEY_SYS_SIZE "sys_size"
 #define NVS_KEY_WALLPAPER "wallpaper"
-#define NVS_KEY_READING_COVER "reader_cover"
+#define NVS_KEY_READING_COVER_LEGACY "reader_cover"
+#define NVS_KEY_READING_COVER "reader_cover_v2"
 #define NVS_KEY_WAKE "lwake"
 #define NVS_KEY_BOOT "lboot"
 #define NVS_KEY_PICKUP "pickup"
@@ -185,7 +186,11 @@ static esp_err_t settings_read_str(nvs_handle_t h,const char *key,char *value,si
         if(!strcmp(key,NVS_KEY_DEVICE_NAME)&&!value[0])e=ESP_ERR_INVALID_RESPONSE;
         if(!strcmp(key,NVS_KEY_AVATAR)&&value[0]&&strncmp(value,"/sdcard/",8))e=ESP_ERR_INVALID_RESPONSE;
         if((!strcmp(key,NVS_KEY_WALLPAPER)||!strcmp(key,"wp_last"))&&value[0]&&!wallpaper_card_path_valid(value))e=ESP_ERR_INVALID_RESPONSE;
-        if(!strcmp(key,NVS_KEY_READING_COVER)&&value[0]&&!reading_cover_card_path_valid(value))e=ESP_ERR_INVALID_RESPONSE;
+        if (!strcmp(key,NVS_KEY_READING_COVER) && value[0] &&
+            !(value[*size-2]=='/' ? reading_cover_directory_valid(value) : reading_cover_card_path_valid(value)))
+            e=ESP_ERR_INVALID_RESPONSE;
+        if (!strcmp(key,NVS_KEY_READING_COVER_LEGACY) && value[0] && !reading_cover_card_path_valid(value))
+            e=ESP_ERR_INVALID_RESPONSE;
     }
     if(e!=ESP_OK&&e!=ESP_ERR_NVS_NOT_FOUND&&!s_load_error)s_load_error=e;
     return e;
@@ -265,7 +270,7 @@ void app_settings_init(void) {
     if (nvs_open(FIRST_SETUP_NS,NVS_READONLY,&install) == ESP_OK) {
         uint8_t state = FIRST_SETUP_NONE;
         if (nvs_get_u8(install,FIRST_SETUP_KEY,&state) == ESP_OK &&
-            state >= FIRST_SETUP_WELCOME && state <= FIRST_SETUP_FOLDERS)
+            state >= FIRST_SETUP_WELCOME && state <= FIRST_SETUP_CLOUD)
             s_first_setup = (first_setup_state_t)state;
         nvs_close(install);
     }
@@ -346,8 +351,12 @@ void app_settings_init(void) {
     if (settings_read_str(h, NVS_KEY_WALLPAPER, s_wallpaper, &wallpaper_len) != ESP_OK ||
         !wallpaper_card_path_valid(s_wallpaper)) s_wallpaper[0] = 0;
     size_t cover_len = sizeof(s_reading_cover);
-    if (settings_read_str(h, NVS_KEY_READING_COVER, s_reading_cover, &cover_len) != ESP_OK)
-        s_reading_cover[0] = 0;
+    esp_err_t cover_status = settings_read_str(h, NVS_KEY_READING_COVER, s_reading_cover, &cover_len);
+    if (cover_status == ESP_ERR_NVS_NOT_FOUND) {
+        cover_len = sizeof(s_reading_cover);
+        cover_status = settings_read_str(h, NVS_KEY_READING_COVER_LEGACY, s_reading_cover, &cover_len);
+    }
+    if (cover_status != ESP_OK) s_reading_cover[0] = '\0';
     size_t last_len=sizeof(s_wallpaper_last);
     if(settings_read_str(h,"wp_last",s_wallpaper_last,&last_len)!=ESP_OK || !wallpaper_card_path_valid(s_wallpaper_last)) s_wallpaper_last[0]=0;
     uint8_t wake = 0;
@@ -577,12 +586,28 @@ esp_err_t app_settings_set_system_font_size(uint8_t percent) {
 }
 const char* app_settings_wallpaper_path(void) { return s_wallpaper; }
 const char *app_settings_reading_cover_path(void) { return s_reading_cover; }
-esp_err_t app_settings_save_reading_cover(const char *path) {
-    if (!path || strlen(path) >= sizeof(s_reading_cover) || (*path && !reading_cover_card_path_valid(path)))
-        return ESP_ERR_INVALID_ARG;
-    esp_err_t err = settings_storage_put_str(NVS_NS, NVS_KEY_READING_COVER, path);
+bool app_settings_reading_cover_rotating(void) {
+    size_t n = strlen(s_reading_cover);
+    return n && s_reading_cover[n-1] == '/';
+}
+static esp_err_t reading_cover_store(const char *path) {
+    const char *phase;
+    esp_err_t err = settings_storage_put_str_bounded(NVS_NS, NVS_KEY_READING_COVER, path,
+                                                    sizeof(s_reading_cover), &phase);
     if (err == ESP_OK) strlcpy(s_reading_cover, path, sizeof(s_reading_cover));
     return settings_result(NVS_KEY_READING_COVER, err);
+}
+esp_err_t app_settings_save_reading_cover(const char *path) {
+    if (!path || (*path && !reading_cover_card_path_valid(path))) return ESP_ERR_INVALID_ARG;
+    return reading_cover_store(path);
+}
+esp_err_t app_settings_set_reading_cover_directory(const char *path) {
+    if (!reading_cover_directory_valid(path)) return ESP_ERR_INVALID_ARG;
+    char directory[sizeof(s_reading_cover)];
+    size_t n = strlen(path);
+    if (snprintf(directory, sizeof(directory), "%s%s", path, path[n-1]=='/' ? "" : "/") >= (int)sizeof(directory))
+        return ESP_ERR_INVALID_ARG;
+    return reading_cover_store(directory);
 }
 // 目录以末尾斜线存入既有字段，保持备份格式不变。/ A trailing slash encodes a directory in the existing backup field.
 bool app_settings_wallpaper_rotating(void) { size_t n=strlen(s_wallpaper);return n && s_wallpaper[n-1]=='/'; }
@@ -903,17 +928,21 @@ first_setup_state_t app_settings_first_setup(void) { return s_first_setup; }
 
 bool app_settings_first_setup_pending(void) {
     return s_first_setup == FIRST_SETUP_WELCOME || s_first_setup == FIRST_SETUP_TIME_ZONE ||
-           s_first_setup == FIRST_SETUP_FOLDERS || s_first_setup == FIRST_SETUP_NETWORK;
+           s_first_setup == FIRST_SETUP_FOLDERS || s_first_setup == FIRST_SETUP_CLOUD ||
+           s_first_setup == FIRST_SETUP_NETWORK;
 }
 
 esp_err_t app_settings_set_first_setup(first_setup_state_t state) {
-    if (state == s_first_setup && app_settings_first_setup_pending()) return ESP_OK;
-    // 旧种子和已完成标记保留原值，按流程判断合法转换。/ Keep old marker values and validate transitions by step.
-    if (!((s_first_setup == FIRST_SETUP_WELCOME && state == FIRST_SETUP_TIME_ZONE) ||
-          (s_first_setup == FIRST_SETUP_TIME_ZONE && state == FIRST_SETUP_FOLDERS) ||
-          (s_first_setup == FIRST_SETUP_FOLDERS && state == FIRST_SETUP_NETWORK) ||
-          (s_first_setup == FIRST_SETUP_NETWORK && state == FIRST_SETUP_DONE)))
-        return ESP_ERR_INVALID_STATE;
+    if (!app_settings_first_setup_pending()) return ESP_ERR_INVALID_STATE;
+    if (state == s_first_setup) return ESP_OK;
+    // 旧种子和阶段编号保留；导航只走相邻的步骤。/ Keep existing seed values and allow adjacent navigation only.
+    static const first_setup_state_t flow[] = {FIRST_SETUP_WELCOME,FIRST_SETUP_TIME_ZONE,FIRST_SETUP_FOLDERS,
+                                               FIRST_SETUP_CLOUD,FIRST_SETUP_NETWORK,FIRST_SETUP_DONE};
+    bool adjacent = false;
+    for (size_t i = 0; i + 1 < sizeof(flow)/sizeof(flow[0]); ++i)
+        if ((flow[i] == s_first_setup && flow[i+1] == state) ||
+            (flow[i+1] == s_first_setup && flow[i] == state)) adjacent = true;
+    if (!adjacent) return ESP_ERR_INVALID_STATE;
     esp_err_t err = settings_storage_put_u8(FIRST_SETUP_NS,FIRST_SETUP_KEY,(uint8_t)state);
     if (err == ESP_OK) s_first_setup = state;
     return err;

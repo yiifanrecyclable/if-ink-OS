@@ -44,7 +44,21 @@ int simulator_transfer(uint8_t *fb,int view,int mode,const char *events){
  if(mode==2)on_tick(&ctx);
  if(view==TRANSFER_HOME&&mode!=2){read_pico_transfer_cfg_t cfg={.mode=mode};read_pico_transfer_start(&cfg);}
  if(view==TRANSFER_PASSWORD)ui_text_input_open(&s_password_input,s_password,sizeof(s_password),false,true,UI_INPUT_ENGLISH);
- prepare_qr();simulator_replay(&ctx,on_gesture,on_key,events);render(&ctx,fb);
+ if(view==TRANSFER_HOME && mode==READ_PICO_TRANSFER_MODE_STA && getenv("PICO_SIM_TRANSFER_QR_ON_UPLOAD_END")){
+     s_qr_url=true;
+     s_status.state=READ_PICO_TRANSFER_UPLOADING;
+     snprintf(s_status.url,sizeof(s_status.url),"http://192.0.2.2");
+     prepare_qr();
+     render(&ctx,fb);
+     ctx.now_ms+=2000;
+     app_redraw_t result=on_tick(&ctx);
+     if(result==APP_REDRAW_PAGE||result==APP_REDRAW_FULL)render(&ctx,fb);
+     else present(&ctx,result);
+ }else{
+     prepare_qr();
+     simulator_replay(&ctx,on_gesture,on_key,events);
+     render(&ctx,fb);
+ }
  if(ctx.request_app)simulator_route=app_index_of(ctx.request_app);
  if(ctx.request_return)simulator_route=2;
  simulator_transfer_mode=s_wifi_settings_only?3:s_usb_entry?2:s_mode;return s_view;

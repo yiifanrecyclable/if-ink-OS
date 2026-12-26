@@ -50,7 +50,7 @@ app_language_t app_settings_language(void);
 esp_err_t app_settings_set_language(app_language_t language);
 typedef enum {
     FIRST_SETUP_NONE, FIRST_SETUP_WELCOME, FIRST_SETUP_NETWORK, FIRST_SETUP_DONE,
-    FIRST_SETUP_TIME_ZONE, FIRST_SETUP_FOLDERS,
+    FIRST_SETUP_TIME_ZONE, FIRST_SETUP_FOLDERS, FIRST_SETUP_CLOUD,
 } first_setup_state_t;
 first_setup_state_t app_settings_first_setup(void);
 bool app_settings_first_setup_pending(void);
@@ -100,7 +100,9 @@ esp_err_t app_settings_set_system_font_size(uint8_t percent);
 /// 仅壁纸锁屏；旧样式接口保留供备份兼容。/ Wallpaper-only lock; retain legacy style API for backup compatibility.
 const char* app_settings_wallpaper_path(void);
 const char *app_settings_reading_cover_path(void);
+bool app_settings_reading_cover_rotating(void);
 esp_err_t app_settings_save_reading_cover(const char *path);
+esp_err_t app_settings_set_reading_cover_directory(const char *path);
 esp_err_t app_settings_set_wallpaper_path(const char* path);
 /// TF可用时双槽同步并读回确认；无卡保留NVS兼容。/ Sync/readback SD dual slots when mounted; retain NVS without a card.
 esp_err_t app_settings_save_wallpaper_path(const char *path);

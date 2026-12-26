@@ -46,9 +46,14 @@ static inline bool wallpaper_rotation_selectable(const char *directory) {
         (strncasecmp(directory, banner, n) || (directory[n] && directory[n] != '/')) &&
         (strncasecmp(directory, covers, m) || (directory[m] && directory[m] != '/'));
 }
+static inline bool reading_cover_directory_valid(const char *path) {
+    const char root[] = WALLPAPER_CARD_ROOT "/" PICO_READING_COVERS_REL;
+    const size_t n = sizeof(root) - 1;
+    return wallpaper_card_path_valid(path) && !strncasecmp(path, root, n) &&
+           (!path[n] || path[n] == '/');
+}
 static inline bool reading_cover_card_path_valid(const char *path) {
-    const char root[] = WALLPAPER_CARD_ROOT "/" PICO_READING_COVERS_REL "/";
-    if (!wallpaper_card_path_valid(path) || strncasecmp(path, root, sizeof(root) - 1)) return false;
+    if (!reading_cover_directory_valid(path)) return false;
     const char *suffix = strrchr(path, '.');
     return suffix && !strcasecmp(suffix, ".png");
 }

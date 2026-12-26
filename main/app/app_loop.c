@@ -27,6 +27,7 @@
 
 #include "app_loop.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include "battery_history.h"
@@ -506,8 +507,19 @@ void app_loop_run(const app_loop_config_t* config) {
     if (current == app_home_page() && config->upgrade_splash_shown_us > 0) {
         prepare_startup_home(&ctx, config->upgrade_splash_shown_us, &media_mounted, &media_invalidated);
         last_activity_ms = esp_timer_get_time()/1000;
-    } else if (current == app_home_page() && config->home_wake_deadline_us > 0) {
-        app_dashboard_prepare_wake(config->home_wake_deadline_us);
+    } else if (current == app_home_page() && config->wake_notice_shown_us > 0) {
+        app_dashboard_prepare_wake(config->wake_notice_shown_us + UI_PREPARE_SPLASH_BUDGET_MS * 500);
+    } else if (config->reader_resume && config->wake_notice_shown_us > 0 && record_store_ready()) {
+        // 开书保存进度后再准备列表，避免新缓存的进度版本立即过期。
+        // Warm the catalogs after reopening the book records its progress revision.
+        char reading_font[TTF_FONT_PATH_MAX];
+        snprintf(reading_font, sizeof(reading_font), "%s", ttf_font_path());
+        const int64_t prepare_since = esp_timer_get_time();
+        app_font_activate_system();
+        prepare_startup_home(&ctx, prepare_since, &media_mounted, &media_invalidated);
+        app_font_restore_reading(reading_font);
+        ctx.now_ms = esp_timer_get_time() / 1000;
+        last_activity_ms = ctx.now_ms;
     }
     // 首帧必须整屏 GC16：fb 里还是 app_main 画的开机图，DU 盖不掉。
     // First frame must be full GC16: fb still holds the splash; DU cannot cover it.

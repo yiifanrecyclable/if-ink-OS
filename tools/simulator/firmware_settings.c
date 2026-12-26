@@ -29,6 +29,10 @@ static app_redraw_t preview_settings_gesture(app_ctx_t *ctx,const ui_gesture_eve
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)on_tick(ctx);
  app_redraw_t result=on_gesture(ctx,event);
  if(app_settings_take_save_error()!=ESP_OK){ui_nav_notice_show(UI_MSG("保存失败，请重试"),ctx->now_ms);result=APP_REDRAW_PAGE;}
+ if(getenv("PICO_SIM_SETTINGS_LIVE_REFRESH")){
+     if(!settings_present(ctx,result)&&(result==APP_REDRAW_PAGE||result==APP_REDRAW_FULL))render(ctx,ctx->fb);
+     return result;
+ }
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)on_tick(ctx);
  if(s_page==SETTINGS_WALLPAPER_PREVIEW&&(result==APP_REDRAW_PAGE||result==APP_REDRAW_FULL))render(ctx,ctx->fb);
  if(s_page==SETTINGS_BLE_PAGER&&result==APP_REDRAW_PAGE)render(ctx,ctx->fb);
@@ -57,9 +61,10 @@ int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
  if(page==SETTINGS_INPUT){s_main_group=SETTINGS_DEVICE;ui_standard_font_open(STANDARD_INPUT_SETTINGS);}
  if(page==SETTINGS_QUOTE_FONT)quote_font_picker_open();
  if(page==SETTINGS_WALLPAPER_PREVIEW)page=SETTINGS_WALLPAPER_FIXED;
- if(page==SETTINGS_WALLPAPER_FIXED||page==SETTINGS_WALLPAPER_FOLDER||page==SETTINGS_READING_COVER)
+ if(page==SETTINGS_WALLPAPER_FIXED||page==SETTINGS_WALLPAPER_FOLDER||page==SETTINGS_READING_COVER||page==SETTINGS_READING_COVER_ROTATION)
      wallpaper_picker_open(&ctx,page==SETTINGS_WALLPAPER_FOLDER?WALLPAPER_PICK_ROTATION:
-                                page==SETTINGS_READING_COVER?WALLPAPER_PICK_READING_COVER:WALLPAPER_PICK_FIXED);
+                                page==SETTINGS_READING_COVER?WALLPAPER_PICK_READING_COVER:
+                                page==SETTINGS_READING_COVER_ROTATION?WALLPAPER_PICK_READING_ROTATION:WALLPAPER_PICK_FIXED);
 
  if(page==SETTINGS_TEXT_EDIT)profile_editor_open(true);
  s_page=quote?SETTINGS_TEXT_EDIT:(page==SETTINGS_RETIRED_4||page==SETTINGS_RETIRED_7||page==SETTINGS_RETIRED_15||page==SETTINGS_RETIRED_16||page==SETTINGS_RETIRED_17||page==SETTINGS_RETIRED_18)?SETTINGS_MAIN:(settings_page_t)page;
@@ -76,8 +81,10 @@ int simulator_settings(uint8_t *fb,int page,int folder_page,const char *events){
      s_time_zone_draft=app_zone_offset(app_settings_time_zone(),time(NULL));
  s_year=2026;s_month=10;s_day=5;s_hour=12;s_minute=0;
  if(s_page==SETTINGS_ONLINE_UPDATE)(void)if_update_check_all();
- if(s_page==SETTINGS_WALLPAPER_PREVIEW||s_page==SETTINGS_BLE_PAGER)render(&ctx,fb);
- simulator_replay(&ctx,preview_settings_gesture,on_key,events);render(&ctx,fb);
+ bool live_refresh=getenv("PICO_SIM_SETTINGS_LIVE_REFRESH")!=NULL;
+ if(live_refresh||s_page==SETTINGS_WALLPAPER_PREVIEW||s_page==SETTINGS_BLE_PAGER)render(&ctx,fb);
+ simulator_replay(&ctx,preview_settings_gesture,on_key,events);
+ if(!live_refresh)render(&ctx,fb);
  if(font_picker_page()&&!ui_standard_font_visible(STANDARD_FONT_SETTINGS)&&!ctx.request_app&&!getenv("PICO_SIM_DEFER_FONT_NAMES")){
      ctx.consumed=ctx.pressed=ctx.released=false;
      for(int i=0;i<=font_list_rows()+1&&!s_font_names_settled;++i){

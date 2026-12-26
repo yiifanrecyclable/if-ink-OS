@@ -230,12 +230,11 @@ void app_main(void) {
     shelf_perf_event(SP_WAKE_RESUME_RESULT, resume_pending, restored, restored ? (int)resume.tab : -1,
                      boot_pmu && boot_pmu->status_ok ? boot_pmu->wake_reason : -1);
 #endif
-    int64_t home_wake_deadline_us = 0;
+    int64_t wake_notice_shown_us = 0;
     int64_t upgrade_splash_shown_us = 0;
     if (restored) {
-        enum { HOME_WAKE_PREPARE_US = 2500000 };
         if (hw.touch_ready && present_wake_notice(&hl, framebuffer))
-            home_wake_deadline_us = esp_timer_get_time() + HOME_WAKE_PREPARE_US;
+            wake_notice_shown_us = esp_timer_get_time();
         display_resume_clean_next();
     } else {
         WAKE_SCOPE(splash, SP_WAKE_SPLASH, 0, 0);
@@ -291,7 +290,7 @@ void app_main(void) {
         // Production firmware always enters the product home; factory diagnostics stay outside user navigation.
         .first_app = first,
         .reader_resume = reader_resume,
-        .home_wake_deadline_us = home_wake_deadline_us,
+        .wake_notice_shown_us = wake_notice_shown_us,
         .upgrade_splash_shown_us = upgrade_splash_shown_us,
     });
 }

@@ -111,13 +111,21 @@ with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
   image.unlink();outside.unlink()
  # A transparent lock draws the actual reader body and leaves the regular wallpaper setting intact.
  covers=card/'pictures/reading covers';covers.mkdir()
- entry=tap(300,690)
+ entry=tap(505,300)
+ rotate_cover=tap(505,495)
+ assert frame('settings-9',tap(179,300))['settings_page']==30
+ assert frame('settings-9',tap(179,495))['settings_page']==29
+ assert frame('settings-9',tap(342,300))['settings_page']==9
+ assert frame('settings-9','t,179,300,505,300')['settings_page']==9
  empty=frame('settings-9',entry)
  assert empty['settings_page']==41 and empty['wallpaper_picker'][6]==0 and empty['wallpaper_picker'][8]==1048
  assert frame('settings-9',entry+';'+tap(626,1090))['wallpaper_picker'][5]==0
  row=bytes([0,0,0,0])*114+bytes([0,0,0,128])*114+bytes([0,0,0,255])*114
  cover=covers/'overlay.png';cover.write_bytes(png(342,608,[row]*608,color=6))
  (covers/'opaque.png').write_bytes(png(342,608))
+ legacy=base/'build/simulator/nvs/read_pico/reader_cover'
+ legacy.write_bytes(b'/sdcard/pictures/reading covers/overlay.png\0')
+ assert frame('settings-9')['reading_cover_path'].endswith('/overlay.png')
  (card/'books').mkdir()
  book='/sdcard/books/reading.txt'
  (card/'books/reading.txt').write_text(('A quiet moment to read. '*25+'\n')*15)
@@ -162,5 +170,28 @@ with tempfile.TemporaryDirectory(prefix='wallpaper-',dir=R/'build') as tmp:
  assert (base/'build/simulator/frame.bin').read_bytes()==fallback
  off=frame('settings-9',entry+';'+tap(520,83))
  assert off['settings_page']==9 and not off['reading_cover_path']
+ # Rotation accepts only transparent covers, stays in its own subtree, and survives a new process.
+ album_dir=covers/'Album';album_dir.mkdir()
+ turn=frame('settings-9',rotate_cover)
+ assert turn['settings_page']==48 and turn['wallpaper_directory']=='/sdcard/pictures/reading covers'
+ album=item(turn,'/sdcard/pictures/reading covers/Album')
+ select=rotate_cover+';'+album+';'+tap(342,1090)
+ assert frame('settings-9',select)['settings_page']==48
+ (album_dir/'First.png').write_bytes(png(342,608,[row]*608,color=6))
+ second=bytes([0,0,0,255])*114+bytes([0,0,0,128])*114+bytes([0,0,0,0])*114
+ (album_dir/'Second.png').write_bytes(png(342,608,[second]*608,color=6))
+ (album_dir/'Opaque.png').write_bytes(png(342,608))
+ (album_dir/'Broken.png').write_bytes(b'broken')
+ state=frame('settings-9',select)
+ assert state['settings_page']==9 and state['reading_cover_path'].endswith('/Album/')
+ assert state['wallpaper_path']==original
+ observed=[]
+ for _ in range(3):
+  frame('lock-reading',book=book)
+  observed.append(tones([(75,30),(610,30)]))
+ assert set(map(tuple,observed))=={(15,0),(0,15)} and observed[0]==observed[2],observed
+ frame('lock-wallpaper')
+ assert (base/'build/simulator/frame.bin').read_bytes()==fallback
+ assert frame('settings-9',rotate_cover+';'+tap(520,83))['reading_cover_path']==''
 print('PASS unified fixed/rotation browser, precise header hit zones, thumbnails, preview/save, root rejection, child images, no repeats, backup and safe fallback')
 print('PASS transparent cover selection, persistence, alpha blending, hidden reader chrome, missing image fallback and disable')

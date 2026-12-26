@@ -27,11 +27,11 @@ static inline esp_err_t settings_storage_put_u8(const char *space,const char *ke
 }
 
 /// 验证字符串类型、长度与全部字节；错误不等于“未写入”。/ Verify string type, length and every byte; an error does not prove no write occurred.
-static inline esp_err_t settings_storage_put_str_stage(const char *space,const char *key,const char *value,const char **phase){
+static inline esp_err_t settings_storage_put_str_bounded(const char *space,const char *key,const char *value,size_t limit,const char **phase){
     *phase="validate";
-    if(!value)return ESP_ERR_INVALID_ARG;
-    size_t expected=strnlen(value,SETTINGS_STORAGE_MAX_BYTES);
-    if(expected==SETTINGS_STORAGE_MAX_BYTES)return ESP_ERR_INVALID_ARG;
+    if(!value||!limit||limit>SETTINGS_STORAGE_MAX_BYTES)return ESP_ERR_INVALID_ARG;
+    size_t expected=strnlen(value,limit);
+    if(expected==limit)return ESP_ERR_INVALID_ARG;
     ++expected;
     char *stored=malloc(expected);if(!stored)return ESP_ERR_NO_MEM;
     nvs_handle_t h;*phase="open";esp_err_t err=nvs_open(space,NVS_READWRITE,&h);
@@ -43,6 +43,9 @@ static inline esp_err_t settings_storage_put_str_stage(const char *space,const c
     }
     volatile unsigned char *wipe=(volatile unsigned char *)stored;for(size_t i=0;i<expected;++i)wipe[i]=0;
     free(stored);return err;
+}
+static inline esp_err_t settings_storage_put_str_stage(const char *space,const char *key,const char *value,const char **phase){
+    return settings_storage_put_str_bounded(space,key,value,SETTINGS_STORAGE_MAX_BYTES,phase);
 }
 static inline esp_err_t settings_storage_put_str(const char *space,const char *key,const char *value){
     const char *phase;return settings_storage_put_str_stage(space,key,value,&phase);

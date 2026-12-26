@@ -895,7 +895,6 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     epd_fill_rect((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
     ui_nav_status(fb);
     home_geometry_t g=home_geometry();
-    epd_fill_rect((EpdRect){36,g.recent_rule,612,2},0x68,fb);
     if (s_home_load != HOME_READY) {
         ui_text_vc(fb,UI_LOCK_WIDTH/2,(g.list_y+g.content_end)/2,UI_TEXT_BODY,UI_MSG("加载中"),EPD_DRAW_ALIGN_CENTER,false);
     } else {
@@ -915,9 +914,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         default: break;
         }
     }
-    bool edge=(s_home_widgets[0]==HOME_WIDGET_BANNER&&s_home_banner_config[0].mode)||
-              (s_home_widgets[1]==HOME_WIDGET_BANNER&&s_home_banner_config[1].mode);
-    epd_fill_rect((EpdRect){edge?0:36,HOME_RECORD_TOP,edge?UI_LOCK_WIDTH:612,2},0x68,fb);
+    for (unsigned slot = 0; slot < HOME_WIDGET_SLOT_COUNT; ++slot)
+        epd_fill_rect((EpdRect){0, home_widget_top(slot) + UI_HOME_MODULE_HEIGHT,
+                               UI_LOCK_WIDTH, 2}, 0x68, fb);
 
     ui_nav_draw(fb, 0);
     if(s_calendar_editor>=0)draw_home_calendar_editor(fb);
@@ -1082,7 +1081,9 @@ void app_dashboard_prepare_wake(int64_t deadline_us) {
 
 void app_dashboard_prepare_startup(int64_t deadline_us) {
     if (esp_timer_get_time() >= deadline_us) return;
+    load_home_widgets();
     s_reading_days_valid = book_reading_recent_days(s_reading_days, &s_reading_end_day);
+    (void)book_recent_index_prepare(deadline_us);
     app_dashboard_prepare_wake(deadline_us);
     if (s_home_load != HOME_READY || esp_timer_get_time() >= deadline_us) return;
     home_book_t *featured = s_current.path[0] ? &s_current : &s_recent[0];

@@ -5,7 +5,10 @@
 #pragma once
 #include "app.h"
 #include "ui_gesture.h"
-typedef enum { WALLPAPER_PICK_FIXED, WALLPAPER_PICK_ROTATION, WALLPAPER_PICK_READING_COVER } wallpaper_picker_t;
+typedef enum {
+    WALLPAPER_PICK_FIXED, WALLPAPER_PICK_ROTATION,
+    WALLPAPER_PICK_READING_COVER, WALLPAPER_PICK_READING_ROTATION,
+} wallpaper_picker_t;
 void app_files_wallpaper_open(app_ctx_t *ctx,wallpaper_picker_t mode);
 void app_files_wallpaper_close(void);
 void app_files_wallpaper_render(app_ctx_t *ctx,uint8_t *fb);
