@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "product": "if-ink-os",
+  "project": "Read_Pico_IF_V2",
+  "layout": "if-16m-ota-v2",
+  "channel": "stable",
+  "available": true,
+  "version": "0.3.0",
+  "size": 4047024,
+  "sha256": "03c597348fc2389db531623094f08beb12b430695ded370d89ab2c89ddcb2097",
+  "asset_id": "952450065",
+  "blob_sha": "39b7cb6512f08e567cfab5369fc8d65c130c28c5"
+}
