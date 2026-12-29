@@ -4,5 +4,10 @@
   "project": "Read_Pico_IF_V2",
   "layout": "if-16m-ota-v2",
   "channel": "beta",
-  "available": false
+  "available": true,
+  "version": "0.3.1-beta.1",
+  "size": 4225616,
+  "sha256": "4ef0a8e8fe8624fdf1e6923e4e484745dae6bce6982bb78f7f3548b064009031",
+  "asset_id": "964780276",
+  "blob_sha": "975c579c1cd72a176fe73f6e8ff0d2a3c53207a8"
 }
